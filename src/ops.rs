@@ -7,7 +7,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------------------ SSH
 
-/// Arguments for a non-interactive ssh into the guest.
+/// The ssh control socket for the VM: one connection to the guest that every ssh command
+/// shares (ControlMaster). Each new connection is a new logind session in the guest, and
+/// systemd prints a line for every one on the console. Unix socket paths are limited to
+/// 104 bytes and ssh adds a 17-character suffix while it sets one up, so a deep VM folder gets a
+/// short path in /tmp instead.
+pub(crate) fn ssh_control_path(cfg: &Config) -> String {
+    let p = cfg.dir.join("ssh.ctl").display().to_string();
+    if p.len() + 18 < 104 {
+        return p;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in p.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("/tmp/deskvm-{h:016x}.ctl")
+}
+
+/// Arguments for a non-interactive ssh into the guest. Commands share one connection per VM
+/// (ControlMaster), kept for a minute after the last one; ServerAlive drops it soon after the
+/// guest goes away (reboot, stop), and the next command opens a new one.
 pub(crate) fn ssh_args(cfg: &Config) -> Vec<String> {
     let (host, port) = if cfg.ssh_port > 0 {
         ("127.0.0.1".to_string(), cfg.ssh_port.to_string())
@@ -29,6 +48,16 @@ pub(crate) fn ssh_args(cfg: &Config) -> Vec<String> {
         "BatchMode=yes".into(),
         "-o".into(),
         "ConnectTimeout=3".into(),
+        "-o".into(),
+        "ControlMaster=auto".into(),
+        "-o".into(),
+        format!("ControlPath={}", ssh_control_path(cfg)),
+        "-o".into(),
+        "ControlPersist=60".into(),
+        "-o".into(),
+        "ServerAliveInterval=5".into(),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
         "-p".into(),
         port,
         format!("{}@{host}", cfg.ssh_user),
@@ -104,6 +133,10 @@ pub(crate) struct GuestInfo {
     pub(crate) ports: Vec<(u16, String)>,
     pub(crate) updated: Option<Instant>,
     pub(crate) error: Option<String>,
+    /// The first install (cloud-init), while it runs.
+    pub(crate) install: Option<crate::firstboot::Report>,
+    /// A desktop session (Plasma, GNOME) is running.
+    pub(crate) desktop: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -131,6 +164,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
     for gone in w.difference(&names) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
+        close_ssh(gone);
     }
     *w = names;
 }
@@ -146,15 +180,38 @@ df -B1 --output=size,used / | awk 'NR==2 {print "disk=" $1 " " $2}'
 sudo -n ss -tlnpH 2>/dev/null | awk '{print "port=" $4 " " $6}'
 "#;
 
+/// Close the VM's shared ssh connection (the VM stopped or is pausing), in the background.
+fn close_ssh(name: &str) {
+    let Ok(cfg) = Config::load(name) else { return };
+    if !std::path::Path::new(&ssh_control_path(&cfg)).exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut args = ssh_args(&cfg);
+        let dest = args.pop().unwrap_or_default();
+        let _ = Command::new("ssh")
+            .args(&args)
+            .args(["-O", "exit", &dest])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
 fn parse_stats(text: &str) -> GuestInfo {
     let mut g = GuestInfo::default();
     let mut ports = BTreeMap::new();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
+        if crate::firstboot::parse_line(&mut g.install, k, v) {
+            continue;
+        }
         let mut nums = v.split_whitespace().map(|x| x.parse::<u64>().unwrap_or(0));
         match k {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
+            "desktop" => g.desktop = v.trim() == "1",
             "uptime" => g.uptime = v.to_string(),
             "cpus" => g.cpus = v.trim().parse().unwrap_or(0),
             "load" => g.load1 = v.trim().parse().unwrap_or(0.0),
@@ -380,7 +437,8 @@ pub(crate) fn start_monitor() {
         let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
-            let mut info = match ssh_run(&cfg, STATS_SCRIPT, Duration::from_secs(8)) {
+            let script = format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT);
+            let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
                 Ok(text) => parse_stats(&text),
                 Err(e) => {
                     let mut old = guest_info(&name).unwrap_or_default();
@@ -388,6 +446,10 @@ pub(crate) fn start_monitor() {
                     old
                 }
             };
+            let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
+            for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
+                crate::vm_log(&cfg, line);
+            }
             if info.error.is_none() {
                 info.updated = Some(Instant::now());
                 if cfg.network == "user" {

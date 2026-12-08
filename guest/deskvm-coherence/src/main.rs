@@ -1,0 +1,1032 @@
+//! deskvm-coherence: Apps mode for deskvm (like Parallels Coherence), guest side.
+//!
+//! Runs inside the user's KDE Plasma session (KWin on Wayland, Plasma 5.27 or 6) as a systemd
+//! user service and talks to deskvm on the Mac over vsock (CID 2, port 7100), wire protocol v2
+//! (docs/SEAMLESS-APPS.md). In Apps mode every KDE window is sent to the Mac as its own window:
+//! - windows: a KWin script reports them to our D-Bus service (`kwin.rs`);
+//! - pixels: KWin's window screencast (zkde_screencast) → PipeWire → damage diff (`pw.rs`, `frame.rs`);
+//! - input: KWin fake input; clipboard: wlr data control (`wl.rs`).
+
+mod frame;
+mod kwin;
+mod proto;
+mod pw;
+mod transport;
+mod wl;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use frame::{Geo, Store};
+use proto::HostMsg;
+use transport::{Out, Target};
+
+pub enum Ev {
+    Host(transport::Event),
+    Kwin(String),
+    KwinPolled,
+    StreamNode { id: u32, node: u32 },
+    StreamGone { id: u32, why: String },
+    Dirty(u32),
+    GuestClipboard(String),
+    Fatal(String),
+}
+
+/// A KWin window as the script reports it (logical coordinates = Mac points).
+#[derive(Clone, Debug, Default)]
+struct Info {
+    uuid: String,
+    title: String,
+    cls: String,
+    desktop_file: String,
+    frame: [i32; 4],
+    client: [i32; 4],
+    buffer: [i32; 4],
+    normal: bool,
+    dialog: bool,
+    utility: bool,
+    popup: bool,
+    shell: bool,
+    parent: String,
+    stack: i64,
+    minimized: bool,
+    min: [i32; 2],
+    max: [i32; 2],
+}
+
+impl Info {
+    fn from_json(v: &Value) -> Option<Info> {
+        let b = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let r = |k: &str| -> [i32; 4] {
+            let mut o = [0; 4];
+            if let Some(a) = v.get(k).and_then(Value::as_array) {
+                for (i, x) in a.iter().take(4).enumerate() {
+                    o[i] = x.as_f64().unwrap_or(0.0).round() as i32;
+                }
+            }
+            o
+        };
+        let p = |k: &str| -> [i32; 2] {
+            let a = r(k);
+            [a[0], a[1]]
+        };
+        let uuid = s("id");
+        if uuid.is_empty() {
+            return None;
+        }
+        let cls = s("cls");
+        let shell = b("desktop")
+            || b("dock")
+            || b("notification")
+            || b("osd")
+            || b("splash")
+            || b("appletPopup")
+            || b("dnd")
+            || b("deleted")
+            || SKIP_CLASSES.iter().any(|c| cls.eq_ignore_ascii_case(c));
+        Some(Info {
+            uuid,
+            title: s("title"),
+            desktop_file: s("desktopFile"),
+            cls,
+            frame: r("frame"),
+            client: r("client"),
+            buffer: r("buffer"),
+            normal: b("normal"),
+            dialog: b("dialog"),
+            utility: b("utility"),
+            popup: b("popup") || b("menu") || b("tooltip") || b("combo"),
+            shell,
+            parent: s("parent"),
+            stack: v.get("stack").and_then(Value::as_i64).unwrap_or(0),
+            minimized: b("minimized"),
+            min: p("minSize"),
+            max: p("maxSize"),
+        })
+    }
+    fn app_id(&self) -> &str {
+        if self.desktop_file.is_empty() {
+            &self.cls
+        } else {
+            &self.desktop_file
+        }
+    }
+    fn hints(&self) -> [i32; 4] {
+        let f = |x: i32| if x <= 0 || x >= 32767 { 0 } else { x };
+        [f(self.min[0]), f(self.min[1]), f(self.max[0]), f(self.max[1])]
+    }
+}
+
+/// Plasma's own windows (panel, desktop, its popups) and KWin's are never mirrored.
+const SKIP_CLASSES: [&str; 6] = ["plasmashell", "org.kde.plasmashell", "ksmserver", "ksmserver-logout-greeter", "kwin_wayland", "xwaylandvideobridge"];
+
+struct Win {
+    id: u32,
+    info: Info,
+    /// Sent to the host (WindowNew) in this connection and mode.
+    announced: bool,
+    a_title: String,
+    a_parent: u32,
+    a_pos: (i32, i32),
+    a_hints: [i32; 4],
+    store: Arc<Mutex<Store>>,
+    in_flight: bool,
+    streaming: bool,
+    retry_at: Option<Instant>,
+    retries: u32,
+}
+
+struct Held {
+    msg: HostMsg,
+    /// The raise/activate it needed has been done.
+    prepared: bool,
+}
+
+struct App {
+    kwin: kwin::Kwin,
+    wl: wl::Wl,
+    pw: pw::Pw,
+    verbose: bool,
+    host: Option<(u64, mpsc::Sender<Out>)>,
+    hello: bool,
+    scale: i32,
+    apps: bool,
+    wins: HashMap<u32, Win>,
+    by_uuid: HashMap<String, u32>,
+    next_id: u32,
+    active: String,
+    can_raise: bool,
+    keys_down: HashSet<u32>,
+    buttons_down: HashSet<u32>,
+    key_map: HashMap<u32, u32>,
+    seq: u64,
+    waiting: Option<(u64, Instant)>,
+    held: VecDeque<Held>,
+    /// Last pointer target window and global position.
+    pointer: Option<(u32, f64, f64)>,
+    last_clip: Option<String>,
+    last_poll: Instant,
+    script_loaded: Instant,
+    stats: (u64, u64, u64, Instant),
+}
+
+fn main() {
+    let mut target = Target::Vsock { cid: 2, port: 7100 };
+    let mut verbose = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--tcp" => target = Target::Tcp(args.next().unwrap_or_else(|| usage())),
+            "--vsock-port" => {
+                let p = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage());
+                target = Target::Vsock { cid: 2, port: p };
+            }
+            "--verbose" | "-v" => verbose = true,
+            _ => usage(),
+        }
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("deskvm-coherence: no WAYLAND_DISPLAY; this needs a Plasma Wayland session");
+        std::process::exit(1);
+    }
+    let (tx, rx) = mpsc::channel::<Ev>();
+    let kwin = match kwin::Kwin::start(tx.clone()) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("deskvm-coherence: D-Bus service {}: {e}", kwin::SERVICE);
+            std::process::exit(1);
+        }
+    };
+    let (wl, caps) = match wl::start(tx.clone()) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("deskvm-coherence: {e}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!(
+        "deskvm-coherence: screencast={} fake_input={} clipboard={}",
+        caps.screencast, caps.fake_input, caps.data_control
+    );
+    if !caps.screencast || !caps.fake_input {
+        eprintln!(
+            "deskvm-coherence: KWin did not offer screencast/fake input: is /usr/share/applications/deskvm-coherence.desktop \
+             installed with Exec={} (X-KDE-Wayland-Interfaces)?",
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        );
+    }
+    let pw = match pw::start(tx.clone(), verbose) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("deskvm-coherence: PipeWire: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut app = App {
+        kwin,
+        wl,
+        pw,
+        verbose,
+        host: None,
+        hello: false,
+        scale: 2,
+        apps: false,
+        wins: HashMap::new(),
+        by_uuid: HashMap::new(),
+        next_id: 1,
+        active: String::new(),
+        can_raise: false,
+        keys_down: HashSet::new(),
+        buttons_down: HashSet::new(),
+        key_map: key_map(),
+        seq: 0,
+        waiting: None,
+        held: VecDeque::new(),
+        pointer: None,
+        last_clip: None,
+        last_poll: Instant::now(),
+        script_loaded: Instant::now(),
+        stats: (0, 0, 0, Instant::now()),
+    };
+    if let Err(e) = app.kwin.load_script() {
+        eprintln!("deskvm-coherence: {e}");
+    }
+    let kw = app.kwin.clone();
+    let _ = ctrlc_unload(kw);
+    transport::spawn(target, tx);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(ev) => app.on_event(ev),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        app.tick();
+    }
+}
+
+fn usage() -> ! {
+    eprintln!("usage: deskvm-coherence [--tcp HOST:PORT | --vsock-port N] [--verbose]");
+    std::process::exit(2)
+}
+
+/// Unload the KWin script on SIGTERM/SIGINT (systemd stop), so KWin does not keep polling.
+fn ctrlc_unload(kwin: kwin::Kwin) -> std::io::Result<()> {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        std::thread::Builder::new().name("signals".into()).spawn(move || {
+            let mut sig = 0;
+            libc::sigwait(&set, &mut sig);
+            kwin.unload_script();
+            std::process::exit(0);
+        })?;
+    }
+    Ok(())
+}
+
+/// The guest swaps Win and Ctrl in xkb (`ctrl:swap_lwin_lctl`, so the Mac's ⌘ key, which
+/// reaches the VM as Meta, acts as Ctrl). The host already sends ⌘ as KEY_LEFTCTRL, which KWin
+/// would then turn into Meta: undo the swap for injected keys.
+fn key_map() -> HashMap<u32, u32> {
+    let mut m = HashMap::new();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut opts = String::new();
+    for p in [format!("{home}/.config/kxkbrc"), "/etc/xdg/kxkbrc".to_string()] {
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Some(l) = s.lines().find(|l| l.trim_start().starts_with("Options=")) {
+                opts = l.to_string();
+                break;
+            }
+        }
+    }
+    if opts.contains("ctrl:swap_lwin_lctl") {
+        m.insert(29, 125);
+        m.insert(125, 29);
+    }
+    if opts.contains("ctrl:swap_rwin_rctl") {
+        m.insert(97, 126);
+        m.insert(126, 97);
+    }
+    m
+}
+
+impl App {
+    fn connected(&self) -> bool {
+        self.host.is_some() && self.hello
+    }
+
+    fn send(&mut self, bytes: Vec<u8>, frame_of: Option<u32>) -> bool {
+        let Some((_, tx)) = &self.host else { return false };
+        self.stats.0 += 1;
+        self.stats.1 += bytes.len() as u64;
+        tx.send(Out { bytes, frame_of }).is_ok()
+    }
+
+    fn on_event(&mut self, ev: Ev) {
+        match ev {
+            Ev::Host(h) => self.on_host(h),
+            Ev::Kwin(json) => self.on_kwin(&json),
+            Ev::KwinPolled => self.last_poll = Instant::now(),
+            Ev::StreamNode { id, node } => {
+                if let Some(w) = self.wins.get(&id) {
+                    if w.announced {
+                        if self.verbose {
+                            eprintln!("deskvm-coherence: window {id} stream node {node}");
+                        }
+                        self.pw.send(pw::Cmd::Connect { id, node, store: w.store.clone() });
+                    }
+                }
+            }
+            Ev::StreamGone { id, why } => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    if w.streaming {
+                        eprintln!("deskvm-coherence: window {id} ({}) stream ended: {why}", w.info.title);
+                        w.streaming = false;
+                        self.pw.send(pw::Cmd::Disconnect { id });
+                        if w.announced && w.retries < 5 {
+                            w.retries += 1;
+                            w.retry_at = Some(Instant::now() + Duration::from_millis(500 * w.retries as u64));
+                        }
+                    }
+                }
+            }
+            Ev::Dirty(id) => self.flush(id),
+            Ev::GuestClipboard(text) => {
+                if self.last_clip.as_deref() == Some(text.as_str()) {
+                    return;
+                }
+                let first = self.last_clip.is_none();
+                self.last_clip = Some(text.clone());
+                if self.verbose {
+                    eprintln!("deskvm-coherence: guest clipboard ({} bytes){}", text.len(), if first { ", initial" } else { "" });
+                }
+                if !first && self.connected() {
+                    self.send(proto::clipboard(&text), None);
+                }
+            }
+            Ev::Fatal(e) => {
+                eprintln!("deskvm-coherence: {e}; exiting (systemd restarts us)");
+                self.kwin.unload_script();
+                std::process::exit(1);
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if let Some((_, t)) = self.waiting {
+            if now.duration_since(t) > Duration::from_millis(300) {
+                if self.verbose {
+                    eprintln!("deskvm-coherence: no ack from KWin in 300 ms, going on");
+                }
+                self.waiting = None;
+                self.drain_held();
+            }
+        }
+        // KWin script watchdog: it polls every <= 10 s; reload when it stopped (KWin restarted,
+        // a D-Bus call failed).
+        if now.duration_since(self.last_poll) > Duration::from_secs(30) && now.duration_since(self.script_loaded) > Duration::from_secs(30) {
+            eprintln!("deskvm-coherence: KWin script stopped polling; reloading it");
+            self.script_loaded = now;
+            if let Err(e) = self.kwin.load_script() {
+                eprintln!("deskvm-coherence: {e}");
+            }
+        }
+        let due: Vec<u32> = self
+            .wins
+            .values()
+            .filter(|w| w.retry_at.is_some_and(|t| t <= now))
+            .map(|w| w.id)
+            .collect();
+        for id in due {
+            if let Some(w) = self.wins.get_mut(&id) {
+                w.retry_at = None;
+                if w.announced && !w.streaming {
+                    w.streaming = true;
+                    self.wl.send(wl::Cmd::Stream { id, uuid: w.info.uuid.clone() });
+                }
+            }
+        }
+        if self.verbose && now.duration_since(self.stats.3) > Duration::from_secs(10) {
+            if self.stats.0 > 0 {
+                eprintln!("deskvm-coherence: sent {} messages, {} bytes ({} frames) in the last 10 s", self.stats.0, self.stats.1, self.stats.2);
+            }
+            self.stats = (0, 0, 0, now);
+        }
+    }
+
+    // ---- host ----
+
+    fn on_host(&mut self, ev: transport::Event) {
+        use transport::Event;
+        match ev {
+            Event::Connected { gen, tx } => {
+                self.host = Some((gen, tx));
+                self.hello = false;
+            }
+            Event::Disconnected { gen } => {
+                if self.host.as_ref().map(|h| h.0) == Some(gen) {
+                    self.host = None;
+                    self.hello = false;
+                }
+                self.set_apps(false, false);
+                self.release_all();
+            }
+            Event::FrameWritten { gen, id } => {
+                if self.host.as_ref().map(|h| h.0) != Some(gen) {
+                    return;
+                }
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.in_flight = false;
+                }
+                self.flush(id);
+            }
+            Event::Msg(m) => self.on_msg(m),
+        }
+    }
+
+    fn on_msg(&mut self, m: HostMsg) {
+        if self.verbose && !matches!(m, HostMsg::PointerMove { .. }) {
+            match &m {
+                HostMsg::Clipboard { text } => eprintln!("deskvm-coherence: host Clipboard ({} bytes)", text.len()),
+                m => eprintln!("deskvm-coherence: host {m:?}"),
+            }
+        }
+        match m {
+            HostMsg::Hello { version, scale } => {
+                if version != proto::VERSION {
+                    eprintln!("deskvm-coherence: host protocol version {version}, ours {}", proto::VERSION);
+                }
+                self.scale = scale.clamp(1, 4) as i32;
+                self.hello = true;
+            }
+            HostMsg::SetMode { apps } => self.set_apps(apps, true),
+            HostMsg::Clipboard { text } => {
+                if self.last_clip.as_deref() != Some(text.as_str()) {
+                    self.last_clip = Some(text.clone());
+                    self.wl.send(wl::Cmd::SetClipboard(text));
+                }
+            }
+            HostMsg::Configure { id, w, h } => {
+                if let Some(win) = self.wins.get(&id) {
+                    if !win.info.popup {
+                        let c = win.info.client;
+                        if c[2] != w || c[3] != h {
+                            self.command(json!({"op": "resize", "id": win.info.uuid, "w": w.max(1), "h": h.max(1)}));
+                        }
+                    }
+                }
+            }
+            HostMsg::CloseRequest { id } => {
+                if let Some(win) = self.wins.get(&id) {
+                    self.command(json!({"op": "close", "id": win.info.uuid}));
+                }
+            }
+            HostMsg::Focus { id, focused } => {
+                if focused {
+                    if let Some(win) = self.wins.get(&id) {
+                        if !win.info.popup {
+                            let uuid = win.info.uuid.clone();
+                            self.activate(&uuid);
+                        }
+                    }
+                }
+            }
+            HostMsg::Launch { command } => launch(&command),
+            m @ (HostMsg::Key { .. } | HostMsg::PointerMove { .. } | HostMsg::Button { .. } | HostMsg::Scroll { .. }) => {
+                if self.waiting.is_some() {
+                    self.held.push_back(Held { msg: m, prepared: false });
+                } else {
+                    self.input(m, false);
+                }
+            }
+            HostMsg::PointerLeave { .. } => {}
+            HostMsg::Unknown { ty } => eprintln!("deskvm-coherence: unknown host message type {ty}"),
+        }
+    }
+
+    /// Queue a script command; returns its sequence number (the script acks it).
+    fn command(&mut self, mut c: Value) -> u64 {
+        self.seq += 1;
+        c["seq"] = json!(self.seq);
+        self.kwin.send(c);
+        self.seq
+    }
+
+    fn activate(&mut self, uuid: &str) {
+        self.command(json!({"op": "activate", "id": uuid}));
+        self.active = uuid.to_string();
+        self.bump_stack(uuid);
+    }
+
+    fn bump_stack(&mut self, uuid: &str) {
+        let top = self.wins.values().filter(|w| !w.info.shell).map(|w| w.info.stack).max().unwrap_or(0);
+        if let Some(id) = self.by_uuid.get(uuid) {
+            if let Some(w) = self.wins.get_mut(id) {
+                if w.info.stack < top || w.info.stack == 0 {
+                    w.info.stack = top + 1;
+                }
+            }
+        }
+    }
+
+    /// Is `a` the window `b` or one of its transients (dialogs, popups)?
+    fn is_family(&self, a: &str, b: &str) -> bool {
+        let mut cur = a.to_string();
+        for _ in 0..16 {
+            if cur == b {
+                return true;
+            }
+            let Some(w) = self.by_uuid.get(&cur).and_then(|id| self.wins.get(id)) else { return false };
+            if w.info.parent.is_empty() {
+                return false;
+            }
+            cur = w.info.parent.clone();
+        }
+        false
+    }
+
+    /// The topmost window at a global point (any window, panels included).
+    fn top_at(&self, x: f64, y: f64) -> Option<&Win> {
+        self.wins
+            .values()
+            .filter(|w| !w.info.minimized)
+            .filter(|w| {
+                let f = w.info.frame;
+                x >= f[0] as f64 && y >= f[1] as f64 && x < (f[0] + f[2]) as f64 && y < (f[1] + f[3]) as f64
+            })
+            .max_by_key(|w| w.info.stack)
+    }
+
+    /// Before the pointer acts on window `id` at a global point, make sure KWin has it on top
+    /// there. Returns the command's sequence number when one was needed.
+    fn ensure_top(&mut self, id: u32, x: f64, y: f64, press: bool) -> Option<u64> {
+        let w = self.wins.get(&id)?;
+        if w.info.popup {
+            return None;
+        }
+        let uuid = w.info.uuid.clone();
+        let top = self.top_at(x, y)?;
+        if top.id == id || top.info.shell || self.is_family(&top.info.uuid, &uuid) {
+            return None;
+        }
+        if !press && !self.can_raise {
+            return None; // KWin 5.27 cannot raise without activating; wait for the click
+        }
+        let seq = self.command(json!({"op": "raise", "id": uuid}));
+        self.bump_stack(&uuid);
+        Some(seq)
+    }
+
+    fn input(&mut self, m: HostMsg, prepared: bool) {
+        match m {
+            HostMsg::PointerMove { id, x, y } => {
+                let Some(w) = self.wins.get(&id) else { return };
+                let c = w.info.client;
+                let (gx, gy) = (c[0] as f64 + x, c[1] as f64 + y);
+                self.pointer = Some((id, gx, gy));
+                if !prepared && self.buttons_down.is_empty() {
+                    if let Some(seq) = self.ensure_top(id, gx, gy, false) {
+                        self.wait(seq, m);
+                        return;
+                    }
+                }
+                self.wl.send(wl::Cmd::Motion { x: gx, y: gy });
+            }
+            HostMsg::Button { id, button, pressed } => {
+                if pressed {
+                    if !self.buttons_down.insert(button) {
+                        return;
+                    }
+                    if !prepared {
+                        if let Some((pid, gx, gy)) = self.pointer {
+                            let target = if self.wins.contains_key(&id) { id } else { pid };
+                            if let Some(seq) = self.ensure_top(target, gx, gy, true) {
+                                self.buttons_down.remove(&button);
+                                self.wait(seq, m);
+                                return;
+                            }
+                        }
+                    }
+                } else if !self.buttons_down.remove(&button) {
+                    return;
+                }
+                self.wl.send(wl::Cmd::Button { button, pressed });
+            }
+            HostMsg::Scroll { dx, dy, .. } => {
+                if dy != 0.0 {
+                    self.wl.send(wl::Cmd::Axis { axis: 0, value: dy });
+                }
+                if dx != 0.0 {
+                    self.wl.send(wl::Cmd::Axis { axis: 1, value: dx });
+                }
+            }
+            HostMsg::Key { id, code, pressed } => {
+                if !prepared && pressed {
+                    if let Some(w) = self.wins.get(&id) {
+                        let uuid = w.info.uuid.clone();
+                        if !w.info.popup && !self.is_family(&self.active.clone(), &uuid) {
+                            let seq = self.command(json!({"op": "activate", "id": uuid}));
+                            self.active = uuid.clone();
+                            self.bump_stack(&uuid);
+                            self.wait(seq, m);
+                            return;
+                        }
+                    }
+                }
+                // Drop unbalanced presses/releases: a stuck modifier turns typing into shortcuts.
+                if pressed && !self.keys_down.insert(code) || !pressed && !self.keys_down.remove(&code) {
+                    return;
+                }
+                let code = *self.key_map.get(&code).unwrap_or(&code);
+                self.wl.send(wl::Cmd::Key { code, pressed });
+            }
+            _ => {}
+        }
+    }
+
+    fn wait(&mut self, seq: u64, m: HostMsg) {
+        self.waiting = Some((seq, Instant::now()));
+        self.held.push_front(Held { msg: m, prepared: true });
+    }
+
+    fn drain_held(&mut self) {
+        while self.waiting.is_none() {
+            let Some(h) = self.held.pop_front() else { break };
+            self.input(h.msg, h.prepared);
+        }
+    }
+
+    fn release_all(&mut self) {
+        for code in std::mem::take(&mut self.keys_down) {
+            let code = *self.key_map.get(&code).unwrap_or(&code);
+            self.wl.send(wl::Cmd::Key { code, pressed: false });
+        }
+        for b in std::mem::take(&mut self.buttons_down) {
+            self.wl.send(wl::Cmd::Button { button: b, pressed: false });
+        }
+        self.held.clear();
+        self.waiting = None;
+    }
+
+    // ---- KWin ----
+
+    fn on_kwin(&mut self, json: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(json) else {
+            eprintln!("deskvm-coherence: bad event from KWin script: {json}");
+            return;
+        };
+        match v.get("t").and_then(Value::as_str).unwrap_or("") {
+            "hello" => {
+                self.can_raise = v.get("raise").and_then(Value::as_bool).unwrap_or(false);
+                self.last_poll = Instant::now();
+                eprintln!(
+                    "deskvm-coherence: KWin script running (Plasma {}, raise without activate: {})",
+                    if v.get("k6").and_then(Value::as_bool).unwrap_or(false) { "6" } else { "5" },
+                    self.can_raise
+                );
+            }
+            "all" => {
+                let list: Vec<Info> = v
+                    .get("ws")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Info::from_json).collect())
+                    .unwrap_or_default();
+                let keep: HashSet<String> = list.iter().map(|i| i.uuid.clone()).collect();
+                let gone: Vec<String> = self.by_uuid.keys().filter(|u| !keep.contains(*u)).cloned().collect();
+                for u in gone {
+                    self.remove(&u);
+                }
+                for i in list {
+                    self.upsert(i);
+                }
+                self.sync();
+            }
+            "window" => {
+                if let Some(i) = v.get("w").and_then(Info::from_json) {
+                    self.upsert(i);
+                    self.sync();
+                }
+            }
+            "removed" => {
+                if let Some(u) = v.get("id").and_then(Value::as_str) {
+                    self.remove(u);
+                    self.sync();
+                }
+            }
+            "active" => {
+                self.active = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            }
+            "stack" => {
+                if let Some(a) = v.get("s").and_then(Value::as_array) {
+                    for e in a {
+                        let (Some(u), Some(s)) = (e.get(0).and_then(Value::as_str), e.get(1).and_then(Value::as_i64)) else { continue };
+                        if let Some(w) = self.by_uuid.get(u).and_then(|id| self.wins.get_mut(id)) {
+                            w.info.stack = s;
+                        }
+                    }
+                }
+            }
+            "ack" => {
+                if let (Some((seq, _)), Some(a)) = (self.waiting, v.get("seqs").and_then(Value::as_array)) {
+                    if a.iter().any(|x| x.as_u64() == Some(seq)) {
+                        self.waiting = None;
+                        self.drain_held();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn upsert(&mut self, info: Info) {
+        if let Some(id) = self.by_uuid.get(&info.uuid) {
+            if let Some(w) = self.wins.get_mut(id) {
+                w.info = info;
+                let mut s = w.store.lock().unwrap();
+                s.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer };
+            }
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        if self.verbose {
+            eprintln!("deskvm-coherence: KWin window {id} {:?} class={} kind(normal={} dialog={} popup={} shell={}) parent={}", info.title, info.cls, info.normal, info.dialog, info.popup, info.shell, info.parent);
+        }
+        self.by_uuid.insert(info.uuid.clone(), id);
+        self.wins.insert(
+            id,
+            Win {
+                id,
+                info,
+                announced: false,
+                a_title: String::new(),
+                a_parent: 0,
+                a_pos: (0, 0),
+                a_hints: [0; 4],
+                store: Arc::new(Mutex::new(Store::new(self.scale))),
+                in_flight: false,
+                streaming: false,
+                retry_at: None,
+                retries: 0,
+            },
+        );
+    }
+
+    fn remove(&mut self, uuid: &str) {
+        let Some(id) = self.by_uuid.remove(uuid) else { return };
+        if let Some(w) = self.wins.remove(&id) {
+            if w.announced {
+                self.stop_stream(id);
+                if self.connected() {
+                    self.send(proto::window_close(id), None);
+                }
+            }
+        }
+    }
+
+    /// The mirrored window `info` belongs to (its nearest mirrored transient-for ancestor).
+    fn parent_of(&self, info: &Info) -> Option<u32> {
+        let mut p = info.parent.clone();
+        for _ in 0..16 {
+            if p.is_empty() {
+                return None;
+            }
+            let id = *self.by_uuid.get(&p)?;
+            let w = self.wins.get(&id)?;
+            if self.mirrored(&w.info) {
+                return Some(id);
+            }
+            p = w.info.parent.clone();
+        }
+        None
+    }
+
+    fn mirrored(&self, i: &Info) -> bool {
+        if i.shell || i.client[2] <= 0 || i.client[3] <= 0 {
+            return false;
+        }
+        if i.popup {
+            return !i.parent.is_empty();
+        }
+        i.normal || i.dialog || i.utility || !i.parent.is_empty()
+    }
+
+    /// (parent id, kind, position relative to the parent's content) or None if not mirrored now.
+    fn placement(&self, w: &Win) -> Option<(u32, u32, (i32, i32))> {
+        if !self.mirrored(&w.info) {
+            return None;
+        }
+        let parent = self.parent_of(&w.info);
+        if w.info.popup && parent.is_none() {
+            return None;
+        }
+        let kind = if w.info.popup {
+            proto::KIND_POPUP
+        } else if parent.is_some() {
+            proto::KIND_DIALOG
+        } else {
+            proto::KIND_NORMAL
+        };
+        let pos = match parent.and_then(|p| self.wins.get(&p)) {
+            Some(p) => (w.info.client[0] - p.info.client[0], w.info.client[1] - p.info.client[1]),
+            None => (0, 0),
+        };
+        Some((parent.unwrap_or(0), kind, pos))
+    }
+
+    fn depth(&self, w: &Win) -> usize {
+        let mut d = 0;
+        let mut p = w.info.parent.clone();
+        while !p.is_empty() && d < 16 {
+            d += 1;
+            match self.by_uuid.get(&p).and_then(|id| self.wins.get(id)) {
+                Some(x) => p = x.info.parent.clone(),
+                None => break,
+            }
+        }
+        d
+    }
+
+    /// Bring the host's view in line with KWin's windows (Apps mode only).
+    fn sync(&mut self) {
+        if !self.apps || !self.connected() {
+            return;
+        }
+        let mut order: Vec<(usize, u32)> = self.wins.values().map(|w| (self.depth(w), w.id)).collect();
+        order.sort();
+        // Closing first, children before parents.
+        for &(_, id) in order.iter().rev() {
+            let w = &self.wins[&id];
+            let want = !w.info.minimized && self.placement(w).is_some_and(|(p, _, _)| p == 0 || self.wins.get(&p).is_some_and(|x| x.announced));
+            if w.announced && !want {
+                self.unannounce(id, true);
+            }
+        }
+        for &(_, id) in &order {
+            let w = &self.wins[&id];
+            let Some((parent, kind, pos)) = self.placement(w) else { continue };
+            if w.info.minimized || (parent != 0 && !self.wins.get(&parent).is_some_and(|x| x.announced)) {
+                continue;
+            }
+            if !w.announced {
+                self.announce(id, parent, kind, pos);
+                continue;
+            }
+            if w.a_parent != parent {
+                // Re-parented (rare): announce again.
+                self.unannounce(id, true);
+                self.announce(id, parent, kind, pos);
+                continue;
+            }
+            let (title, hints) = (w.info.title.clone(), w.info.hints());
+            let (t_changed, p_changed, h_changed) = (w.a_title != title, parent != 0 && w.a_pos != pos, w.a_hints != hints);
+            if t_changed {
+                self.send(proto::window_title(id, &title), None);
+            }
+            if p_changed {
+                self.send(proto::window_move(id, pos.0, pos.1), None);
+            }
+            if h_changed {
+                self.send(proto::size_hints(id, hints), None);
+            }
+            let w = self.wins.get_mut(&id).unwrap();
+            w.a_title = title;
+            w.a_pos = pos;
+            w.a_hints = hints;
+        }
+    }
+
+    fn announce(&mut self, id: u32, parent: u32, kind: u32, pos: (i32, i32)) {
+        let scale = self.scale;
+        let w = self.wins.get_mut(&id).unwrap();
+        let i = &w.info;
+        let msg = proto::window_new(id, i.client[2], i.client[3], &i.title, i.app_id(), parent, pos.0, pos.1, kind);
+        let hints = i.hints();
+        if self.verbose {
+            eprintln!("deskvm-coherence: WindowNew {id} {}x{} {:?} app={} parent={parent} pos={pos:?} kind={kind}", i.client[2], i.client[3], i.title, i.app_id());
+        }
+        w.announced = true;
+        w.a_title = i.title.clone();
+        w.a_parent = parent;
+        w.a_pos = pos;
+        w.a_hints = hints;
+        w.in_flight = false;
+        w.retries = 0;
+        let mut st = Store::new(scale);
+        st.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer };
+        w.store = Arc::new(Mutex::new(st));
+        w.streaming = true;
+        let uuid = w.info.uuid.clone();
+        self.send(msg, None);
+        if hints != [0; 4] {
+            self.send(proto::size_hints(id, hints), None);
+        }
+        self.wl.send(wl::Cmd::Stream { id, uuid });
+    }
+
+    fn unannounce(&mut self, id: u32, tell: bool) {
+        self.stop_stream(id);
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.announced = false;
+            w.in_flight = false;
+            w.retry_at = None;
+        }
+        if tell && self.connected() {
+            self.send(proto::window_close(id), None);
+        }
+    }
+
+    fn stop_stream(&mut self, id: u32) {
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.streaming = false;
+        }
+        self.wl.send(wl::Cmd::Unstream { id });
+        self.pw.send(pw::Cmd::Disconnect { id });
+    }
+
+    fn set_apps(&mut self, on: bool, tell: bool) {
+        if on {
+            if !self.apps {
+                eprintln!("deskvm-coherence: Apps mode on");
+            }
+            self.apps = true;
+            // Minimized windows have no picture; in Apps mode there is no KDE desktop to restore
+            // them from, so bring them back.
+            let mins: Vec<String> = self
+                .wins
+                .values()
+                .filter(|w| w.info.minimized && !w.info.popup && self.mirrored(&w.info))
+                .map(|w| w.info.uuid.clone())
+                .collect();
+            for u in mins {
+                self.command(json!({"op": "unminimize", "id": u}));
+            }
+            self.sync();
+        } else {
+            if self.apps {
+                eprintln!("deskvm-coherence: Apps mode off");
+            }
+            self.apps = false;
+            let ids: Vec<u32> = self.wins.values().filter(|w| w.announced).map(|w| w.id).collect();
+            for id in ids {
+                self.unannounce(id, tell);
+            }
+        }
+    }
+
+    /// Send the window's next Frame if it has new pixels and the last one has been written.
+    fn flush(&mut self, id: u32) {
+        let Some(w) = self.wins.get_mut(&id) else { return };
+        if !w.announced || w.in_flight || self.host.is_none() || !self.hello {
+            return;
+        }
+        let t0 = Instant::now();
+        let msg = w.store.lock().unwrap().encode(id);
+        let Some(msg) = msg else { return };
+        w.in_flight = true;
+        if self.verbose {
+            eprintln!("deskvm-coherence: Frame {id} {} bytes, encode {:.1} ms", msg.len(), t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.stats.2 += 1;
+        if !self.send(msg, Some(id)) {
+            if let Some(w) = self.wins.get_mut(&id) {
+                w.in_flight = false;
+            }
+        }
+    }
+}
+
+/// Start a program in the KDE session: its own transient systemd scope (like KDE's launcher),
+/// so it outlives this service, with the session's environment.
+fn launch(command: &str) {
+    let have_systemd_run = std::path::Path::new("/usr/bin/systemd-run").exists();
+    let mut cmd = if have_systemd_run {
+        let mut c = std::process::Command::new("systemd-run");
+        c.args(["--user", "--scope", "--quiet", "--collect", "--slice=app.slice", "--", "sh", "-c", command]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let pid = child.id();
+            eprintln!("deskvm-coherence: launched pid {pid}: {command}");
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("deskvm-coherence: launch {command:?}: {e}"),
+    }
+}

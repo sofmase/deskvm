@@ -1,0 +1,14 @@
+[Unit]
+Description=deskvm Apps mode (each KDE window as its own Mac window, over vsock)
+PartOf=graphical-session.target
+After=graphical-session.target plasma-workspace.target
+
+[Service]
+ExecStart=/usr/local/bin/deskvm-coherence
+Restart=always
+RestartSec=2
+# Programs started for the Mac run in their own scopes; never take them down with us.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

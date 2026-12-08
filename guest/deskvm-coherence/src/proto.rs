@@ -1,0 +1,187 @@
+//! Wire protocol v2 (docs/SEAMLESS-APPS.md): `u32 len`, `u16 type`, `u16 reserved`, payload.
+//! Little-endian; `str` = `u32 byte length` + UTF-8.
+
+use std::io::{self, Read};
+
+pub const VERSION: u32 = 2;
+
+// Guest -> host
+pub const T_HELLO: u16 = 1;
+pub const T_WINDOW_NEW: u16 = 2;
+pub const T_WINDOW_TITLE: u16 = 3;
+pub const T_FRAME: u16 = 4;
+pub const T_WINDOW_CLOSE: u16 = 5;
+pub const T_SIZE_HINTS: u16 = 6;
+pub const T_WINDOW_MOVE: u16 = 8;
+pub const T_CLIPBOARD: u16 = 9;
+
+/// WindowNew kinds.
+pub const KIND_NORMAL: u32 = 0;
+pub const KIND_DIALOG: u32 = 1;
+pub const KIND_POPUP: u32 = 2;
+
+/// A message from the host.
+#[derive(Debug, Clone)]
+pub enum HostMsg {
+    Hello { version: u32, scale: u32 },
+    Configure { id: u32, w: i32, h: i32 },
+    CloseRequest { id: u32 },
+    Focus { id: u32, focused: bool },
+    Key { id: u32, code: u32, pressed: bool },
+    PointerMove { id: u32, x: f64, y: f64 },
+    Button { id: u32, button: u32, pressed: bool },
+    Scroll { id: u32, dx: f64, dy: f64 },
+    Launch { command: String },
+    PointerLeave { id: u32 },
+    SetMode { apps: bool },
+    Clipboard { text: String },
+    Unknown { ty: u16 },
+}
+
+/// Largest message we accept from the host (clipboard text included).
+const MAX_IN: u32 = 64 << 20;
+
+pub fn read_msg(r: &mut impl Read) -> io::Result<HostMsg> {
+    let mut hdr = [0u8; 4];
+    r.read_exact(&mut hdr)?;
+    let len = u32::from_le_bytes(hdr);
+    if !(4..=MAX_IN).contains(&len) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad message length {len}")));
+    }
+    let mut buf = vec![0u8; len as usize];
+    r.read_exact(&mut buf)?;
+    let ty = u16::from_le_bytes([buf[0], buf[1]]);
+    let mut p = Cursor { b: &buf[4..], at: 0 };
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, format!("short payload for type {ty}"));
+    let m = match ty {
+        100 => HostMsg::Hello { version: p.u32().ok_or_else(bad)?, scale: p.u32().ok_or_else(bad)? },
+        101 => HostMsg::Configure {
+            id: p.u32().ok_or_else(bad)?,
+            w: p.i32().ok_or_else(bad)?,
+            h: p.i32().ok_or_else(bad)?,
+        },
+        102 => HostMsg::CloseRequest { id: p.u32().ok_or_else(bad)? },
+        103 => HostMsg::Focus { id: p.u32().ok_or_else(bad)?, focused: p.u32().ok_or_else(bad)? != 0 },
+        104 => HostMsg::Key {
+            id: p.u32().ok_or_else(bad)?,
+            code: p.u32().ok_or_else(bad)?,
+            pressed: p.u32().ok_or_else(bad)? != 0,
+        },
+        105 => HostMsg::PointerMove {
+            id: p.u32().ok_or_else(bad)?,
+            x: p.f64().ok_or_else(bad)?,
+            y: p.f64().ok_or_else(bad)?,
+        },
+        106 => HostMsg::Button {
+            id: p.u32().ok_or_else(bad)?,
+            button: p.u32().ok_or_else(bad)?,
+            pressed: p.u32().ok_or_else(bad)? != 0,
+        },
+        107 => HostMsg::Scroll {
+            id: p.u32().ok_or_else(bad)?,
+            dx: p.f64().ok_or_else(bad)?,
+            dy: p.f64().ok_or_else(bad)?,
+        },
+        108 => HostMsg::Launch { command: p.str().ok_or_else(bad)? },
+        109 => HostMsg::PointerLeave { id: p.u32().ok_or_else(bad)? },
+        110 => HostMsg::SetMode { apps: p.u32().ok_or_else(bad)? != 0 },
+        111 => HostMsg::Clipboard { text: p.str().ok_or_else(bad)? },
+        _ => HostMsg::Unknown { ty },
+    };
+    Ok(m)
+}
+
+struct Cursor<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let s = self.b.get(self.at..self.at + N)?;
+        self.at += N;
+        s.try_into().ok()
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.take::<4>().map(u32::from_le_bytes)
+    }
+    fn i32(&mut self) -> Option<i32> {
+        self.take::<4>().map(i32::from_le_bytes)
+    }
+    fn f64(&mut self) -> Option<f64> {
+        self.take::<8>().map(f64::from_le_bytes)
+    }
+    fn str(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        let s = self.b.get(self.at..self.at + n)?;
+        self.at += n;
+        Some(String::from_utf8_lossy(s).into_owned())
+    }
+}
+
+/// Builds one outgoing message; `finish` fills in the length.
+pub struct Msg(pub Vec<u8>);
+
+impl Msg {
+    pub fn new(ty: u16) -> Self {
+        Self::with_capacity(ty, 64)
+    }
+    pub fn with_capacity(ty: u16, cap: usize) -> Self {
+        let mut v = Vec::with_capacity(cap + 8);
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&ty.to_le_bytes());
+        v.extend_from_slice(&0u16.to_le_bytes());
+        Msg(v)
+    }
+    pub fn u32(mut self, x: u32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    pub fn i32(mut self, x: i32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    pub fn str(mut self, s: &str) -> Self {
+        self.0.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        self.0.extend_from_slice(s.as_bytes());
+        self
+    }
+    pub fn finish(mut self) -> Vec<u8> {
+        let len = (self.0.len() - 4) as u32;
+        self.0[0..4].copy_from_slice(&len.to_le_bytes());
+        self.0
+    }
+}
+
+pub fn hello() -> Vec<u8> {
+    Msg::new(T_HELLO).u32(VERSION).finish()
+}
+#[allow(clippy::too_many_arguments)]
+pub fn window_new(id: u32, w: i32, h: i32, title: &str, app_id: &str, parent: u32, x: i32, y: i32, kind: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_NEW)
+        .u32(id)
+        .i32(w)
+        .i32(h)
+        .str(title)
+        .str(app_id)
+        .u32(parent)
+        .i32(x)
+        .i32(y)
+        .u32(kind)
+        .finish()
+}
+pub fn window_move(id: u32, x: i32, y: i32) -> Vec<u8> {
+    Msg::new(T_WINDOW_MOVE).u32(id).i32(x).i32(y).finish()
+}
+pub fn window_title(id: u32, title: &str) -> Vec<u8> {
+    Msg::new(T_WINDOW_TITLE).u32(id).str(title).finish()
+}
+pub fn window_close(id: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_CLOSE).u32(id).finish()
+}
+pub fn size_hints(id: u32, h: [i32; 4]) -> Vec<u8> {
+    Msg::new(T_SIZE_HINTS).u32(id).i32(h[0]).i32(h[1]).i32(h[2]).i32(h[3]).finish()
+}
+pub fn clipboard(text: &str) -> Vec<u8> {
+    Msg::with_capacity(T_CLIPBOARD, text.len() + 4).str(text).finish()
+}

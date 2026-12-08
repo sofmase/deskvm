@@ -228,6 +228,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(retryInstall:))]
+        fn retry_install(&self, _sender: Option<&AnyObject>) {
+            if let Some(cfg) = self.sel_cfg() {
+                self.retry_install_for(cfg);
+            }
+        }
+
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, _sender: Option<&AnyObject>) {
             self.hardware_changed();
@@ -991,6 +998,11 @@ impl Manager {
             return format!("Creating · {p}");
         }
         let state = capitalize(state_name(self.vz_state(name)));
+        if self.vz_state(name) == VZVirtualMachineState::Running {
+            if let Some(t) = crate::firstboot::short_line(name) {
+                return format!("{state} · {t}");
+            }
+        }
         match Config::load(name) {
             Ok(c) => format!("{state} · {} CPUs · {} GB", c.cpus, c.memory_gib),
             Err(_) => state,
@@ -1033,6 +1045,11 @@ impl Manager {
         match &preparing {
             Some(p) => parts.push(format!("Creating: {p}")),
             None => parts.push(capitalize(&self.state_text(&name))),
+        }
+        if self.vz_state(&name) == VZVirtualMachineState::Running {
+            if let Some(t) = crate::firstboot::status_line(&name) {
+                parts.push(t);
+            }
         }
         if let Some(p) = iv.pending.borrow().get(&name) {
             parts.push(
@@ -1189,6 +1206,10 @@ impl Manager {
             ),
             4 => format!("{up}{}", cfg.shares.iter().map(|s| format!("{}{}{}", s.name, s.read_only, s.path.display())).collect::<String>()),
             5 => format!("{up}{}", ops::list_snapshots(cfg).iter().map(|s| s.id.clone()).collect::<String>()),
+            0 => format!(
+                "{up}{:?}",
+                crate::firstboot::state(&cfg.name).filter(|_| up).map(|s| matches!(s, crate::firstboot::State::Failed { .. }))
+            ),
             _ => format!("{up}"),
         }
     }
@@ -1199,6 +1220,31 @@ impl Manager {
         p.labels.insert("state", f.text("State", ""));
         p.labels.insert("os", f.text("System", ""));
         p.labels.insert("uptime", f.text("Up for", ""));
+        if up && crate::firstboot::state(&cfg.name).is_some() {
+            // The first start installs the desktop (cloud-init): how far it is.
+            let failed = matches!(crate::firstboot::state(&cfg.name), Some(crate::firstboot::State::Failed { .. }));
+            let y = f.y;
+            let (b, c) = f.meter("First setup");
+            if failed {
+                // No bar for a failed install: the message, and a way to try again.
+                b.setHidden(true);
+                c.setFrame(rect(Form::X + LABEL_W, y + 2.0, 240.0, 16.0));
+                c.setTextColor(Some(&NSColor::systemRedColor()));
+                let retry = make_button("Retry install", sel!(retryInstall:), self, f.mtm);
+                retry.setFrame(rect(Form::X + LABEL_W + 246.0, y - 4.0, 120.0, 26.0));
+                f.view.addSubview(&retry);
+                f.y += 4.0;
+            }
+            p.bars.insert("setup", b);
+            p.labels.insert("setup", c);
+            let last = f.text("Last output", "");
+            last.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
+            last.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            if let Some(cell) = last.cell() {
+                cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+            }
+            p.labels.insert("setup_last", last);
+        }
         f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
         f.section("Usage");
         let (b, c) = f.meter("CPU");
@@ -1975,6 +2021,29 @@ impl Manager {
         match self.ivars().tab.get() {
             0 => {
                 set("state", &capitalize(&self.state_text(&cfg.name)));
+                if let Some(st) = crate::firstboot::state(&cfg.name).filter(|_| up) {
+                    use crate::firstboot::State;
+                    let (frac, caption, last) = match st {
+                        State::Starting { min } => (0.0, format!("starting the first boot · {min} min"), String::new()),
+                        State::Installing { min, step, progress, last } => (
+                            progress.unwrap_or(0.0),
+                            match progress {
+                                Some(p) if p > 0.0 => format!("{:.0}% · {min} min · {step}", p * 100.0),
+                                _ => format!("{min} min · {step}"),
+                            },
+                            last,
+                        ),
+                        State::Restarting => (1.0, "desktop installed, restarting".into(), String::new()),
+                        State::Failed { last } => (0.0, "Desktop install failed — see Logs".into(), last),
+                        State::Ready => (1.0, "done: desktop ready".into(), String::new()),
+                    };
+                    meter("setup", frac);
+                    set("setup", &caption);
+                    if let Some(l) = p.labels.get("setup") {
+                        l.setToolTip(Some(&ns(&caption))); // the caption can be cut at 920 wide
+                    }
+                    set("setup_last", if last.is_empty() { dash } else { &last });
+                }
                 match &g {
                     Some(g) if g.updated.is_some() => {
                         set("os", &format!("{}  ·  kernel {}", g.os, g.kernel));
@@ -2149,6 +2218,22 @@ impl Manager {
         }
     }
 
+    /// Run the desktop install again in the background (over SSH); an alert if that cannot start.
+    fn retry_install_for(&self, cfg: Config) {
+        std::thread::spawn(move || {
+            let name = cfg.name.clone();
+            if let Err(e) = crate::firstboot::retry(&cfg) {
+                DispatchQueue::main().exec_async(move || {
+                    MANAGER.with(|m| {
+                        if let Some(m) = m.get() {
+                            m.alert(&format!("Could not retry the install in {name}"), &format!("{e}\n\n{}", crate::firstboot::NO_NETWORK_HINT));
+                        }
+                    })
+                });
+            }
+        });
+    }
+
     /// "running", "suspended", "stopped", ... including VMs without a window.
     fn state_text(&self, name: &str) -> String {
         match self.ivars().running.borrow().get(name) {
@@ -2163,6 +2248,10 @@ impl Manager {
             return p.clone();
         }
         match self.ivars().running.borrow().get(name) {
+            Some(w) if w.raw_state() == VZVirtualMachineState::Running => match crate::firstboot::status_line(name) {
+                Some(t) => format!("{} · {t}", w.status_text()),
+                None => w.status_text(),
+            },
             Some(w) => w.status_text(),
             None => "stopped".into(),
         }
@@ -2491,6 +2580,14 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "retry-install" => match Config::load(&name) {
+                Ok(cfg) if self.is_up(&name) => {
+                    self.retry_install_for(cfg);
+                    "retrying the desktop install\n".into()
+                }
+                Ok(_) => "start the VM first\n".into(),
+                Err(e) => format!("{e}\n"),
+            },
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
@@ -2776,7 +2873,12 @@ impl Manager {
                 // The library window's views as text (class, frame, text, state): a check that
                 // does not depend on the window being drawable.
                 let mut out = String::new();
-                let w = self.window();
+                // `dump NAME`: that VM's window instead (status bar, first-setup overlay).
+                let vm = self.ivars().running.borrow().get(&name).map(|w| w.window().retain());
+                let w = match &vm {
+                    Some(w) => w,
+                    None => self.window(),
+                };
                 out += &format!(
                     "window canBecomeKey={} key={} firstResponder={}\n",
                     w.canBecomeKeyWindow(),
