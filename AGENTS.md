@@ -157,7 +157,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Start; running → mode, Show window, Apps mode switch, Shut down, Open app ▸ (guest programs);
   Open deskvm…. Control command `menu` prints it as text (verified).
 - `todo` Templates gallery (other distros).
-- `todo` Import / export, start at login.
+- `done (2026-12-09)` **Export / import**: ⋯ → Export… (stopped VMs), New VM → Import…, CLI
+  `deskvm export NAME FILE.deskvm` / `deskvm import FILE.deskvm [NAME]`. Apple Archive (`aa`,
+  LZFSE) of disk, efi-vars, ssh key, machine-id and vm.conf with the private network cleared
+  (keys/state stay behind). Import: new SSH port (and MAC/IP on NAT), new machine identity,
+  missing shared folders dropped, new hostname if renamed, disk made sparse again with
+  `F_PUNCHHOLE` (rewriting with seeks is not enough: APFS fills small gaps). Verified with fed:
+  4.5 GB used → 2.7 GB file in 74 s; import 24 s, 4.3 GB on disk, boots and answers SSH.
+- `todo` Start at login.
 - `todo` Verify suspend/resume end to end (needs ~9 GB free on the Mac for an 8 GB VM).
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 

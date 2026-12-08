@@ -2256,6 +2256,43 @@ fn main() {
                 }
             }
         }
+        "export" => {
+            let name = need_name(&args);
+            let Some(file) = args.get(2) else {
+                eprintln!("usage: deskvm export NAME FILE.deskvm");
+                exit(2)
+            };
+            let cfg = Config::load(&name).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                exit(1)
+            });
+            if let Some(state) = send(&format!("status {name}")) {
+                if !matches!(state.trim(), "stopped" | "error" | "") {
+                    eprintln!("{name} is {}: shut it down first", state.trim());
+                    exit(1)
+                }
+            }
+            match ops::export_vm(&cfg, Path::new(file)) {
+                Ok(()) => println!("exported {name} to {file}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit(1)
+                }
+            }
+        }
+        "import" => {
+            let Some(file) = args.get(1) else {
+                eprintln!("usage: deskvm import FILE.deskvm [NAME]");
+                exit(2)
+            };
+            match ops::import_vm(Path::new(file), args.get(2).map(String::as_str)) {
+                Ok(n) => println!("imported as {n}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit(1)
+                }
+            }
+        }
         "cert" | "certs" => {
             // Global (every VM): the GUI's monitor notices the change and syncs running guests.
             match (args.get(1).map(String::as_str), args.get(2)) {
@@ -2364,7 +2401,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]"
             );
             exit(2)
         }

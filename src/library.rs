@@ -187,6 +187,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(exportAction:))]
+        fn export_action(&self, _sender: Option<&AnyObject>) {
+            self.export_dialog();
+        }
+
         #[unsafe(method(cloneAction:))]
         fn clone_action(&self, _sender: Option<&AnyObject>) {
             self.clone_dialog();
@@ -809,6 +814,7 @@ impl Manager {
             ("Restart", sel!(restartAction:)),
             ("Force stop", sel!(forceStop:)),
             ("Clone…", sel!(cloneAction:)),
+            ("Export…", sel!(exportAction:)),
             ("Open in Terminal", sel!(terminalAction:)),
             ("Show in Finder", sel!(finderAction:)),
             ("Delete…", sel!(deleteAction:)),
@@ -2260,6 +2266,65 @@ impl Manager {
 
     // ------------------------------------------------------------------ dialogs
 
+    fn export_dialog(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        if self.is_up(&cfg.name) {
+            self.alert("Shut the VM down first", "A VM is exported while it is shut down, so its disk is consistent.");
+            return;
+        }
+        let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm());
+        panel.setNameFieldStringValue(&ns(&format!("{}.deskvm", cfg.name)));
+        panel.setMessage(Some(&ns("Export the VM (disk and settings) to one file. Private-network keys are not included.")));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(dest) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        set_progress(&cfg.name, "exporting…");
+        std::thread::spawn(move || {
+            let result = ops::export_vm(&cfg, &dest);
+            DispatchQueue::main().exec_async(move || {
+                PREPARING.lock().unwrap().remove(&cfg.name);
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.rebuild();
+                        match result {
+                            Ok(()) => m.alert("Exported", &format!("{} is saved in {}.", cfg.name, dest.display())),
+                            Err(e) => m.alert("Could not export the VM", &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn import_dialog(&self) {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setMessage(Some(&ns("Choose a deskvm export (.deskvm)")));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(file) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        std::thread::spawn(move || {
+            let result = ops::import_vm(&file, None);
+            DispatchQueue::main().exec_async(move || {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        match result {
+                            Ok(name) => {
+                                *m.ivars().selected.borrow_mut() = Some(name.clone());
+                                m.rebuild();
+                                m.alert("Imported", &format!("The VM is called {name}. Start it when you are ready."));
+                            }
+                            Err(e) => m.alert("Could not import", &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     fn new_vm_dialog(&self) {
         let mtm = self.mtm();
         let mut n = 1;
@@ -2276,6 +2341,7 @@ impl Manager {
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));
+        a.addButtonWithTitle(&ns("Import…"));
         let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 340.0, 150.0));
         let mut fields = Vec::new();
         for (i, (k, v)) in [("Name", default), ("CPUs", "4".into()), ("Memory (GB)", "8".into()), ("Disk (GB)", "40".into())]
@@ -2301,8 +2367,13 @@ impl Manager {
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
         a.window().setInitialFirstResponder(Some(&fields[0]));
-        if a.runModal() != 1000 {
-            return;
+        match a.runModal() {
+            1000 => {}
+            1002 => {
+                self.import_dialog();
+                return;
+            }
+            _ => return,
         }
         let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
         let (distro, desktop) = match popup.indexOfSelectedItem() {

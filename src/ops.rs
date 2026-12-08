@@ -657,3 +657,170 @@ pub(crate) fn ensure_guest_mount(cfg: &Config) -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+// ------------------------------------------------------------------ export / import
+
+/// Export a stopped VM to one Apple Archive file (`.deskvm`, LZFSE): disk, firmware variables,
+/// SSH key and settings. Private-network keys and state stay behind (sign in again after
+/// import); snapshots and logs are not included.
+pub(crate) fn export_vm(cfg: &Config, dest: &Path) -> Result<(), String> {
+    if crate::suspend_file_exists(&cfg.name) {
+        return Err(format!("{} is suspended: resume it and shut it down first", cfg.name));
+    }
+    let stage_root = vms_root().join(format!(".export-{}-{}", cfg.name, std::process::id()));
+    let stage = stage_root.join(&cfg.name);
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        for f in ["disk", "efi-vars", "ssh_key", "ssh_key.pub", "machine-id"] {
+            if cfg.dir.join(f).exists() {
+                clone_file(&cfg.dir.join(f), &stage.join(f))?;
+            }
+        }
+        let mut c = cfg.clone();
+        c.dir = stage.clone();
+        c.overlay.clear();
+        c.overlay_url.clear();
+        c.save().map_err(|e| e.to_string())?;
+        let out = Command::new("/usr/bin/aa")
+            .args(["archive", "-a", "lzfse", "-d"])
+            .arg(&stage_root)
+            .arg("-o")
+            .arg(dest)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(dest);
+            return Err(format!("aa archive: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&stage_root);
+    result
+}
+
+/// Import a `.deskvm` file as a new VM (named after the exported one, or `name`). It gets its
+/// own SSH port, machine identity and, on the shared network, MAC and address. Returns the name.
+pub(crate) fn import_vm(file: &Path, name: Option<&str>) -> Result<String, String> {
+    let tmp = vms_root().join(format!(".import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<String, String> {
+        let out = Command::new("/usr/bin/aa")
+            .args(["extract", "-i"])
+            .arg(file)
+            .arg("-d")
+            .arg(&tmp)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("not a deskvm export ({})", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let inner = std::fs::read_dir(&tmp)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("vm.conf").exists() && p.join("disk").exists())
+            .ok_or("not a deskvm export (no vm.conf and disk inside)")?;
+        let base = name
+            .map(str::to_string)
+            .or_else(|| inner.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "imported".into());
+        if !valid_name(&base) {
+            return Err("use letters, digits, - or _ for the name".into());
+        }
+        let mut new_name = base.clone();
+        let mut n = 2;
+        while vm_path(&new_name).exists() {
+            new_name = format!("{base}-{n}");
+            n += 1;
+        }
+        // Extraction writes the empty parts of the disk as zeros: make it sparse again.
+        sparsify(&inner.join("disk"))?;
+        let old_name = inner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        std::fs::rename(&inner, vm_path(&new_name)).map_err(|e| e.to_string())?;
+        let mut cfg = Config::load(&new_name)?;
+        if new_name != old_name {
+            cfg.pending_hostname = new_name.clone();
+        }
+        if cfg.network == "user" {
+            cfg.ssh_port = next_free_ssh_port();
+        } else {
+            cfg.mac = random_mac();
+            cfg.ip = next_free_ip();
+            cfg.ssh_port = 0;
+        }
+        // Shared folders point at paths on the exporting Mac: keep only those that exist here.
+        cfg.shares.retain(|s| s.path.is_dir());
+        cfg.save().map_err(|e| e.to_string())?;
+        let id = unsafe { VZGenericMachineIdentifier::new() };
+        let data = unsafe { id.dataRepresentation() };
+        std::fs::write(cfg.dir.join("machine-id"), data.to_vec()).map_err(|e| e.to_string())?;
+        let _ = std::fs::set_permissions(cfg.dir.join("ssh_key"), std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        vm_log(&cfg, &format!("imported from {}", file.display()));
+        Ok(new_name)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
+/// Turn runs of zero bytes into holes in place (APFS `F_PUNCHHOLE`), so an extracted disk
+/// uses only the space of its data. Rewriting with seeks is not enough: APFS fills small gaps.
+fn sparsify(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    #[repr(C)]
+    struct PunchHole {
+        flags: u32,
+        reserved: u32,
+        offset: i64,
+        length: i64,
+    }
+    const F_PUNCHHOLE: libc::c_int = 99;
+    const BLOCK: usize = 4096;
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
+    let fd = f.as_raw_fd();
+    let mut buf = vec![0u8; 8 << 20];
+    let mut pos = 0u64;
+    let mut hole: Option<u64> = None; // start of the current zero run
+    let punch = |start: u64, end: u64| -> Result<(), String> {
+        if end <= start {
+            return Ok(());
+        }
+        let arg = PunchHole { flags: 0, reserved: 0, offset: start as i64, length: (end - start) as i64 };
+        if unsafe { libc::fcntl(fd, F_PUNCHHOLE, &arg) } != 0 {
+            return Err(format!("punch hole: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    };
+    loop {
+        let mut n = 0;
+        while n < buf.len() {
+            let r = f.read(&mut buf[n..]).map_err(|e| e.to_string())?;
+            if r == 0 {
+                break;
+            }
+            n += r;
+        }
+        if n == 0 {
+            break;
+        }
+        for i in (0..n).step_by(BLOCK) {
+            let at = pos + i as u64;
+            let zero = buf[i..(i + BLOCK).min(n)].iter().all(|&b| b == 0);
+            match (zero, hole) {
+                (true, None) => hole = Some(at),
+                (false, Some(start)) => {
+                    punch(start, at)?;
+                    hole = None;
+                }
+                _ => {}
+            }
+        }
+        pos += n as u64;
+    }
+    if let Some(start) = hole {
+        // Not past the last whole block: the file keeps its length.
+        punch(start, pos - pos % BLOCK as u64)?;
+    }
+    f.sync_all().map_err(|e| e.to_string())
+}
