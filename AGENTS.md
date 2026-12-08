@@ -81,7 +81,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   YAML plain scalar with `: ` or `{}` silently drops the whole user-data (use `- |` blocks and
   check with `ruby -ryaml`); the cloud image lacks `kernel-modules` (virtio_snd) and, with weak
   deps off, `pipewire` itself. The guest settings script skips X11 tweaks on Fedora (Wayland
-  scales on its own; font DPI or GDK_SCALE would double it).
+  scales on its own; font DPI or GDK_SCALE would double it). Plasma 6 ignores the ACPI power
+  button (Stop) unless `/etc/xdg/powerdevilrc` sets `[AC|Battery|LowBattery][SuspendAndShutdown]
+  PowerButtonAction=8` (the Plasma 5 `powermanagementprofilesrc` is no longer read).
 - **Layout**: the library window's minimum is 920×560; panes are laid out for the current width
   and rebuilt when it changes. Check every tab with `dump` at 920 wide (no control past the edge).
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.

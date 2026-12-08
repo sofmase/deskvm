@@ -696,15 +696,15 @@ write_files:
       # No GPU in the VM: every animation frame is drawn on the CPU (llvmpipe).
       [KDE]
       AnimationDurationFactor=0
-  - path: /etc/xdg/powermanagementprofilesrc
+  - path: /etc/xdg/powerdevilrc
     content: |
-      # deskvm: the VM's power button (Shut down in deskvm) powers off without a prompt.
-      [AC][HandleButtonEvents]
-      powerButtonAction=8
-      [Battery][HandleButtonEvents]
-      powerButtonAction=8
-      [LowBattery][HandleButtonEvents]
-      powerButtonAction=8
+      # deskvm: the VM's power button (Shut down in deskvm) powers off without a prompt (Plasma 6).
+      [AC][SuspendAndShutdown]
+      PowerButtonAction=8
+      [Battery][SuspendAndShutdown]
+      PowerButtonAction=8
+      [LowBattery][SuspendAndShutdown]
+      PowerButtonAction=8
   - path: /etc/binfmt.d/rosetta.conf
     content: |
       :rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF
