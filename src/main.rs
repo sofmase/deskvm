@@ -11,6 +11,7 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod firstboot;
 mod ops;
 mod qcow2;
 
@@ -395,76 +396,47 @@ fn random_mac() -> String {
     format!("52:55:55:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
 }
 
-fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (String, String, String) {
-    if cfg.distro == "fedora" {
-        return cloud_init_fedora(cfg, pubkey, pw_hash);
-    }
-    let user = &cfg.ssh_user;
-    let tz = host_timezone();
-    // X11 sessions, so the SPICE agent can share the clipboard.
-    let (packages, login_file) = if desktop == "kde" {
-        (
-            "kde-plasma-desktop plasma-nm network-manager konsole dolphin firefox sddm",
-            format!(
-                "  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasma\n"
-            ),
-        )
-    } else {
-        (
-            "ubuntu-desktop-minimal network-manager",
-            format!(
-                "  - path: /etc/gdm3/custom.conf\n    content: |\n      [daemon]\n      AutomaticLoginEnable=true\n      AutomaticLogin={user}\n      WaylandEnable=false\n"
-            ),
-        )
-    };
-    let (gw, dns) = if cfg.network == "user" {
-        ("192.168.127.1".to_string(), "192.168.127.1".to_string())
-    } else {
-        (format!("{NAT_PREFIX}.1"), format!("{NAT_PREFIX}.1, 1.1.1.1, 8.8.8.8"))
-    };
-    let indent = |t: &str| t.lines().map(|l| format!("      {l}\n")).collect::<String>();
-    let settings_script = indent(GUEST_SETTINGS_SCRIPT);
-    let settings_unit = indent(GUEST_SETTINGS_UNIT);
-    let user_data = format!(
-        r#"#cloud-config
-hostname: {name}
-timezone: {tz}
-users:
-  - name: {user}
-    gecos: {user}
-    shell: /bin/bash
-    groups: [sudo, adm]
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    lock_passwd: false
-    passwd: "{pw_hash}"
-    ssh_authorized_keys:
-      - {pubkey}
-ssh_pwauth: false
-package_update: true
-packages:
-  - spice-vdagent
-  - openssh-server
-  # The cloud kernel ships without virtio_snd (sound); the generic kernel's extra modules have it.
-  - linux-image-generic
-  - pulseaudio-utils
-  # Craterline, the bundled game (deskvm installs the game itself once the VM is up).
-  - python3-pygame
-  - python3-numpy
-mounts:
-  - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
-  - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
-write_files:
-{login_file}  - path: /usr/local/bin/deskvm-autoresize
+/// A file's lines indented for a `content: |` block in cloud-init's write_files.
+fn indent(t: &str) -> String {
+    t.lines().map(|l| format!("      {l}\n")).collect()
+}
+
+/// Plasma on Wayland (Fedora; Ubuntu with KDE): use deskvm's display scale, and switch to the
+/// display's preferred mode (the deskvm window's size) whenever deskvm resizes it.
+const DISPLAY_SCRIPT: &str = r#"#!/bin/sh
+# deskvm (Plasma on Wayland): use deskvm's display scale, and switch to the display's
+# preferred mode (the deskvm window's size) whenever deskvm resizes it.
+k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
+fit() {
+  out=$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '/^Output:/{print $3; exit}')
+  [ -n "$out" ] || return
+  id=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json,sys
+for o in json.load(sys.stdin).get("outputs", []):
+    if o.get("connected") and o.get("preferredModes"):
+        print(o["preferredModes"][0]); break' 2>/dev/null)
+  [ -n "$id" ] && kscreen-doctor "output.$out.mode.$id" >/dev/null 2>&1
+  kscreen-doctor "output.$out.scale.$k" >/dev/null 2>&1
+}
+sleep 3; fit
+udevadm monitor --udev --subsystem-match=drm | while read -r line; do
+  case "$line" in *change*) sleep 0.5; fit ;; esac
+done
+"#;
+
+/// Ubuntu with GNOME (X11): the display follows the window through xrandr, and X11 has no
+/// per-output scale, so fonts, GTK and the cursor are scaled by hand (deskvm-settings keeps
+/// them in step with Sharp/Fast).
+const X11_FILES: &str = r#"  - path: /usr/local/bin/deskvm-autoresize
     permissions: "0755"
     content: |
       #!/bin/sh
       # Follow the deskvm window: apply the display's preferred mode whenever the host resizes it.
-      fit() {{ out=$(xrandr | awk '/ connected/{{print $1; exit}}'); [ -n "$out" ] && xrandr --output "$out" --auto; }}
+      fit() { out=$(xrandr | awk '/ connected/{print $1; exit}'); [ -n "$out" ] && xrandr --output "$out" --auto; }
       fit
       # First login: Plasma sizes panels in device pixels, so match the scale deskvm-settings set.
       Q=$(command -v qdbus || echo /usr/lib/qt5/bin/qdbus)
       k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
-      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "panels().forEach(function(p){{p.height=$((44 * k))}})" && touch "$HOME/.config/deskvm-panel-2x" ) &
+      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "panels().forEach(function(p){p.height=$((44 * k))})" && touch "$HOME/.config/deskvm-panel-2x" ) &
       udevadm monitor --udev --subsystem-match=drm | while read -r line; do
         case "$line" in *change*) sleep 0.3; fit ;; esac
       done
@@ -476,32 +448,11 @@ write_files:
       Exec=/usr/local/bin/deskvm-autoresize
       X-KDE-autostart-phase=1
       NoDisplay=true
-  - path: /usr/local/sbin/deskvm-settings
-    permissions: "0755"
-    content: |
-{settings_script}  - path: /etc/systemd/system/deskvm-settings.service
-    content: |
-{settings_unit}  - path: /etc/xdg/kxkbrc
-    content: |
-      # Mac keyboards: Command acts as Ctrl (Cmd+C, Cmd+V, Cmd+T...), Control acts as the Meta key.
-      [Layout]
-      Options=ctrl:swap_lwin_lctl,ctrl:swap_rwin_rctl
-      ResetOldOptions=true
   - path: /etc/xdg/kded5rc
     content: |
       # deskvm sizes the display from the window; KScreen's saved layouts would fight it.
       [Module-kscreen]
       autoload=false
-  - path: /etc/xdg/kdeglobals
-    content: |
-      # deskvm renders the display at twice the window size; KDE scales 2x to match. Locked
-      # ([$i]) so KDE's display settings cannot set a scale that fights it.
-      [KScreen][$i]
-      ScaleFactor=2
-      ScreenScaleFactors=Virtual-1=2;
-      # No GPU in the VM: every animation frame is drawn on the CPU (llvmpipe).
-      [KDE]
-      AnimationDurationFactor=0
   - path: /etc/xdg/kwinrc
     content: |
       # No GPU in the VM, so compositing runs on the CPU at Retina size; X draws directly instead.
@@ -522,6 +473,96 @@ write_files:
     content: |
       [General]
       forceFontDPI[$i]=192
+"#;
+
+fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (String, String, String) {
+    if cfg.distro == "fedora" {
+        return cloud_init_fedora(cfg, pubkey, pw_hash);
+    }
+    let user = &cfg.ssh_user;
+    let tz = host_timezone();
+    // KDE: Plasma on Wayland (as on Fedora; seamless apps use KWin's Wayland protocols), the
+    // display follows the window through kscreen-doctor. GNOME: X11, with the SPICE agent for
+    // the clipboard.
+    let (agent, desktop_files) = if desktop == "kde" {
+        (
+            "",
+            format!(
+                "  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
+                 # Tells deskvm-settings to leave the X11 scale tweaks out (Wayland scales by itself).\n\
+                 \x20 - path: /etc/deskvm-wayland\n    content: |\n      plasma\n\
+                 \x20 - path: /usr/local/bin/deskvm-display\n    permissions: \"0755\"\n    content: |\n{display}\
+                 \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n",
+                display = indent(DISPLAY_SCRIPT),
+            ),
+        )
+    } else {
+        (
+            "  - spice-vdagent\n",
+            format!(
+                "  - path: /etc/gdm3/custom.conf\n    content: |\n      [daemon]\n      AutomaticLoginEnable=true\n      AutomaticLogin={user}\n      WaylandEnable=false\n{X11_FILES}"
+            ),
+        )
+    };
+    let (gw, dns) = if cfg.network == "user" {
+        ("192.168.127.1".to_string(), "192.168.127.1".to_string())
+    } else {
+        (format!("{NAT_PREFIX}.1"), format!("{NAT_PREFIX}.1, 1.1.1.1, 8.8.8.8"))
+    };
+    let settings_script = indent(GUEST_SETTINGS_SCRIPT);
+    let settings_unit = indent(GUEST_SETTINGS_UNIT);
+    let install_script = indent(&firstboot::install_script("ubuntu", desktop));
+    let user_data = format!(
+        r#"#cloud-config
+hostname: {name}
+timezone: {tz}
+users:
+  - name: {user}
+    gecos: {user}
+    shell: /bin/bash
+    groups: [sudo, adm]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    passwd: "{pw_hash}"
+    ssh_authorized_keys:
+      - {pubkey}
+ssh_pwauth: false
+bootcmd:
+  # Keep the console readable during the first install: systemd prints a line for every SSH
+  # login (deskvm reads the guest every few seconds). SIGRTMIN+21 turns its console status off.
+  - [bash, -c, "kill -s SIGRTMIN+21 1"]
+package_update: true
+packages:
+{agent}  - openssh-server
+  # The cloud kernel ships without virtio_snd (sound); the generic kernel's extra modules have it.
+  - linux-image-generic
+  - pulseaudio-utils
+  # Craterline, the bundled game (deskvm installs the game itself once the VM is up).
+  - python3-pygame
+  - python3-numpy
+mounts:
+  - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
+  - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
+write_files:
+{desktop_files}  - path: /usr/local/sbin/deskvm-install-desktop
+    permissions: "0755"
+    content: |
+{install_script}  - path: /usr/local/sbin/deskvm-settings
+    permissions: "0755"
+    content: |
+{settings_script}  - path: /etc/systemd/system/deskvm-settings.service
+    content: |
+{settings_unit}  - path: /etc/xdg/kxkbrc
+    content: |
+      # Mac keyboards: Command acts as Ctrl (Cmd+C, Cmd+V, Cmd+T...), Control acts as the Meta key.
+      [Layout]
+      Options=ctrl:swap_lwin_lctl,ctrl:swap_rwin_rctl
+      ResetOldOptions=true
+  - path: /etc/xdg/kdeglobals
+    content: |
+      # No GPU in the VM: every animation frame is drawn on the CPU (llvmpipe).
+      [KDE]
+      AnimationDurationFactor=0
   - path: /etc/xdg/powermanagementprofilesrc
     content: |
       # deskvm: the VM's power button (Shut down in deskvm) powers off without a prompt.
@@ -531,6 +572,13 @@ write_files:
       powerButtonAction=8
       [LowBattery][HandleButtonEvents]
       powerButtonAction=8
+  - path: /etc/systemd/logind.conf.d/deskvm-power.conf
+    content: |
+      # deskvm: Shut down (the VM's power button) powers off. Plasma 5.27 on Wayland blocks
+      # logind's power key handling and then ignores the key; logind takes it regardless.
+      [Login]
+      HandlePowerKey=poweroff
+      PowerKeyIgnoreInhibited=yes
   - path: /usr/local/sbin/deskvm-netwatch
     permissions: "0755"
     content: |
@@ -566,37 +614,14 @@ write_files:
 runcmd:
   - systemctl enable --now deskvm-netwatch.service
   - systemctl enable deskvm-settings.service
-  # The desktop is installed here rather than through `packages:` so a dropped download is retried.
-  - |
-    export DEBIAN_FRONTEND=noninteractive
-    for try in 1 2 3 4 5 6 7 8; do
-      echo "deskvm: $(date +%T) installing the desktop (try $try)" > /dev/hvc0
-      if apt-get -o Acquire::Retries=10 -o Dpkg::Options::=--force-confold install -y {packages} >> /var/log/deskvm-install.log 2>&1; then
-        echo "deskvm: $(date +%T) desktop installed" > /dev/hvc0
-        break
-      fi
-      tail -n 5 /var/log/deskvm-install.log > /dev/hvc0
-      dpkg --configure -a >> /var/log/deskvm-install.log 2>&1
-      sleep 30
-    done
-  # eth0 stays on systemd-networkd during setup (installing NetworkManager would take it
-  # over mid-install); from the next boot NetworkManager owns it, and cloud-init leaves it alone.
-  - |
-    cat > /etc/netplan/60-deskvm-networkmanager.yaml <<'NETPLAN'
-    network:
-      version: 2
-      ethernets:
-        eth0:
-          renderer: NetworkManager
-    NETPLAN
-    chmod 600 /etc/netplan/60-deskvm-networkmanager.yaml
-    echo 'network: {{config: disabled}}' > /etc/cloud/cloud.cfg.d/99-deskvm-network.cfg
-  - systemctl set-default graphical.target
-  - systemctl disable systemd-networkd-wait-online.service || true
+  # The desktop is installed here rather than through `packages:` so a dropped download is
+  # retried; the VM switches to it (NetworkManager, graphical boot) only if that worked.
+  - /usr/local/sbin/deskvm-install-desktop
 power_state:
   mode: reboot
   message: deskvm first-boot setup finished
-  condition: true
+  # Only into a desktop that is there; a failed install stays up, with its network, for Retry.
+  condition: [test, -e, /var/lib/deskvm/desktop-installed]
 "#,
         name = cfg.name,
     );
@@ -618,12 +643,10 @@ fn cloud_init_fedora(cfg: &Config, pubkey: &str, pw_hash: &str) -> (String, Stri
     } else {
         (format!("{NAT_PREFIX}.1"), format!("{NAT_PREFIX}.1, 1.1.1.1, 8.8.8.8"))
     };
-    let indent = |t: &str| t.lines().map(|l| format!("      {l}\n")).collect::<String>();
     let settings_script = indent(GUEST_SETTINGS_SCRIPT);
     let settings_unit = indent(GUEST_SETTINGS_UNIT);
-    let packages = "plasma-desktop plasma-workspace-wayland kwin-wayland sddm sddm-wayland-plasma kscreen \
-                    konsole dolphin firefox plasma-nm breeze-icon-theme pipewire pipewire-alsa pipewire-pulseaudio wireplumber \
-                    dejavu-sans-fonts dejavu-serif-fonts";
+    let install_script = indent(&firstboot::install_script("fedora", "kde"));
+    let display = indent(DISPLAY_SCRIPT);
     let user_data = format!(
         r#"#cloud-config
 hostname: {name}
@@ -639,6 +662,10 @@ users:
     ssh_authorized_keys:
       - {pubkey}
 ssh_pwauth: false
+bootcmd:
+  # Keep the console readable during the first install: systemd prints a line for every SSH
+  # login (deskvm reads the guest every few seconds). SIGRTMIN+21 turns its console status off.
+  - [bash, -c, "kill -s SIGRTMIN+21 1"]
 packages:
   - spice-vdagent
   - pulseaudio-utils
@@ -656,32 +683,17 @@ write_files:
   - path: /usr/local/bin/deskvm-display
     permissions: "0755"
     content: |
-      #!/bin/sh
-      # deskvm (Plasma on Wayland): use deskvm's display scale, and switch to the display's
-      # preferred mode (the deskvm window's size) whenever deskvm resizes it.
-      k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
-      fit() {{
-        out=$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '/^Output:/{{print $3; exit}}')
-        [ -n "$out" ] || return
-        id=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json,sys
-      for o in json.load(sys.stdin).get("outputs", []):
-          if o.get("connected") and o.get("preferredModes"):
-              print(o["preferredModes"][0]); break' 2>/dev/null)
-        [ -n "$id" ] && kscreen-doctor "output.$out.mode.$id" >/dev/null 2>&1
-        kscreen-doctor "output.$out.scale.$k" >/dev/null 2>&1
-      }}
-      sleep 3; fit
-      udevadm monitor --udev --subsystem-match=drm | while read -r line; do
-        case "$line" in *change*) sleep 0.5; fit ;; esac
-      done
-  - path: /etc/xdg/autostart/deskvm-display.desktop
+{display}  - path: /etc/xdg/autostart/deskvm-display.desktop
     content: |
       [Desktop Entry]
       Type=Application
       Name=deskvm display follows window
       Exec=/usr/local/bin/deskvm-display
       NoDisplay=true
-  - path: /usr/local/sbin/deskvm-settings
+  - path: /usr/local/sbin/deskvm-install-desktop
+    permissions: "0755"
+    content: |
+{install_script}  - path: /usr/local/sbin/deskvm-settings
     permissions: "0755"
     content: |
 {settings_script}  - path: /etc/systemd/system/deskvm-settings.service
@@ -711,27 +723,14 @@ write_files:
       :rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF
 runcmd:
   - systemctl enable deskvm-settings.service
-  # The desktop is installed here rather than through `packages:` so a dropped download is retried.
-  # The cloud image has no kernel-modules package, so no virtio_snd (sound).
-  - dnf -y install "kernel-modules-$(uname -r)" >> /var/log/deskvm-install.log 2>&1 || true
-  - |
-    for try in 1 2 3 4 5 6 7 8; do
-      echo "deskvm: $(date +%T) installing the desktop (try $try)" > /dev/hvc0
-      if dnf -y --setopt=install_weak_deps=False --setopt=retries=10 install {packages} >> /var/log/deskvm-install.log 2>&1; then
-        echo "deskvm: $(date +%T) desktop installed" > /dev/hvc0
-        break
-      fi
-      tail -n 5 /var/log/deskvm-install.log > /dev/hvc0
-      sleep 30
-    done
-  - |
-    echo 'network: {{config: disabled}}' > /etc/cloud/cloud.cfg.d/99-deskvm-network.cfg
-  - systemctl enable sddm.service
-  - systemctl set-default graphical.target
+  # The desktop is installed here rather than through `packages:` so a dropped download is
+  # retried; the VM switches to it (sddm, graphical boot) only if that worked.
+  - /usr/local/sbin/deskvm-install-desktop
 power_state:
   mode: reboot
   message: deskvm first-boot setup finished
-  condition: true
+  # Only into a desktop that is there; a failed install stays up, with its network, for Retry.
+  condition: [test, -e, /var/lib/deskvm/desktop-installed]
 "#,
         name = cfg.name,
     );
@@ -1026,7 +1025,7 @@ mountpoint -q /run/deskvm || mount -t virtiofs -o ro deskvm-meta /run/deskvm 2>/
 s=$(tr -dc 0-9 < /run/deskvm/display-scale 2>/dev/null)
 case "$s" in 1|2) ;; *) exit 0 ;; esac
 [ "$(cat /var/lib/deskvm-scale 2>/dev/null)" = "$s" ] && exit 0
-if [ -f /etc/fedora-release ]; then
+if [ -f /etc/fedora-release ] || [ -f /etc/deskvm-wayland ]; then
   # Plasma on Wayland scales everything itself (deskvm-display sets the scale at login);
   # X11 tweaks (font DPI, GDK_SCALE) would scale twice.
   printf '[KDE]\nAnimationDurationFactor=0\n' > /etc/xdg/kdeglobals
@@ -1862,10 +1861,13 @@ impl VmWindow {
         let mut text = self.status_text();
         if self.ivars().close_when_stopped.get() {
             text = "shutting down…".into();
+        } else if self.raw_state() == VZVirtualMachineState::Running {
+            text = firstboot::status_line(&self.ivars().cfg.name).unwrap_or(text);
         }
         if let Some(l) = self.ivars().status.get() {
             l.setStringValue(&ns(&text));
         }
+        self.first_boot_ui(&text);
         let state = self.raw_state();
         let up = !is_down(state);
         if let Some(d) = self.ivars().dot.get() {

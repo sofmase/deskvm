@@ -20,7 +20,8 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 |---|---|
 | `src/main.rs` | `Config` (`vm.conf` key=value), cloud-init (`cloud_init`), VZ configuration (`build_configuration`), gvproxy relay (`start_gvproxy`), `VmWindow` (one VM: window, display fit, suspend/resume, lifecycle), CLI. |
 | `src/library.rs` | `Manager`: the library window (sidebar, header, tabs: Overview, Hardware, Storage, Network, Sharing, Snapshots, Logs), pending-after-shutdown operations, quit flow, control-socket commands. |
-| `src/ops.rs` | Work that is not UI: SSH (`ssh_run`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
+| `src/ops.rs` | Work that is not UI: SSH (`ssh_run`, one shared connection per VM: `ssh_control_path`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
+| `src/firstboot.rs` | The first install: `install_script` (`/usr/local/sbin/deskvm-install-desktop`, run by cloud-init and by Retry), the progress block of the monitor's stats script (`GUEST_SCRIPT`), the Mac-side state (`observe`, `state`, `status_line`), the overlay over the VM display, `retry`. |
 | `src/apps.rs` | Seamless guest apps, Mac side: vsock listener on port 7100 (`listen`, after start/resume), protocol v1 codec, one `AppView` NSWindow per guest toplevel (frames → layer contents, newest frame only), keyboard (Mac → evdev, ⌘ = Ctrl, ⌃ = Meta), mouse, scroll, resize, close. Control commands `app NAME COMMAND…`, `apps NAME`. Design and wire protocol: `docs/SEAMLESS-APPS.md`. |
 | `guest/deskvm-apps` | Seamless guest apps, guest side: a Smithay Wayland compositor that sends each toplevel to the Mac. |
 | `tools/fake_guest.py` | Stand-in for the guest compositor (Python, vsock): one test window, logs input. Run it in a VM to test the Mac side alone. |
@@ -104,6 +105,37 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   until the VM has a virtio-socket device. A killed compositor leaves
   `$XDG_RUNTIME_DIR/<socket>` + `.lock` behind (harmless, reused on next start).
 
+- **First install, what the guest says**: `/var/lib/cloud/instances/*/sem/config_power_state_change`
+  is cloud-init's last per-instance module (our reboot): written during this boot = install over,
+  restarting; older = done. `/run/cloud-init/status.json` without `result.json` = cloud-init still
+  running (`v1.stage`). The desktop's apt output is in `/var/log/deskvm-install.log`, the base
+  packages' in `/var/log/cloud-init-output.log` (root:adm 640; use `sudo -n`). Markers:
+  `/var/lib/deskvm/desktop-installed` or `desktop-install-failed` (VMs from 2026-12-09 on).
+- **Console spam** ("Started session-NNN.scope" on the VM's screen during the first install) is
+  systemd's boot status on tty1 (cmdline `console=tty1 console=ttyAMA0`): one line per SSH
+  login, i.e. per monitor poll. `console.log` (hvc0) does not show it. Fixed twice: one shared
+  ssh connection (ControlMaster, `<vm>/ssh.ctl`, ControlPersist 60) and `bootcmd` sends
+  SIGRTMIN+21 to PID 1 (`systemctl show -p ShowStatus` → `no`).
+- **ssh ControlMaster**: unix socket paths max 104 bytes and ssh adds 17 characters while it sets
+  one up; `ssh_control_path` falls back to `/tmp/deskvm-<hash>.ctl`. The backgrounded master
+  detaches from the caller's pipes, so `ssh_run` (piped stdout/stderr) does not hang. `deskvm
+  ssh NAME` (CLI) builds its own ssh command and does not share the connection.
+- **cloud-init `power_state.condition`**: use the list form (`[test, -e, FILE]`); a failed desktop
+  install must not reboot (old runcmd rebooted into NetworkManager without NetworkManager
+  installed: no network, no way back over SSH).
+
+- **Plasma 5.27 on Wayland (Ubuntu 24.04) ignores the power button**: PowerDevil holds logind's
+  handle-power-key inhibitor and then does nothing (`powerButtonAction=8` works on X11 only), so
+  Shut down hung. `/etc/systemd/logind.conf.d/deskvm-power.conf` (`HandlePowerKey=poweroff`,
+  `PowerKeyIgnoreInhibited=yes`) fixes it from the next boot (a logind SIGHUP was not enough).
+- **The first-boot reboot is quick and stays in the same VZ run** (VM state stays Running; SSH
+  is back ~10 s later, before Plasma). "Desktop ready" waits for `plasmashell`/`gnome-shell`
+  (`desktop=1` in the stats script), or 5 minutes.
+- **Ubuntu KDE is Plasma on Wayland since 2026-12-09** (`/etc/deskvm-wayland`); older Ubuntu VMs
+  stay on X11 and keep the X11 scale tweaks (`deskvm-settings` checks the marker). Session file
+  on 24.04: `/usr/share/wayland-sessions/plasmawayland.desktop`; Plasma 5.27's `kscreen-doctor`
+  takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
+
 ## Backlog
 
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
@@ -154,6 +186,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
+- `done (2026-12-09)` **First install visible**: progress in the VM window's status bar ("Installing
+  the desktop… 6 min (step: setting up packages, 812 of 1530, 58%)"), sidebar, header, Overview
+  ("First setup" bar + last output line), `deskvm status`; overlay over the console with spinner
+  and bar until the reboot (click hides it); "Desktop ready" after. One shared SSH connection.
+- `done (2026-12-09)` **Failed install is safe and visible**: `deskvm-install-desktop` switches to
+  NetworkManager / graphical / sddm only after the packages installed, writes a marker, and
+  power_state reboots only on success. "Desktop install failed — see Logs" + Overview "Retry
+  install" (control command `retry-install NAME`): reinstalls over SSH in a transient unit
+  `deskvm-install-retry` and reboots when it worked.
+- `done (2026-12-09)` **Ubuntu KDE on Plasma Wayland** (`Session=plasmawayland`,
+  `plasma-workspace-wayland`, `kscreen`; `deskvm-display` shared with Fedora; no spice-vdagent;
+  `/etc/deskvm-wayland` tells `deskvm-settings` to skip the X11 scale tweaks). GNOME stays X11
+  (`X11_FILES`).
 - `todo` **Seamless apps: install deskvm-apps in every VM** (like `ensure_games`): embed the
   crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
   wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
@@ -187,6 +232,22 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- First install made visible, safe on failure, Ubuntu KDE on Wayland (branch
+  `first-install-progress`). New `src/firstboot.rs`; small hooks in `ops.rs` (stats script,
+  ControlMaster), `library.rs` (sidebar, header, Overview "First setup" + Retry, `status`,
+  `dump NAME` dumps a VM window, `retry-install NAME`), `main.rs` (`mod`, 3 lines in `tick`,
+  cloud-init). Verified live on a throwaway Ubuntu VM (`DESKVM_ROOT=~/vms-test`, deleted after):
+  overlay + status bar + Overview showed each step (base system, downloading, unpacking/setting up
+  N of 880, %) for the 12-minute install, then "Desktop ready" after the reboot; one logind
+  session for all polls, `ShowStatus=no`; tty ssh through the shared connection; Craterline
+  installed through it. After the install: session Type=wayland (plasmawayland), scale 2,
+  `resize-vm` → desktop 1000x700 logical, virtio-snd card + PipeWire sink, NetworkManager owns
+  eth0, DNS + HTTP out. Simulated failure (marker) → "Desktop install failed — see Logs",
+  overlay, Retry button (`dump`); `retry-install` ran the unit, rebooted, "Desktop ready". Shut
+  down hung on Wayland → logind drop-in, verified after a reboot. Not verified: a real apt
+  failure, clicking the overlay (no mouse; `hitTest`/`mouseDown` untested), Fedora live (its
+  generated user-data diffed against the old one: only the intended changes; YAML checked with
+  ruby), GNOME, sound actually audible, the apt "unpacking" label fix live (unit-tested).
 - Seamless apps end to end over vsock in fed: `deskvm apps fed` → connected; `tools/fake_guest.py`
   opened its Mac window; `deskvm app fed firefox` opened Firefox as its own Mac window with the
   Fedora start page and live title. Apps that ask for a tiny size (Firefox ~304×304) get a
