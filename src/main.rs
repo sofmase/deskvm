@@ -99,6 +99,9 @@ struct Config {
     pending_hostname: String,
     /// The VM window was full screen when last used; it opens that way again.
     fullscreen: bool,
+    /// Guest pixels per window point: 2 = Sharp (Retina), 1 = Fast (a quarter of the pixels
+    /// to draw; the VM has no GPU, so every pixel costs CPU).
+    display_scale: u8,
 }
 
 #[derive(Clone, PartialEq)]
@@ -150,6 +153,7 @@ impl Config {
                 .collect(),
             pending_hostname: get("pending_hostname", ""),
             fullscreen: get("fullscreen", "0") == "1",
+            display_scale: if get("display_scale", "2") == "1" { 1 } else { 2 },
             dir,
         })
     }
@@ -161,7 +165,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -177,6 +181,7 @@ impl Config {
             shares = shares.join(";"),
             ph = self.pending_hostname,
             fs = if self.fullscreen { 1 } else { 0 },
+            ds = self.display_scale,
         );
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -345,6 +350,9 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     } else {
         (format!("{NAT_PREFIX}.1"), format!("{NAT_PREFIX}.1, 1.1.1.1, 8.8.8.8"))
     };
+    let indent = |t: &str| t.lines().map(|l| format!("      {l}\n")).collect::<String>();
+    let settings_script = indent(GUEST_SETTINGS_SCRIPT);
+    let settings_unit = indent(GUEST_SETTINGS_UNIT);
     let user_data = format!(
         r#"#cloud-config
 hostname: {name}
@@ -378,9 +386,10 @@ write_files:
       # Follow the deskvm window: apply the display's preferred mode whenever the host resizes it.
       fit() {{ out=$(xrandr | awk '/ connected/{{print $1; exit}}'); [ -n "$out" ] && xrandr --output "$out" --auto; }}
       fit
-      # Plasma sizes panels in device pixels, so at scale 2 the default panel is half height. Once per user.
+      # First login: Plasma sizes panels in device pixels, so match the scale deskvm-settings set.
       Q=$(command -v qdbus || echo /usr/lib/qt5/bin/qdbus)
-      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function(p){{p.height=88}})' && touch "$HOME/.config/deskvm-panel-2x" ) &
+      k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
+      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "panels().forEach(function(p){{p.height=$((44 * k))}})" && touch "$HOME/.config/deskvm-panel-2x" ) &
       udevadm monitor --udev --subsystem-match=drm | while read -r line; do
         case "$line" in *change*) sleep 0.3; fit ;; esac
       done
@@ -392,7 +401,12 @@ write_files:
       Exec=/usr/local/bin/deskvm-autoresize
       X-KDE-autostart-phase=1
       NoDisplay=true
-  - path: /etc/xdg/kxkbrc
+  - path: /usr/local/sbin/deskvm-settings
+    permissions: "0755"
+    content: |
+{settings_script}  - path: /etc/systemd/system/deskvm-settings.service
+    content: |
+{settings_unit}  - path: /etc/xdg/kxkbrc
     content: |
       # Mac keyboards: Command acts as Ctrl (Cmd+C, Cmd+V, Cmd+T...), Control acts as the Meta key.
       [Layout]
@@ -476,6 +490,7 @@ write_files:
       :rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF
 runcmd:
   - systemctl enable --now deskvm-netwatch.service
+  - systemctl enable deskvm-settings.service
   # The desktop is installed here rather than through `packages:` so a dropped download is retried.
   - |
     export DEBIAN_FRONTEND=noninteractive
@@ -552,6 +567,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             shares: Vec::new(),
             pending_hostname: String::new(),
             fullscreen: false,
+            display_scale: 2,
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -740,6 +756,18 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         );
         fs.setShare(Some(&mac_folders_share(&cfg.shares)));
         shares.push(Retained::into_super(fs));
+        // Settings for the guest to apply at boot, before the desktop starts (tag "deskvm-meta").
+        let meta_dir = write_guest_settings(cfg)?;
+        let meta = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+            VZVirtioFileSystemDeviceConfiguration::alloc(),
+            &ns("deskvm-meta"),
+        );
+        let meta_share = VZSingleDirectoryShare::initWithDirectory(
+            VZSingleDirectoryShare::alloc(),
+            &VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &file_url(&meta_dir), true),
+        );
+        meta.setShare(Some(&meta_share));
+        shares.push(Retained::into_super(meta));
         conf.setDirectorySharingDevices(&NSArray::from_retained_slice(&shares));
 
         let ent = VZVirtioEntropyDeviceConfiguration::new();
@@ -760,6 +788,72 @@ pub(crate) fn suspend_file(cfg: &Config) -> PathBuf {
 }
 
 /// The Mac folders a VM sees, as one virtiofs share (missing folders are left out).
+/// Write the files the guest reads at boot from the "deskvm-meta" share.
+fn write_guest_settings(cfg: &Config) -> Result<PathBuf, String> {
+    let dir = cfg.dir.join("guest");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("display-scale"), format!("{}\n", cfg.display_scale)).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// Runs in the guest before the display manager: applies what deskvm hands it (display scale).
+pub(crate) const GUEST_SETTINGS_SCRIPT: &str = r#"#!/bin/sh
+# deskvm-settings v1: apply deskvm's settings (virtiofs tag deskvm-meta) before the desktop starts.
+mkdir -p /run/deskvm
+mountpoint -q /run/deskvm || mount -t virtiofs -o ro deskvm-meta /run/deskvm 2>/dev/null || exit 0
+s=$(tr -dc 0-9 < /run/deskvm/display-scale 2>/dev/null)
+case "$s" in 1|2) ;; *) exit 0 ;; esac
+[ "$(cat /var/lib/deskvm-scale 2>/dev/null)" = "$s" ] && exit 0
+dpi=$((96 * s)); cursor=$((24 * s)); panel=$((44 * s))
+if [ "$s" = 2 ]; then gdk_dpi=0.5; else gdk_dpi=1; fi
+cat > /etc/xdg/kdeglobals <<EOF
+# deskvm: the display has $s guest pixels per window point; KDE scales to match. Locked.
+[KScreen][\$i]
+ScaleFactor=$s
+ScreenScaleFactors=Virtual-1=$s;
+# No GPU in the VM: every animation frame is drawn on the CPU.
+[KDE]
+AnimationDurationFactor=0
+EOF
+printf '[General]
+forceFontDPI[$i]=%s
+' "$dpi" > /etc/xdg/kcmfonts
+printf '# Cursor sized to the display scale.
+[Mouse]
+cursorSize=%s
+' "$cursor" > /etc/xdg/kcminputrc
+mkdir -p /etc/xdg/plasma-workspace/env
+printf '# deskvm: GTK apps and the cursor follow the display scale.
+export GDK_SCALE=%s
+export GDK_DPI_SCALE=%s
+export XCURSOR_SIZE=%s
+' "$s" "$gdk_dpi" "$cursor" > /etc/xdg/plasma-workspace/env/deskvm-scale.sh
+for home in /home/*; do
+  c="$home/.config"
+  [ -d "$c" ] || continue
+  # Plasma sizes panels in device pixels; per-user cursor size overrides the default.
+  [ -f "$c/plasmashellrc" ] && sed -i "s/^thickness=.*/thickness=$panel/" "$c/plasmashellrc"
+  [ -f "$c/kcminputrc" ] && sed -i "s/^cursorSize=.*/cursorSize=$cursor/" "$c/kcminputrc"
+  touch "$c/deskvm-panel-2x"
+  chown --reference="$home" "$c/plasmashellrc" "$c/kcminputrc" "$c/deskvm-panel-2x" 2>/dev/null
+done
+echo "$s" > /var/lib/deskvm-scale
+"#;
+
+pub(crate) const GUEST_SETTINGS_UNIT: &str = "[Unit]
+Description=Apply deskvm settings before the desktop starts
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/deskvm-settings
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+";
+
 fn mac_folders_share(shares: &[Share]) -> Retained<VZDirectoryShare> {
     let mut keys: Vec<Retained<NSString>> = Vec::new();
     let mut dirs: Vec<Retained<VZSharedDirectory>> = Vec::new();
@@ -1238,7 +1332,7 @@ impl VmWindow {
         let Ok(mut cfg) = Config::load(&self.ivars().cfg.name) else { return };
         let fs = self.ivars().fullscreen.get();
         let mut changed = false;
-        if w >= 640 && h >= 400 && (w, h) != (cfg.width, cfg.height) {
+        if w >= 320 && h >= 200 && (w, h) != (cfg.width, cfg.height) {
             cfg.width = w;
             cfg.height = h;
             changed = true;
@@ -1252,11 +1346,13 @@ impl VmWindow {
         }
     }
 
-    /// The guest display size for the current window: twice its size in points.
+    /// The guest display size for the current window: its size in points times the VM's
+    /// display scale (2 Sharp, 1 Fast).
     fn display_target(&self) -> (isize, isize) {
         let Some(view) = self.ivars().view.get() else { return (0, 0) };
         let pts = view.bounds().size;
-        ((pts.width * 2.0).round() as isize, (pts.height * 2.0).round() as isize)
+        let k = self.ivars().cfg.display_scale as f64;
+        ((pts.width * k).round() as isize, (pts.height * k).round() as isize)
     }
 
     /// Resize the guest display to match the window (the guest follows with xrandr).
@@ -1265,7 +1361,7 @@ impl VmWindow {
             return;
         }
         let (w, h) = self.display_target();
-        if w < 640 || h < 400 {
+        if w < 320 || h < 200 {
             return;
         }
         let devices = unsafe { self.vm().graphicsDevices() };
@@ -1852,7 +1948,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {

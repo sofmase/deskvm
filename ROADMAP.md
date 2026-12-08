@@ -21,6 +21,7 @@ It takes from the open-source tools, and tries to make each feature one click in
 | Suspend / resume | – | yes | yes | yes | ⋯ → Suspend, and quitting deskvm suspends running VMs; Start resumes in seconds |
 | Menu bar | – | – | – | yes | phase 2 |
 | Mac keyboard in the guest | – | option | – | n/a | ⌘ acts as Ctrl (⌘C, ⌘V, ⌘T) |
+| Display quality | – | retina toggle | – | n/a | Sharp (Retina, 2×) or Fast (1×, ~1.5–2× the frame rate on software rendering); the guest switches KDE's scale at boot via a settings share |
 | Window remembered | – | yes | – | n/a | size and full screen per VM; the guest boots at the window's size |
 | Sound | – | yes | – | n/a | virtio-snd to the Mac's output (generic kernel modules) |
 

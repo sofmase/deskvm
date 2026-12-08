@@ -185,6 +185,24 @@ fn parse_stats(text: &str) -> GuestInfo {
     g
 }
 
+/// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
+static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Install or update the guest's boot hook that applies deskvm settings (display scale) before
+/// the desktop starts. VMs created before it existed get it this way.
+pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
+    let script = format!(
+        "if ! cmp -s /usr/local/sbin/deskvm-settings - <<'DESKVM_EOF'\n{s}DESKVM_EOF\nthen\n\
+         sudo tee /usr/local/sbin/deskvm-settings >/dev/null <<'DESKVM_EOF'\n{s}DESKVM_EOF\n\
+         sudo chmod 755 /usr/local/sbin/deskvm-settings\n\
+         sudo tee /etc/systemd/system/deskvm-settings.service >/dev/null <<'DESKVM_EOF'\n{u}DESKVM_EOF\n\
+         sudo systemctl daemon-reload && sudo systemctl enable deskvm-settings.service\nfi\n",
+        s = crate::GUEST_SETTINGS_SCRIPT,
+        u = crate::GUEST_SETTINGS_UNIT,
+    );
+    ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
 /// forwards in step with what it listens on, and apply a pending hostname.
 pub(crate) fn start_monitor() {
@@ -204,6 +222,9 @@ pub(crate) fn start_monitor() {
                 info.updated = Some(Instant::now());
                 if cfg.network == "user" {
                     sync_forwards(&cfg, &info.ports);
+                }
+                if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
+                    SETTINGS_OK.lock().unwrap().insert(name.clone());
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

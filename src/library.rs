@@ -1029,19 +1029,22 @@ impl Manager {
         }
         f.section("Display");
         f.text("Size", "Follows the window. Drag the VM window, or use full screen (⌃⌘F).");
-        f.key("Starting size");
-        let wf = NSTextField::textFieldWithString(&ns(&cfg.width.to_string()), f.mtm);
-        wf.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 70.0, 22.0));
-        f.view.addSubview(&wf);
-        let x = label("×", 12.0, false, true, f.mtm);
-        x.setFrame(rect(Form::X + LABEL_W + 76.0, f.y + 1.0, 14.0, 16.0));
-        f.view.addSubview(&x);
-        let hf = NSTextField::textFieldWithString(&ns(&cfg.height.to_string()), f.mtm);
-        hf.setFrame(rect(Form::X + LABEL_W + 92.0, f.y - 2.0, 70.0, 22.0));
-        f.view.addSubview(&hf);
-        p.fields.insert("width", wf);
-        p.fields.insert("height", hf);
-        f.y += 34.0;
+        f.key("Quality");
+        for (key, title, hint, scale) in [
+            ("sharp", "Sharp", "Retina pixels. Crisp text; the VM draws 4× the pixels on the CPU (it has no GPU).", 2u8),
+            ("fast", "Fast", "One pixel per point. Smoother and lighter on the CPU; text is softer on a Retina screen.", 1u8),
+        ] {
+            let r = unsafe { NSButton::radioButtonWithTitle_target_action(&ns(title), Some(self), Some(sel!(sliderMoved:)), f.mtm) };
+            r.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 90.0, 20.0));
+            r.setState(if cfg.display_scale == scale { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            f.view.addSubview(&r);
+            let h = label(hint, 11.0, false, true, f.mtm);
+            h.setFrame(rect(Form::X + LABEL_W + 92.0, f.y + 1.0, 520.0, 14.0));
+            f.view.addSubview(&h);
+            p.buttons.insert(key, r);
+            f.y += 24.0;
+        }
+        f.y += 10.0;
         f.y += 8.0;
         let b = f.buttons(Form::X + LABEL_W, &[("Save", sel!(applyHardware:), 0)]);
         let status = label("", 12.0, false, true, f.mtm);
@@ -1063,7 +1066,8 @@ impl Manager {
         if let Some(l) = p.labels.get("mem") {
             l.setStringValue(&ns(&format!("{mem} GB")));
         }
-        let dirty = cpus != cfg.cpus || mem != cfg.memory_gib;
+        let scale = if p.buttons.get("fast").map(|b| b.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(false) { 1 } else { 2 };
+        let dirty = cpus != cfg.cpus || mem != cfg.memory_gib || scale != cfg.display_scale;
         if let Some(l) = p.labels.get("hw_status") {
             if dirty {
                 l.setStringValue(&ns("Not saved yet"));
@@ -1073,13 +1077,12 @@ impl Manager {
 
     fn save_hardware(&self) {
         let Some(mut cfg) = self.sel_cfg() else { return };
-        let (cpus, mem, w, h) = {
+        let (cpus, mem, scale) = {
             let p = self.ivars().pane.borrow();
             (
                 p.sliders.get("cpus").map(|s| s.doubleValue().round() as usize).unwrap_or(cfg.cpus),
                 p.sliders.get("mem").map(|s| s.doubleValue().round() as u64).unwrap_or(cfg.memory_gib),
-                p.fields.get("width").and_then(|f| f.stringValue().to_string().trim().parse::<isize>().ok()).unwrap_or(cfg.width),
-                p.fields.get("height").and_then(|f| f.stringValue().to_string().trim().parse::<isize>().ok()).unwrap_or(cfg.height),
+                if p.buttons.get("fast").map(|b| b.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(false) { 1u8 } else { 2u8 },
             )
         };
         if let Err(e) = check_limits(cpus, mem, cfg.disk_gib.max(10)) {
@@ -1088,8 +1091,12 @@ impl Manager {
         }
         cfg.cpus = cpus;
         cfg.memory_gib = mem;
-        cfg.width = w.clamp(640, 7680);
-        cfg.height = h.clamp(480, 4320);
+        if scale != cfg.display_scale {
+            // Keep the same window size in points at the new scale.
+            cfg.width = cfg.width * scale as isize / cfg.display_scale as isize;
+            cfg.height = cfg.height * scale as isize / cfg.display_scale as isize;
+            cfg.display_scale = scale;
+        }
         if let Err(e) = cfg.save() {
             self.alert("Could not save", &e.to_string());
             return;
@@ -1972,6 +1979,25 @@ impl Manager {
                 frame.size = content.size;
                 win.setFrame_display(frame, true);
                 "ok\n".into()
+            }
+            "display" => {
+                let want = match parts.next() {
+                    Some("sharp") => 2u8,
+                    Some("fast") => 1u8,
+                    _ => return "usage: display NAME sharp|fast\n".into(),
+                };
+                match Config::load(&name) {
+                    Ok(mut cfg) => {
+                        if cfg.display_scale != want {
+                            cfg.width = cfg.width * want as isize / cfg.display_scale as isize;
+                            cfg.height = cfg.height * want as isize / cfg.display_scale as isize;
+                            cfg.display_scale = want;
+                            let _ = cfg.save();
+                        }
+                        if self.is_up(&name) { "saved; restart the VM to apply\n".into() } else { "saved\n".into() }
+                    }
+                    Err(e) => e + "\n",
+                }
             }
             "resize-vm" => {
                 let w: f64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1280.0);
