@@ -288,6 +288,73 @@ fn is_dns_name(s: &str) -> bool {
     !s.is_empty() && s.len() < 254 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
+/// Craterline, packed by build.rs from games/craterline.
+static CRATERLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/craterline.tar.gz"));
+const CRATERLINE_VERSION: &str = env!("CRATERLINE_VERSION");
+
+/// VMs checked for the bundled games this run, or being installed now.
+static GAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Install or update the bundled games (Craterline) in the guest, in the background: after
+/// cloud-init, with the distro's pygame. Once per VM per deskvm run; a no-op when current.
+pub(crate) fn ensure_games(cfg: &Config) {
+    if !GAMES.lock().unwrap().insert(cfg.name.clone()) {
+        return;
+    }
+    let cfg = cfg.clone();
+    std::thread::spawn(move || {
+        let b64 = base64_encode(CRATERLINE);
+        let script = format!(
+            r#"set -e
+want={v}
+[ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
+sudo cloud-init status --wait >/dev/null 2>&1 || true
+if command -v apt-get >/dev/null; then
+  dpkg -s python3-pygame python3-numpy fonts-dejavu-core >/dev/null 2>&1 ||
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-pygame python3-numpy fonts-dejavu-core >/dev/null
+elif command -v dnf >/dev/null; then
+  rpm -q python3-pygame python3-numpy dejavu-sans-fonts >/dev/null 2>&1 ||
+    sudo dnf install -y -q python3-pygame python3-numpy dejavu-sans-fonts dejavu-serif-fonts >/dev/null
+fi
+tmp=$(mktemp -d)
+base64 -d > "$tmp/c.tgz" <<'DESKVM_EOF'
+{b64}
+DESKVM_EOF
+tar -xzf "$tmp/c.tgz" -C "$tmp"
+sudo sh "$tmp/craterline/install.sh" "$(id -un)" >/dev/null
+echo "$want" | sudo tee /opt/craterline/.deskvm-version >/dev/null
+rm -rf "$tmp"
+echo installed
+"#,
+            v = CRATERLINE_VERSION
+        );
+        match ssh_run(&cfg, &script, Duration::from_secs(1800)) {
+            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "games: Craterline installed"),
+            Ok(_) => {}
+            Err(e) => {
+                crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
+                GAMES.lock().unwrap().remove(&cfg.name); // try again on the next pass
+            }
+        }
+    });
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() * 4 / 3 + data.len() / 57 + 4);
+    for (i, c) in data.chunks(3).enumerate() {
+        if i > 0 && i % 19 == 0 {
+            out.push('\n'); // 76-column lines
+        }
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
 /// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
 static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -329,6 +396,9 @@ pub(crate) fn start_monitor() {
                 }
                 if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());
+                }
+                if cfg.games {
+                    ensure_games(&cfg);
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

@@ -14,6 +14,8 @@ one click instead of a config file.
 - **Private networks without touching the guest**: join Tailscale (or Headscale), NetBird,
   Cloudflare WARP (free) or Cloudflare One, or any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
   Mac; the VM shows up under its own name and is reachable on every port.
+- **Craterline**, an original turn-based artillery game, comes installed in every VM (Games
+  menu and desktop icon; `games=0` in `vm.conf` to skip it).
 - **Disks** grow with one button, even while running; APFS snapshots and clones are instant.
 - **Shared folders** from the Mac, live, at `/mnt/mac/<name>`.
 - **Suspend and resume**: quitting saves running VMs' memory; the next start resumes.

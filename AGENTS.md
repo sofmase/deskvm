@@ -24,6 +24,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
+| `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary; `ops::ensure_games` installs or updates it in every VM over SSH (after cloud-init, apt or dnf for pygame), marker `/opt/craterline/.deskvm-version`. `games=0` in `vm.conf` turns it off. |
 | `build.sh` | Build + codesign (Virtualization.framework requires the entitlement). Signs a copy and moves it, so a running deskvm is safe. |
 | `ROADMAP.md` | Feature comparison with Lima, UTM, Tart, OrbStack. |
 
@@ -131,8 +132,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Guest
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
-  (KDE menu Games → Craterline, `craterline`). Source in `~/vms/games/craterline/`, not in this
-  repo; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
+  (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
+  installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
   cheated rounds flagged), Kite / Cinderflow / Blink Flare / Lodestone, teams, day-dusk-night and
   weather, options screen, Hall of Fame. Known small overlaps: damage number over a tank name,
   turn banner over the moon, banner says the weather in moon mode.
@@ -140,6 +141,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Craterline bundled: `games/craterline/`, embedded by `build.rs`, installed by deskvm in every VM
+  (on by default). Verified on a throwaway copy: installed, marker written, desktop icon,
+  `craterline --selftest` passed from `/opt/craterline`. Fonts now found on Ubuntu and Fedora.
 - One "Cloudflare WARP" choice (free, WARP+ key, or team); WARP+ key unit-tested against a fake
   API (not live). WARP stopped answering on 2408 behind the Mac's VPN: endpoint port rotation,
   verified on the owner's VM (2408 -> 500, `warp=on`, Google/GitHub/Wikipedia load). Network form

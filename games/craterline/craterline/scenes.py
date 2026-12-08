@@ -1,0 +1,1432 @@
+"""Screens: title, options, hall of fame, setup, battle, shop, standings, pause menu."""
+import math
+import time
+
+import numpy as np
+import pygame
+
+from .config import (W, H, HUD_H, INK, INK_DIM, PANEL, PANEL_HI, EDGE, ACCENT, ACCENT_DK, GOOD, BAD,
+                     PLAYER_COLORS, PALETTE, KINDS, WEAPON_KEYS, WEAPON_BY_KEY, ITEMS, ITEM_BY_KEY,
+                     STYLE_NAMES, TANK_MAX_HP, SHIELD_HP, MAX_WIND, SURVIVOR_BONUS, HIDDEN_WEAPONS,
+                     TEAM_NAMES, TEAM_COLORS, AIM_HELP, TIMES)
+from .battle import Battle, Match
+from .terrain import make_background
+from . import ai, ui, store
+from .cheats import CHEATS
+
+CONTROLS = [
+    ("← / →", "turn the barrel (steer a Kite in flight)"),
+    ("↑ / ↓", "power  (PgUp/PgDn ±10, Ctrl ×5)"),
+    ("Space", "fire  (or right-click, or FIRE)"),
+    ("Tab, 1–0", "pick a weapon"),
+    ("Drag", "left-drag on the field to aim"),
+    ("B / H / K", "shield / patch kit / lodestone"),
+    ("`", "cheat console"),
+    ("M · F11", "mute · fullscreen"),
+    ("Esc", "this menu"),
+]
+TEAM_OPTIONS = [0, 2, 3]
+
+
+def money(v):
+    return "${:,}".format(int(v))
+
+
+def draw_glyph(dst, key, cx, cy, s=1.0):
+    """Little hand-drawn picture for each weapon or item."""
+    w = WEAPON_BY_KEY.get(key)
+    kind = w[5] if w else key
+    c = (int(cx), int(cy))
+    if key == "starfall":
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            b = a + math.pi / 5
+            pygame.draw.polygon(dst, (255, 220, 110), [c, (cx + math.cos(a) * 20 * s, cy + math.sin(a) * 20 * s),
+                                                       (cx + math.cos(b) * 8 * s, cy + math.sin(b) * 8 * s)])
+            pygame.draw.polygon(dst, (255, 220, 110), [c, (cx + math.cos(a) * 20 * s, cy + math.sin(a) * 20 * s),
+                                                       (cx + math.cos(a - math.pi / 5) * 8 * s,
+                                                        cy + math.sin(a - math.pi / 5) * 8 * s)])
+    elif kind == "shell":
+        r = {"pebble": 7, "boulder": 11, "thunderhead": 16}.get(key, 9)
+        pygame.draw.circle(dst, (30, 30, 34), c, int(r * s) + 2)
+        pygame.draw.circle(dst, (236, 228, 204), c, int(r * s))
+        pygame.draw.circle(dst, (255, 255, 255), (c[0] - int(r * s * 0.35), c[1] - int(r * s * 0.35)), max(1, int(r * s * 0.3)))
+        if key == "thunderhead":
+            for i in range(8):
+                a = i * math.pi / 4
+                pygame.draw.line(dst, ACCENT, (cx + math.cos(a) * 19 * s, cy + math.sin(a) * 19 * s),
+                                 (cx + math.cos(a) * 25 * s, cy + math.sin(a) * 25 * s), 3)
+    elif kind == "cluster":
+        for i in range(5):
+            a = -math.pi / 2 + (i - 2) * 0.55
+            pygame.draw.circle(dst, (250, 200, 80), (int(cx + math.cos(a) * 15 * s), int(cy + 8 + math.sin(a) * 15 * s)), int(5 * s))
+        pygame.draw.circle(dst, (120, 70, 20), (int(cx), int(cy + 8)), int(4 * s))
+    elif kind == "roller":
+        pygame.draw.circle(dst, (70, 70, 76), (int(cx + 4), int(cy)), int(11 * s))
+        pygame.draw.line(dst, (230, 200, 90), (cx + 4 - 8 * s, cy), (cx + 4 + 8 * s, cy), 3)
+        pygame.draw.line(dst, (230, 200, 90), (cx + 4, cy - 8 * s), (cx + 4, cy + 8 * s), 3)
+        for i in range(3):
+            pygame.draw.line(dst, INK_DIM, (cx - 22 * s, cy - 6 + i * 6), (cx - 12 * s, cy - 6 + i * 6), 2)
+        pygame.draw.line(dst, (140, 110, 70), (cx - 24 * s, cy + 12 * s), (cx + 24 * s, cy + 12 * s), 3)
+    elif kind == "bouncer":
+        pts = [(cx - 22 * s + i * 4 * s, cy + 10 * s - abs(math.sin(i * 0.5)) * 18 * s) for i in range(12)]
+        pygame.draw.lines(dst, (120, 220, 255), False, pts, 2)
+        pygame.draw.circle(dst, (255, 255, 255), (int(pts[-1][0]), int(pts[-1][1])), int(4 * s))
+    elif kind == "digger":
+        pygame.draw.polygon(dst, (200, 200, 214), [(cx + 16 * s, cy + 14 * s), (cx - 6 * s, cy - 6 * s), (cx + 4 * s, cy - 14 * s)])
+        for i in range(3):
+            pygame.draw.line(dst, (110, 110, 124), (cx - 2 * s + i * 5 * s, cy - 8 * s + i * 7 * s), (cx + 6 * s + i * 4 * s, cy - 13 * s + i * 7 * s), 2)
+        pygame.draw.circle(dst, (140, 100, 60), (int(cx - 12 * s), int(cy + 10 * s)), int(5 * s))
+    elif kind == "dirt":
+        pygame.draw.circle(dst, (138, 98, 60), c, int(15 * s))
+        pygame.draw.circle(dst, (110, 76, 46), (int(cx + 5 * s), int(cy + 4 * s)), int(7 * s))
+        pygame.draw.circle(dst, (160, 120, 80), (int(cx - 5 * s), int(cy - 5 * s)), int(4 * s))
+    elif kind == "beam":
+        pygame.draw.line(dst, (255, 120, 120), (cx - 24 * s, cy + 12 * s), (cx + 24 * s, cy - 12 * s), 7)
+        pygame.draw.line(dst, (255, 255, 255), (cx - 24 * s, cy + 12 * s), (cx + 24 * s, cy - 12 * s), 2)
+    elif kind == "guided":
+        pts = [(cx - 22 * s + i * 4 * s, cy + 12 * s - math.sin(i * 0.35) * 22 * s) for i in range(11)]
+        pygame.draw.lines(dst, (120, 230, 200), False, pts, 2)
+        tip = pts[-1]
+        pygame.draw.polygon(dst, (120, 230, 200), [(tip[0] + 6 * s, tip[1] + 2 * s), (tip[0] - 4 * s, tip[1] - 5 * s),
+                                                   (tip[0] - 3 * s, tip[1] + 6 * s)])
+    elif kind == "fire":
+        for i, (dx, r) in enumerate(((-12, 6), (0, 9), (12, 6))):
+            pygame.draw.circle(dst, (220, 70, 20), (int(cx + dx * s), int(cy + 6 * s)), int(r * s))
+            pygame.draw.circle(dst, (255, 200, 80), (int(cx + dx * s), int(cy + 4 * s)), int(r * s * 0.55))
+        pygame.draw.line(dst, (110, 80, 60), (cx - 24 * s, cy + 14 * s), (cx + 24 * s, cy + 14 * s), 3)
+    elif kind == "teleport":
+        for r, col in ((18, (90, 120, 190)), (12, (150, 190, 255)), (6, (240, 248, 255))):
+            pygame.draw.circle(dst, col, c, int(r * s), 2 if r > 6 else 0)
+    elif kind == "shield":
+        pygame.draw.circle(dst, (170, 235, 255), c, int(18 * s), 3)
+        pygame.draw.circle(dst, (100, 150, 190), c, int(13 * s), 1)
+        ui.draw_tank_icon(dst, cx, cy + 9 * s, (150, 150, 160), 0.7 * s)
+    elif kind == "chute":
+        pygame.draw.polygon(dst, (240, 240, 240), [(cx - 18 * s, cy - 2 * s), (cx, cy - 18 * s), (cx + 18 * s, cy - 2 * s)])
+        for sx in (-17, 0, 17):
+            pygame.draw.line(dst, (200, 200, 200), (cx + sx * s, cy - 2 * s), (cx, cy + 12 * s), 1)
+        pygame.draw.rect(dst, (150, 150, 160), (cx - 6 * s, cy + 10 * s, 12 * s, 7 * s))
+    elif kind == "repair":
+        pygame.draw.rect(dst, (240, 240, 240), (cx - 15 * s, cy - 12 * s, 30 * s, 24 * s), border_radius=5)
+        pygame.draw.rect(dst, (220, 70, 70), (cx - 3 * s, cy - 9 * s, 6 * s, 18 * s))
+        pygame.draw.rect(dst, (220, 70, 70), (cx - 9 * s, cy - 3 * s, 18 * s, 6 * s))
+    elif kind == "lodestone":
+        pygame.draw.arc(dst, (200, 70, 70), (cx - 14 * s, cy - 16 * s, 28 * s, 28 * s), 0, math.pi, int(7 * s))
+        pygame.draw.rect(dst, (200, 70, 70), (cx - 14 * s, cy - 3 * s, 7 * s, 12 * s))
+        pygame.draw.rect(dst, (200, 70, 70), (cx + 7 * s, cy - 3 * s, 7 * s, 12 * s))
+        pygame.draw.rect(dst, (230, 230, 240), (cx - 14 * s, cy + 7 * s, 7 * s, 5 * s))
+        pygame.draw.rect(dst, (230, 230, 240), (cx + 7 * s, cy + 7 * s, 7 * s, 5 * s))
+
+
+def stepper(dst, mouse, rows, row, focus, label, value, y, x=90, w=470, note=None):
+    """One labelled ◀ value ▶ row; registers click targets in rows."""
+    r = pygame.Rect(x, y, w, 54)
+    ui.panel(dst, r, PANEL_HI if focus else PANEL, ACCENT if focus else EDGE, 10, 2 if focus else 1)
+    ui.text(dst, label, (r.x + 20, r.centery), 17, INK_DIM, bold=True, anchor="midleft")
+    mb = pygame.Rect(r.right - 220, r.y + 9, 36, 36)
+    pb = pygame.Rect(r.right - 48, r.y + 9, 36, 36)
+    for bb, s in ((mb, "◀"), (pb, "▶")):
+        hov = bb.collidepoint(mouse)
+        pygame.draw.rect(dst, (66, 74, 104) if hov else (46, 52, 74), bb, border_radius=7)
+        ui.text(dst, s, bb.center, 15, INK, bold=True, anchor="center")
+    ui.text(dst, value, ((mb.right + pb.left) // 2, r.centery), 18, INK, bold=True, anchor="center")
+    rows.append((("adj", row, -1), mb))
+    rows.append((("adj", row, 1), pb))
+    rows.append((("adj", row, 1), pygame.Rect(mb.right, r.y, pb.left - mb.right, r.h)))
+
+
+# ====================================================================== pause
+class PauseMenu:
+    def __init__(self, app):
+        self.app = app
+        self.focus = 0
+        self.buttons = [
+            ui.Button((0, 0, 300, 50), "Resume", "resume", primary=True),
+            ui.Button((0, 0, 300, 50), "New Game", "new"),
+            ui.Button((0, 0, 300, 50), "Main Menu", "title"),
+            ui.Button((0, 0, 300, 50), "Quit", "quit"),
+            ui.Button((0, 0, 300, 44), "", "cheats", size=15),
+        ]
+        self.show_cheats = app.cheats_seen
+        self.dim = ui.dim_overlay((W, H), 170)
+
+    def handle(self, e):
+        n = len(self.buttons)
+        if e.type == pygame.KEYDOWN:
+            if e.key == pygame.K_ESCAPE:
+                return "resume"
+            if e.key == pygame.K_UP:
+                self.focus = (self.focus - 1) % n
+            elif e.key in (pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % n
+            elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_KP_ENTER):
+                return self.act(self.buttons[self.focus].id)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for b in self.buttons:
+                if b.hit(e.pos):
+                    return self.act(b.id)
+        elif e.type == pygame.MOUSEMOTION:
+            for i, b in enumerate(self.buttons):
+                if b.rect.collidepoint(e.pos):
+                    self.focus = i
+        return None
+
+    def act(self, bid):
+        if bid == "cheats":
+            self.show_cheats = not self.show_cheats
+            self.app.sound.play("click")
+            return None
+        return bid
+
+    def draw(self, dst):
+        dst.blit(self.dim, (0, 0))
+        r = pygame.Rect(0, 0, 980, 540)
+        r.center = (W // 2, H // 2 + 20)
+        ui.panel(dst, r, PANEL, ACCENT_DK, 14, 2)
+        ui.text(dst, "Paused", (r.x + 40, r.y + 26), 38, INK, serif=True)
+        self.buttons[4].label = "Hide cheats" if self.show_cheats else "Cheats…"
+        for i, b in enumerate(self.buttons):
+            b.rect.x = r.x + 40
+            b.rect.y = r.y + 100 + i * 62 + (14 if i == 4 else 0)
+            b.focus = i == self.focus
+            b.draw(dst, self.app.mouse)
+        cx = r.x + 380
+        if self.show_cheats:
+            ui.text(dst, "CHEATS", (cx, r.y + 36), 13, ACCENT, bold=True)
+            ui.text(dst, "type a code during play, or open the console with `", (cx + 70, r.y + 37), 13, INK_DIM)
+            for i, (code, title, desc) in enumerate(CHEATS):
+                y = r.y + 64 + i * 33
+                ui.text(dst, code, (cx, y), 16, (255, 214, 130), bold=True)
+                ui.text(dst, desc, (cx + 120, y + 1), 14, INK)
+            if self.app.cheats_used_hint():
+                ui.text(dst, "Cheated rounds are marked on the standings.", (cx, r.bottom - 34), 13, INK_DIM)
+        else:
+            ui.text(dst, "CONTROLS", (cx, r.y + 36), 13, ACCENT, bold=True)
+            for i, (k, v) in enumerate(CONTROLS):
+                y = r.y + 70 + i * 44
+                ui.text(dst, k, (cx, y), 16, INK, bold=True)
+                ui.text(dst, v, (cx + 120, y + 1), 15, INK_DIM)
+
+
+# ====================================================================== title
+class TitleScene:
+    def __init__(self, app):
+        self.app = app
+        self.t = 0.0
+        self.focus = 0
+        self.buttons = [
+            ui.Button((0, 0, 340, 54), "New Game", "new", primary=True, size=20),
+            ui.Button((0, 0, 340, 48), "Quick Duel  (you vs CPU)", "quick"),
+            ui.Button((0, 0, 340, 48), "Hall of Fame", "hall"),
+            ui.Button((0, 0, 340, 48), "Options", "options"),
+            ui.Button((0, 0, 340, 48), "Quit", "quit"),
+        ]
+        self.new_demo()
+
+    def new_demo(self):
+        self.demo_seed = int(time.time() * 1000) % 100000 if not self.app.selftest else 4242
+        specs = [(PLAYER_COLORS[i][1], PLAYER_COLORS[i][0], 2 + (i % 2)) for i in range(3)]
+        m = Match(specs, 1, "Random")
+        for p in m.players:
+            p.inv.update({"boulder": 9, "scatterseed": 3, "tumbler": 3, "skipper": 3, "cinderflow": 2})
+        style = STYLE_NAMES[self.demo_seed % len(STYLE_NAMES)]
+        tod = TIMES[self.demo_seed % 3]
+        self.demo = Battle(m, style, self.demo_seed, sound=None, tod=tod,
+                           weather="snow" if style == "Frost Dunes" else None)
+        self.demo_ai = None
+        self.demo_dec = None
+        self.demo_rng = np.random.default_rng(self.demo_seed)
+
+    def update(self, dt):
+        self.t += dt
+        b = self.demo
+        b.update(dt)
+        if b.phase == "over":
+            if b.over_t > 2.5:
+                self.new_demo()
+            return
+        if b.phase != "aim":
+            return
+        t = b.cur
+        if self.demo_dec is None:
+            if self.demo_ai is None:
+                self.demo_ai = ai.plan(b, t, self.demo_rng)
+            try:
+                for _ in range(6):
+                    r = next(self.demo_ai)
+                    if r is not None:
+                        self.demo_dec = r
+                        self.demo_ai = None
+                        self.demo_wait = 0.9
+                        if t.player.has(r["weapon"]):
+                            t.weapon = r["weapon"]
+                        break
+            except StopIteration:
+                self.demo_ai = None
+        else:
+            d = self.demo_dec
+            t.angle += max(-80 * dt, min(80 * dt, d["angle"] - t.angle))
+            t.power += max(-60 * dt, min(60 * dt, d["power"] - t.power))
+            self.demo_wait -= dt
+            if self.demo_wait <= 0 and abs(t.angle - d["angle"]) < 0.5 and abs(t.power - d["power"]) < 0.5:
+                b.fire()
+                self.demo_dec = None
+
+    def handle(self, e):
+        if e.type == pygame.KEYDOWN:
+            if e.key == pygame.K_UP:
+                self.focus = (self.focus - 1) % len(self.buttons)
+            elif e.key in (pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % len(self.buttons)
+            elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_KP_ENTER):
+                self.act(self.buttons[self.focus].id)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for b in self.buttons:
+                if b.hit(e.pos):
+                    self.act(b.id)
+        elif e.type == pygame.MOUSEMOTION:
+            for i, b in enumerate(self.buttons):
+                if b.rect.collidepoint(e.pos):
+                    self.focus = i
+
+    def act(self, bid):
+        self.app.sound.play("click")
+        if bid == "new":
+            self.app.goto(SetupScene(self.app))
+        elif bid == "quick":
+            lvl = self.app.settings["cpu_level"]
+            self.app.start_match([(PLAYER_COLORS[0][1], PLAYER_COLORS[0][0], 0),
+                                  (PLAYER_COLORS[1][1], PLAYER_COLORS[1][0], lvl)], 5, "Random",
+                                 aim_help=self.app.settings["aim_help"])
+        elif bid == "hall":
+            self.app.goto(HallScene(self.app))
+        elif bid == "options":
+            self.app.goto(OptionsScene(self.app))
+        elif bid == "quit":
+            self.app.running = False
+
+    def draw(self, dst):
+        self.demo.draw(dst)
+        plate = pygame.Rect(70, 96, 600, 600)
+        ui.panel(dst, plate, (16, 18, 30), (120, 96, 60), 16, 2)
+        logo = self.app.logo
+        dst.blit(logo, logo.get_rect(midtop=(plate.centerx, plate.y + 30)))
+        ui.text(dst, "artillery on shifting ground", (plate.centerx, plate.y + 140), 18, (230, 196, 150),
+                anchor="midtop", serif=True)
+        pygame.draw.line(dst, (120, 96, 60), (plate.x + 60, plate.y + 182), (plate.right - 60, plate.y + 182), 1)
+        for i, b in enumerate(self.buttons):
+            b.rect.centerx = plate.centerx
+            b.rect.y = plate.y + 208 + i * 62
+            b.focus = i == self.focus
+            b.draw(dst, self.app.mouse)
+        ui.text(dst, "2–6 crews · teams · hot-seat or CPU · F11 fullscreen · M mute",
+                (plate.centerx, plate.bottom - 30), 14, INK_DIM, anchor="center")
+        ui.text(dst, "demo battle", (W - 16, H - 12), 13, (250, 240, 220), anchor="bottomright", shadow=True)
+
+
+def make_logo():
+    """The word mark, rendered once: letters on a gradient with a crater notch."""
+    f = ui.font(64, serif=True)
+    word = "CRATERLINE"
+    spacing = 4
+    widths = [f.size(ch)[0] for ch in word]
+    tw = sum(widths) + spacing * (len(word) - 1)
+    th = f.get_height()
+    surf = pygame.Surface((tw + 12, th + 30), pygame.SRCALPHA)
+    mask_s = pygame.Surface((tw + 12, th + 30), pygame.SRCALPHA)
+    x = 6
+    for ch, cw in zip(word, widths):
+        mask_s.blit(f.render(ch, True, (255, 255, 255)), (x, 6))
+        x += cw + spacing
+    grad = pygame.Surface(mask_s.get_size(), pygame.SRCALPHA)
+    gh = grad.get_height()
+    for y in range(gh):
+        c = ui.lerp_col((255, 226, 150), (226, 96, 44), y / gh)
+        pygame.draw.line(grad, (*c, 255), (0, y), (grad.get_width(), y))
+    shadow = mask_s.copy()
+    shadow.fill((20, 8, 4, 255), special_flags=pygame.BLEND_RGBA_MULT)
+    grad.blit(mask_s, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    surf.blit(shadow, (3, 5))
+    surf.blit(grad, (0, 0))
+    y0 = th + 14
+    pts = []
+    for i in range(0, tw + 1, 6):
+        u = i / tw
+        dip = 9 * math.exp(-((u - 0.62) / 0.05) ** 2)
+        pts.append((6 + i, y0 + dip + 2 * math.sin(u * 18)))
+    pygame.draw.lines(surf, (226, 140, 70), False, pts, 3)
+    return surf
+
+
+# ====================================================================== options
+class OptionsScene:
+    ROWS = ["Sound volume", "New CPU seats", "Aim help", "Weather", "Screen shake"]
+
+    def __init__(self, app):
+        self.app = app
+        self.focus = 0
+        self.rows = []
+        self.bg = make_background("Frost Dunes", np.random.default_rng(5), sun=False, tod="night")
+        self.dim = ui.dim_overlay((W, H), 130)
+
+    def value(self, i):
+        s = self.app.settings
+        return [("%d%%" % s["volume"]) if s["volume"] else "muted", KINDS[s["cpu_level"]],
+                AIM_HELP[s["aim_help"]], "On" if s["weather"] else "Off", "On" if s["shake"] else "Off"][i]
+
+    def adjust(self, i, d):
+        s = self.app.settings
+        if i == 0:
+            s["volume"] = max(0, min(100, s["volume"] + 10 * d))
+            self.app.sound.volume = s["volume"] / 100
+        elif i == 1:
+            s["cpu_level"] = (s["cpu_level"] - 1 + d) % 3 + 1
+            kinds = self.app.setup["kinds"]
+            for j in range(len(kinds)):
+                if kinds[j] > 0:
+                    kinds[j] = s["cpu_level"]
+        elif i == 2:
+            s["aim_help"] = (s["aim_help"] + d) % 3
+        elif i == 3:
+            s["weather"] = not s["weather"]
+        elif i == 4:
+            s["shake"] = not s["shake"]
+        store.save_settings(s)
+        self.app.sound.play("click")
+
+    def handle(self, e):
+        n = len(self.ROWS) + 1
+        if e.type == pygame.KEYDOWN:
+            if e.key == pygame.K_ESCAPE:
+                self.app.goto(TitleScene(self.app))
+            elif e.key == pygame.K_UP:
+                self.focus = (self.focus - 1) % n
+            elif e.key in (pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % n
+            elif e.key == pygame.K_LEFT and self.focus < n - 1:
+                self.adjust(self.focus, -1)
+            elif e.key == pygame.K_RIGHT and self.focus < n - 1:
+                self.adjust(self.focus, 1)
+            elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.focus == n - 1:
+                    self.app.goto(TitleScene(self.app))
+                else:
+                    self.adjust(self.focus, 1)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for bid, rect in self.rows:
+                if rect.collidepoint(e.pos):
+                    if bid[0] == "adj":
+                        self.focus = bid[1]
+                        self.adjust(bid[1], bid[2])
+                    else:
+                        self.app.goto(TitleScene(self.app))
+                    break
+
+    def update(self, dt):
+        pass
+
+    def draw(self, dst):
+        self.rows = []
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        ui.text(dst, "Options", (W // 2 - 270, 70), 44, INK, serif=True)
+        ui.text(dst, "Saved to ~/.config/craterline", (W // 2 - 268, 132), 15, INK_DIM)
+        for i, label in enumerate(self.ROWS):
+            stepper(dst, self.app.mouse, self.rows, i, self.focus == i, label, self.value(i), 180 + i * 70,
+                    x=W // 2 - 270, w=540)
+        notes = ["", "Difficulty given to CPU seats in New Game and Quick Duel.",
+                 "Shows the start of each shot's arc (Full shows all of it).",
+                 "Rain and snow on some fields.", ""]
+        if notes[self.focus if self.focus < len(notes) else 0]:
+            ui.text(dst, notes[self.focus], (W // 2, 180 + 5 * 70 + 10), 15, INK_DIM, anchor="midtop")
+        bb = ui.Button((W // 2 - 120, H - 130, 240, 56), "Back", "back", primary=True)
+        bb.focus = self.focus == len(self.ROWS)
+        bb.draw(dst, self.app.mouse)
+        self.rows.append((("back",), bb.rect))
+
+
+# ====================================================================== hall of fame
+class HallScene:
+    def __init__(self, app, highlight=None):
+        self.app = app
+        self.scores = store.load_scores()
+        self.highlight = highlight or []
+        self.bg = make_background("Mesa", np.random.default_rng(8), sun=False, tod="dusk")
+        self.dim = ui.dim_overlay((W, H), 150)
+        self.back = ui.Button((W // 2 - 120, H - 100, 240, 56), "Back", "back", primary=True)
+
+    def handle(self, e):
+        if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE):
+            self.app.goto(TitleScene(self.app))
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and self.back.hit(e.pos):
+            self.app.goto(TitleScene(self.app))
+
+    def update(self, dt):
+        pass
+
+    def draw(self, dst):
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        ui.text(dst, "Hall of Fame", (W // 2, 44), 46, INK, anchor="midtop", serif=True)
+        ui.text(dst, "Score = 500 per round won + 150 per kill + damage dealt", (W // 2, 108), 15, INK_DIM,
+                anchor="midtop")
+        r = pygame.Rect(0, 0, 980, 80 + 46 * max(1, len(self.scores)))
+        r.midtop = (W // 2, 146)
+        ui.panel(dst, r, PANEL, EDGE, 14)
+        cols = [("#", 26, "topleft"), ("CREW", 70, "topleft"), ("SCORE", 420, "topright"), ("WINS", 510, "topright"),
+                ("KILLS", 600, "topright"), ("DAMAGE", 710, "topright"), ("DATE", 760, "topleft")]
+        for label, x, an in cols:
+            ui.text(dst, label, (r.x + x, r.y + 20), 13, ACCENT, bold=True, anchor=an)
+        if not self.scores:
+            ui.text(dst, "No matches finished yet. Go win one.", (r.centerx, r.y + 70), 18, INK_DIM, anchor="center")
+        for i, e in enumerate(self.scores):
+            y = r.y + 54 + i * 46
+            if e in self.highlight:
+                dst.fill((50, 44, 28), (r.x + 10, y - 6, r.w - 20, 40))
+            ui.text(dst, str(i + 1), (r.x + 26, y), 19, INK, bold=True)
+            ui.text(dst, e.get("name", "?"), (r.x + 70, y), 19, INK, bold=True)
+            for key, x in (("score", 420), ("wins", 510), ("kills", 600), ("damage", 710)):
+                ui.text(dst, "{:,}".format(int(e.get(key, 0))), (r.x + x, y), 19,
+                        ACCENT if key == "score" else INK, bold=key == "score", anchor="topright")
+            ui.text(dst, e.get("date", ""), (r.x + 760, y + 2), 15, INK_DIM)
+            if e.get("cheats"):
+                ui.text(dst, "cheats", (r.right - 20, y + 2), 13, BAD, bold=True, anchor="topright")
+        self.back.draw(dst, self.app.mouse)
+
+
+# ====================================================================== setup
+class SetupScene:
+    TOP_ROWS = 5   # players, rounds, ground, teams, aim help
+
+    def __init__(self, app):
+        self.app = app
+        self.cfg = app.setup
+        self.focus = 0
+        self.editing = None
+        self.dim = ui.dim_overlay((W, H), 140)
+        self.bg = make_background("Meadow", np.random.default_rng(3), sun=False)
+        self.rows = []
+
+    @property
+    def text_active(self):
+        return self.editing is not None
+
+    def nrows(self):
+        return self.TOP_ROWS + self.cfg["n"] + 1
+
+    def recolor(self, i):
+        c = self.cfg
+        used = {c["colors"][j] for j in range(c["n"]) if j != i}
+        k = c["colors"][i]
+        for _ in range(len(PALETTE)):
+            k = (k + 1) % len(PALETTE)
+            if k not in used:
+                break
+        c["colors"][i] = k
+        self.app.sound.play("click")
+
+    def adjust(self, row, d):
+        c = self.cfg
+        if row == 0:
+            c["n"] = max(2, min(6, c["n"] + d))
+        elif row == 1:
+            c["rounds"] = max(1, min(12, c["rounds"] + d))
+        elif row == 2:
+            c["style"] = (c["style"] + d) % (len(STYLE_NAMES) + 1)
+        elif row == 3:
+            i = TEAM_OPTIONS.index(c["teams"]) if c["teams"] in TEAM_OPTIONS else 0
+            c["teams"] = TEAM_OPTIONS[(i + d) % len(TEAM_OPTIONS)]
+        elif row == 4:
+            c["aim"] = (c["aim"] + d) % len(AIM_HELP)
+        elif self.TOP_ROWS <= row < self.TOP_ROWS + c["n"]:
+            i = row - self.TOP_ROWS
+            c["kinds"][i] = (c["kinds"][i] + d) % len(KINDS)
+        self.app.sound.play("click")
+        self.focus = min(self.focus, self.nrows() - 1)
+
+    def start(self):
+        c = self.cfg
+        specs = [(c["names"][i], PALETTE[c["colors"][i]][0], c["kinds"][i]) for i in range(c["n"])]
+        style = "Random" if c["style"] == 0 else STYLE_NAMES[c["style"] - 1]
+        self.app.settings["setup"] = c
+        store.save_settings(self.app.settings)
+        self.app.sound.play("click")
+        self.app.start_match(specs, c["rounds"], style, teams=c["teams"] if c["n"] > c["teams"] else 0,
+                             aim_help=c["aim"])
+
+    def handle(self, e):
+        if self.editing is not None:
+            if e.type == pygame.KEYDOWN:
+                names = self.cfg["names"]
+                if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE, pygame.K_TAB):
+                    if not names[self.editing].strip():
+                        names[self.editing] = PALETTE[self.cfg["colors"][self.editing]][1]
+                    self.editing = None
+                elif e.key == pygame.K_BACKSPACE:
+                    names[self.editing] = names[self.editing][:-1]
+                elif e.unicode and e.unicode.isprintable() and len(names[self.editing]) < 12:
+                    names[self.editing] += e.unicode
+            elif e.type == pygame.MOUSEBUTTONDOWN:
+                self.editing = None
+            return
+        if e.type == pygame.KEYDOWN:
+            if e.key == pygame.K_ESCAPE:
+                self.app.goto(TitleScene(self.app))
+            elif e.key == pygame.K_UP:
+                self.focus = (self.focus - 1) % self.nrows()
+            elif e.key in (pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % self.nrows()
+            elif e.key == pygame.K_LEFT:
+                self.adjust(self.focus, -1)
+            elif e.key == pygame.K_RIGHT:
+                self.adjust(self.focus, 1)
+            elif e.key == pygame.K_F2 and self.TOP_ROWS <= self.focus < self.nrows() - 1:
+                self.editing = self.focus - self.TOP_ROWS
+            elif e.key == pygame.K_F3 and self.TOP_ROWS <= self.focus < self.nrows() - 1:
+                self.recolor(self.focus - self.TOP_ROWS)
+            elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.start()
+            elif e.key == pygame.K_SPACE:
+                if self.focus == self.nrows() - 1:
+                    self.start()
+                else:
+                    self.adjust(self.focus, 1)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for bid, rect in self.rows:
+                if rect.collidepoint(e.pos):
+                    kind = bid[0]
+                    if kind == "adj":
+                        self.focus = bid[1]
+                        self.adjust(bid[1], bid[2])
+                    elif kind == "name":
+                        self.editing = bid[1]
+                        self.focus = self.TOP_ROWS + bid[1]
+                    elif kind == "color":
+                        self.recolor(bid[1])
+                    elif kind == "start":
+                        self.start()
+                    elif kind == "back":
+                        self.app.goto(TitleScene(self.app))
+                    break
+
+    def update(self, dt):
+        pass
+
+    def draw(self, dst):
+        self.rows = []
+        mouse = self.app.mouse
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        ui.text(dst, "New Game", (90, 36), 42, INK, serif=True)
+        ui.text(dst, "Set the field, then name and paint each crew.", (92, 94), 16, INK_DIM)
+        c = self.cfg
+        style = "Random" if c["style"] == 0 else STYLE_NAMES[c["style"] - 1]
+        teams = "Off (free for all)" if not c["teams"] else "%d teams" % c["teams"]
+        vals = [("Players", str(c["n"])), ("Rounds", str(c["rounds"])), ("Ground", style),
+                ("Teams", teams), ("Aim help", AIM_HELP[c["aim"]])]
+        for i, (label, v) in enumerate(vals):
+            stepper(dst, mouse, self.rows, i, self.focus == i, label, v, 136 + i * 64)
+        notes = {"Random": "A new landscape every round.", "Meadow": "Rolling green hills.",
+                 "Rust Canyon": "Terraced red rock split by deep gorges.",
+                 "Spires": "Needle peaks over a low plain.", "Mesa": "Flat-topped tables and sudden drops.",
+                 "Frost Dunes": "Long icy swells, often snowing."}
+        ui.text(dst, notes.get(style, "") + "  Day, dusk or night and weather vary by round.", (100, 462), 14, INK_DIM)
+        hr = pygame.Rect(90, 494, 470, 186)
+        ui.panel(dst, hr, PANEL, EDGE, 10)
+        ui.text(dst, "HOW TO PLAY", (hr.x + 20, hr.y + 14), 13, ACCENT, bold=True)
+        tips = ["Take turns lobbing shells. Wind shifts every turn.",
+                "Damage pays: spend it in the depot between rounds.",
+                "Dirt falls when undercut. Long drops hurt.",
+                "Last crew (or team) standing wins the round."]
+        for i, s in enumerate(tips):
+            ui.text(dst, "·  " + s, (hr.x + 20, hr.y + 44 + i * 33), 15, INK)
+        ui.text(dst, "CREWS", (640, 126), 13, ACCENT, bold=True)
+        ui.text(dst, "click a name to rename (F2) · click the tank to repaint (F3)", (1190, 127), 12, INK_DIM,
+                anchor="topright")
+        for i in range(c["n"]):
+            row = self.TOP_ROWS + i
+            y = 148 + i * 72
+            focus = self.focus == row
+            r = pygame.Rect(640, y, 550, 62)
+            ui.panel(dst, r, PANEL_HI if focus else PANEL, ACCENT if focus else EDGE, 10, 2 if focus else 1)
+            col = PALETTE[c["colors"][i]][0]
+            sw = pygame.Rect(r.x + 8, r.y + 6, 62, 50)
+            if sw.collidepoint(mouse):
+                pygame.draw.rect(dst, (58, 66, 96), sw, border_radius=8)
+            ui.draw_tank_icon(dst, sw.centerx, sw.bottom - 4, col, 1.4, 50)
+            self.rows.append((("color", i), sw))
+            nr = pygame.Rect(r.x + 78, r.y + 12, 190, 38)
+            editing = self.editing == i
+            if editing or nr.collidepoint(mouse):
+                pygame.draw.rect(dst, (12, 14, 22) if editing else (40, 46, 66), nr, border_radius=6)
+            if editing:
+                pygame.draw.rect(dst, ACCENT, nr, 1, border_radius=6)
+            name = c["names"][i] + ("▌" if editing and int(time.time() * 2) % 2 == 0 else "")
+            ui.text(dst, name, (nr.x + 8, nr.centery), 20, col, bold=True, anchor="midleft")
+            self.rows.append((("name", i), nr))
+            if c["teams"] and c["n"] > c["teams"]:
+                tm = i % c["teams"]
+                ui.text(dst, TEAM_NAMES[tm], (r.x + 300, r.centery), 13, TEAM_COLORS[tm], bold=True, anchor="midright")
+            kb = pygame.Rect(r.right - 236, r.y + 12, 222, 38)
+            hov = kb.collidepoint(mouse)
+            kind = KINDS[c["kinds"][i]]
+            pygame.draw.rect(dst, (66, 74, 104) if hov else (46, 52, 74), kb, border_radius=8)
+            ui.text(dst, "◀", (kb.x + 16, kb.centery), 14, INK_DIM, anchor="center")
+            ui.text(dst, "▶", (kb.right - 16, kb.centery), 14, INK_DIM, anchor="center")
+            ui.text(dst, kind, kb.center, 17, GOOD if kind == "Human" else INK, bold=True, anchor="center")
+            self.rows.append((("adj", row, -1), pygame.Rect(kb.x, kb.y, 40, kb.h)))
+            self.rows.append((("adj", row, 1), pygame.Rect(kb.x + 40, kb.y, kb.w - 40, kb.h)))
+        sb = ui.Button((W - 90 - 260, H - 92, 260, 58), "Start Battle", "start", primary=True, size=22)
+        sb.focus = self.focus == self.nrows() - 1
+        sb.draw(dst, mouse)
+        bb = ui.Button((W - 90 - 260 - 180, H - 92, 160, 58), "Back", "back")
+        bb.draw(dst, mouse)
+        self.rows.append((("start",), sb.rect))
+        self.rows.append((("back",), bb.rect))
+        ui.text(dst, "↑↓ choose · ←→ change · Enter start · Esc back", (90, H - 62), 14, INK_DIM, anchor="midleft")
+
+
+# ====================================================================== game
+class GameScene:
+    def __init__(self, app, match):
+        self.app = app
+        self.match = match
+        self.rng = np.random.default_rng(int(time.time()) if not app.selftest else 99)
+        self.pause = None
+        self.start_round()
+
+    def pick_conditions(self, style):
+        s = self.app.settings
+        if self.app.selftest:
+            return [("night", "rain"), ("day", "snow"), ("dusk", None)][self.match.round_no % 3]
+        tod = TIMES[int(self.rng.choice(3, p=[0.35, 0.37, 0.28]))]
+        weather = None
+        if s.get("weather", True):
+            odds = {"Meadow": (0.3, 0.0), "Rust Canyon": (0.1, 0.0), "Spires": (0.2, 0.2),
+                    "Mesa": (0.12, 0.0), "Frost Dunes": (0.0, 0.6)}[style]
+            r = self.rng.random()
+            weather = "rain" if r < odds[0] else ("snow" if r < odds[0] + odds[1] else None)
+        return tod, weather
+
+    def start_round(self):
+        m = self.match
+        style = m.style if m.style != "Random" else STYLE_NAMES[int(self.rng.integers(len(STYLE_NAMES)))]
+        if self.app.selftest:
+            style = STYLE_NAMES[m.round_no % len(STYLE_NAMES)]
+        tod, weather = self.pick_conditions(style)
+        if any(m.flags.values()) or any(p.god for p in m.players):
+            m.cheat_rounds.add(m.round_no + 1)   # toggles still on count as cheating
+        seed = int(self.rng.integers(1 << 30))
+        self.battle = Battle(m, style, seed, self.app.sound, fast=self.app.fast, tod=tod, weather=weather,
+                             shake_on=self.app.settings.get("shake", True))
+        self.ai_job = None
+        self.ai_dec = None
+        self.ai_wait = 0.0
+        self.dragging = False
+        self.warp_armed = False
+        self.held = set()
+        self.preview_key = None
+        self.preview_pts = []
+        self.preview_hit = None
+        cond = {"day": "Day", "dusk": "Dusk", "night": "Night"}[tod]
+        if weather:
+            cond += ", " + weather
+        self.banner = ("Round %d of %d" % (m.round_no + 1, m.rounds), "%s  ·  %s" % (style, cond))
+        self.banner_t = 2.4 if not self.app.fast else 0.3
+        self.turn_seen = -1
+        self.turn_banner_t = 0.0
+        self.over_handled = False
+        self.buttons = {}
+        self.app.sound.play("round", 0.6)
+
+    # -------------------------------------------------------------- input
+    def human_turn(self):
+        b = self.battle
+        return b.phase == "aim" and not b.cur.player.is_ai and self.pause is None
+
+    def handle(self, e):
+        if self.pause:
+            act = self.pause.handle(e)
+            if act:
+                self.pause_action(act)
+            return
+        if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+            self.pause = PauseMenu(self.app)
+            self.dragging = False
+            return
+        if e.type == pygame.KEYDOWN and e.key in (pygame.K_LEFT, pygame.K_RIGHT):
+            self.held.add(e.key)
+        elif e.type == pygame.KEYUP and e.key in (pygame.K_LEFT, pygame.K_RIGHT):
+            self.held.discard(e.key)
+        b = self.battle
+        if self.warp_armed and e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and e.pos[1] > HUD_H:
+            self.warp_armed = False
+            b.teleport(b.cur, e.pos[0], e.pos[1])
+            return
+        if not self.human_turn():
+            return
+        t = b.cur
+        if e.type == pygame.KEYDOWN:
+            mods = e.mod
+            fine = self.match.flags.get("eagle") and mods & pygame.KMOD_SHIFT
+            step = 0.1 if fine else (5 if mods & pygame.KMOD_CTRL else 1)
+            k = e.key
+            snap = (lambda v: round(v, 1)) if fine else round
+            if k == pygame.K_LEFT:
+                t.angle = min(180.0, snap(t.angle) + step)
+            elif k == pygame.K_RIGHT:
+                t.angle = max(0.0, snap(t.angle) - step)
+            elif k == pygame.K_UP:
+                t.power = min(100.0, snap(t.power) + step)
+            elif k == pygame.K_DOWN:
+                t.power = max(5.0, snap(t.power) - step)
+            elif k == pygame.K_PAGEUP:
+                t.power = min(100.0, round(t.power) + 10)
+            elif k == pygame.K_PAGEDOWN:
+                t.power = max(5.0, round(t.power) - 10)
+            elif k in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+                b.fire()
+            elif k == pygame.K_TAB:
+                b.cycle_weapon(-1 if mods & pygame.KMOD_SHIFT else 1)
+                self.app.sound.play("click", 0.5)
+            elif pygame.K_0 <= k <= pygame.K_9:
+                i = (k - pygame.K_1) % 10
+                if i < len(WEAPON_KEYS):
+                    b.set_weapon(WEAPON_KEYS[i])
+                    self.app.sound.play("click", 0.5)
+            elif k == pygame.K_b:
+                b.use_shield()
+            elif k == pygame.K_h:
+                b.use_repair()
+            elif k == pygame.K_k:
+                b.use_magnet()
+        elif e.type == pygame.MOUSEBUTTONDOWN:
+            if e.button == 1:
+                for bid, rect in self.buttons.items():
+                    if rect.collidepoint(e.pos):
+                        self.hud_click(bid)
+                        return
+                if e.pos[1] > HUD_H:
+                    self.dragging = True
+                    self.aim_at(e.pos)
+            elif e.button == 3:
+                b.fire()
+        elif e.type == pygame.MOUSEMOTION and self.dragging:
+            self.aim_at(e.pos)
+        elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+            self.dragging = False
+        elif e.type == pygame.MOUSEWHEEL:
+            t.power = max(5.0, min(100.0, round(t.power) + e.y))
+
+    def aim_at(self, pos):
+        t = self.battle.cur
+        px, py = t.pivot()
+        dx, dy = pos[0] - px, py - pos[1]
+        ang = math.degrees(math.atan2(dy, dx))
+        if ang < 0:
+            ang = 180.0 if ang < -90 else 0.0
+        t.angle = float(round(ang))
+        t.power = float(max(5, min(100, round(math.hypot(dx, dy) / 3.2))))
+
+    def hud_click(self, bid):
+        b = self.battle
+        t = b.cur
+        self.app.sound.play("click", 0.5)
+        if bid == "fire":
+            b.fire()
+        elif bid == "a-":
+            t.angle = max(0.0, round(t.angle) - 1)
+        elif bid == "a+":
+            t.angle = min(180.0, round(t.angle) + 1)
+        elif bid == "p-":
+            t.power = max(5.0, round(t.power) - 1)
+        elif bid == "p+":
+            t.power = min(100.0, round(t.power) + 1)
+        elif bid == "w-":
+            b.cycle_weapon(-1)
+        elif bid == "w+":
+            b.cycle_weapon(1)
+        elif bid == "shield":
+            b.use_shield()
+        elif bid == "repair":
+            b.use_repair()
+        elif bid == "lodestone":
+            b.use_magnet()
+
+    def pause_action(self, act):
+        if act == "resume":
+            self.pause = None
+        elif act == "new":
+            self.app.goto(SetupScene(self.app))
+        elif act == "title":
+            self.app.goto(TitleScene(self.app))
+        elif act == "quit":
+            self.app.running = False
+
+    # -------------------------------------------------------------- update
+    def update(self, dt):
+        if self.pause:
+            return
+        b = self.battle
+        if self.match.flags.get("money"):
+            for p in self.match.players:
+                if not p.is_ai and p.money < 900_000:
+                    p.money = 999_999
+        self.banner_t -= dt
+        if b.phase == "flight" and not b.cur.player.is_ai:
+            b.steer = (pygame.K_LEFT in self.held) - (pygame.K_RIGHT in self.held)
+        b.update(dt)
+        if b.turns != self.turn_seen and b.phase == "aim":
+            self.turn_seen = b.turns
+            self.turn_banner_t = 1.3 if not self.app.fast else 0.1
+            self.held.clear()
+        self.turn_banner_t -= dt
+        if b.phase == "aim" and b.cur.player.is_ai and self.banner_t < 1.2:
+            self.update_ai(dt)
+        elif b.phase != "aim":
+            self.ai_job = None
+            self.ai_dec = None
+        if b.phase == "over" and not self.over_handled:
+            if b.over_t > (3.2 if not self.app.fast else 0.4):
+                self.over_handled = True
+                self.round_done()
+
+    def update_ai(self, dt):
+        b = self.battle
+        t = b.cur
+        fast = self.app.fast
+        if self.ai_dec is None:
+            if self.ai_job is None:
+                self.ai_job = ai.plan(b, t, self.rng, selftest=self.app.selftest)
+                self.ai_wait = 0.6 if not fast else 0.0
+            start = time.perf_counter()
+            try:
+                while fast or time.perf_counter() - start < 0.008:
+                    r = next(self.ai_job)
+                    if r is not None:
+                        self.ai_dec = r
+                        self.ai_job = None
+                        for a in r.get("actions", []):
+                            {"shield": b.use_shield, "repair": b.use_repair, "magnet": b.use_magnet}[a]()
+                        if t.player.has(r["weapon"]):
+                            t.weapon = r["weapon"]
+                        break
+            except StopIteration:
+                self.ai_job = None
+                self.ai_dec = {"weapon": "pebble", "angle": t.angle, "power": t.power}
+            return
+        d = self.ai_dec
+        if fast:
+            t.angle, t.power = float(d["angle"]), float(d["power"])
+        else:
+            t.angle += max(-90 * dt, min(90 * dt, d["angle"] - t.angle))
+            t.power += max(-70 * dt, min(70 * dt, d["power"] - t.power))
+        self.ai_wait -= dt
+        tol = 0.01 if fast else 0.5
+        if self.ai_wait <= 0 and abs(t.angle - d["angle"]) < tol and abs(t.power - d["power"]) < tol:
+            t.angle, t.power = float(d["angle"]), float(d["power"])
+            b.fire()
+            self.ai_dec = None
+
+    def round_done(self):
+        m = self.match
+        m.history.append((self.battle.style, self.battle.win_label))
+        m.round_no += 1
+        if m.round_no >= m.rounds:
+            self.app.goto(ScoreScene(self.app, m))
+            return
+        for p in m.players:
+            if p.is_ai:
+                ai.shop(p, self.rng)
+        humans = [p for p in m.players if not p.is_ai]
+        if humans:
+            self.app.goto(ShopScene(self.app, m, humans, self))
+        else:
+            self.start_round()
+
+    # -------------------------------------------------------------- draw
+    def aim_mode(self):
+        if self.match.flags.get("eagle"):
+            return 2
+        return self.match.aim_help
+
+    def update_preview(self):
+        b = self.battle
+        t = b.cur
+        mode = self.aim_mode()
+        key = (mode, round(t.angle, 1), round(t.power, 1), b.wind_eff, b.g, t.x, t.y, b.turns)
+        if key == self.preview_key:
+            return
+        self.preview_key = key
+        self.preview_pts = []
+        self.preview_hit = None
+        if mode == 0:
+            return
+        xs, ys, i, hit = b.trace(t, t.angle, t.power, t_max=16.0, dt=1 / 30)
+        n = i + 1 if mode == 2 else min(i + 1, 17)
+        self.preview_pts = [(int(xs[j]), int(ys[j])) for j in range(0, n)]
+        if mode == 2 and hit:
+            self.preview_hit = (int(xs[i]), int(ys[i]))
+
+    def draw(self, dst):
+        b = self.battle
+        human = self.human_turn()
+        b.draw(dst, show_aim=human and self.aim_mode() == 0)
+        if human and self.aim_mode():
+            self.update_preview()
+            n = len(self.preview_pts)
+            for j, (x, y) in enumerate(self.preview_pts):
+                if y < HUD_H:
+                    continue
+                k = 1 - j / max(1, n) * 0.6
+                pygame.draw.circle(dst, ui.lerp_col((120, 110, 100), (255, 248, 228), k), (x, y), 2)
+            if self.preview_hit:
+                hx, hy = self.preview_hit
+                pygame.draw.circle(dst, (255, 220, 130), (hx, hy), 10, 2)
+                pygame.draw.line(dst, (255, 220, 130), (hx - 14, hy), (hx + 14, hy), 1)
+                pygame.draw.line(dst, (255, 220, 130), (hx, hy - 14), (hx, hy + 14), 1)
+        if self.dragging and human:
+            t = b.cur
+            px, py = t.pivot()
+            mx, my = self.app.mouse
+            pygame.draw.line(dst, (255, 240, 200), (px, py), (mx, my), 1)
+            ui.text(dst, "%d° · %d" % (round(t.angle), round(t.power)), (mx + 14, my - 10), 14,
+                    (255, 240, 200), bold=True, anchor="midleft", shadow=True)
+        if self.warp_armed:
+            mx, my = self.app.mouse
+            pygame.draw.circle(dst, (190, 220, 255), (mx, my), 16, 2)
+            ui.text(dst, "click to warp", (mx, my + 22), 13, (190, 220, 255), anchor="midtop", shadow=True)
+        self.draw_hud(dst)
+        if self.banner_t > 0:
+            r = pygame.Rect(0, 0, 500, 96)
+            r.center = (W // 2, 190)
+            ui.panel(dst, r, PANEL, ACCENT_DK, 12, 2)
+            ui.text(dst, self.banner[0], (r.centerx, r.y + 14), 30, INK, anchor="midtop", serif=True)
+            ui.text(dst, self.banner[1], (r.centerx, r.y + 58), 17, ACCENT, bold=True, anchor="midtop")
+        elif self.turn_banner_t > 0 and b.phase == "aim":
+            p = b.cur.player
+            ui.text(dst, "%s's turn" % p.name, (W // 2, 120), 30, p.color, bold=True, anchor="center", shadow=True)
+        if b.phase == "over":
+            self.draw_round_over(dst)
+        if self.pause:
+            self.pause.draw(dst)
+
+    def draw_round_over(self, dst):
+        b = self.battle
+        r = pygame.Rect(0, 0, 600, 150)
+        r.center = (W // 2, 230)
+        ui.panel(dst, r, PANEL, ACCENT, 14, 2)
+        if b.win_label:
+            verb = "hold" if b.win_label.startswith("Team") else "holds"
+            ui.text(dst, "%s %s the ridge" % (b.win_label, verb), (r.centerx, r.y + 22), 32, b.win_color,
+                    anchor="midtop", serif=True)
+            ui.text(dst, "Survivor bonus %s" % money(SURVIVOR_BONUS), (r.centerx, r.y + 72), 17, INK, anchor="midtop")
+        else:
+            ui.text(dst, "No one is left standing", (r.centerx, r.y + 22), 32, INK, anchor="midtop", serif=True)
+        nxt = "Final standings next" if self.match.round_no + 1 >= self.match.rounds else "Supply depot next"
+        ui.text(dst, nxt, (r.centerx, r.y + 108), 14, INK_DIM, anchor="midtop")
+
+    def draw_hud(self, dst):
+        b = self.battle
+        t = b.cur
+        p = t.player
+        human = self.human_turn()
+        mouse = self.app.mouse
+        flags = self.match.flags
+        self.buttons = {}
+        dst.fill(PANEL, (0, 0, W, HUD_H))
+        dst.fill(p.color, (0, HUD_H - 3, W, 3))
+        for x in (282, 562, 822, 1002, 1134):
+            dst.fill((44, 50, 70), (x, 8, 1, HUD_H - 18))
+
+        def small_btn(bid, rect, label, enabled=True, glyph=None):
+            rect = pygame.Rect(rect)
+            hov = enabled and rect.collidepoint(mouse)
+            fill = (70, 80, 112) if hov else ((46, 52, 74) if enabled else (32, 34, 46))
+            pygame.draw.rect(dst, fill, rect, border_radius=6)
+            ink = INK if enabled else (100, 104, 120)
+            if glyph:
+                draw_glyph(dst, glyph, rect.x + 16, rect.centery, 0.5)
+                ui.text(dst, label, (rect.right - 8, rect.centery), 14, ink, bold=True, anchor="midright")
+            else:
+                ui.text(dst, label, rect.center, 14, ink, bold=True, anchor="center")
+            if enabled:
+                self.buttons[bid] = rect
+
+        # A: who
+        pygame.draw.circle(dst, p.color, (22, 21), 8)
+        if p.team is not None:
+            pygame.draw.circle(dst, TEAM_COLORS[p.team], (22, 21), 9, 2)
+        ui.text(dst, p.name, (38, 9), 20, p.color, bold=True)
+        kind = "Human" if not p.is_ai else KINDS[p.kind]
+        if p.team is not None:
+            kind = TEAM_NAMES[p.team] + " · " + kind
+        ui.text(dst, kind, (272, 12), 12, INK_DIM, bold=True, anchor="topright")
+        bar = pygame.Rect(14, 40, 120, 12)
+        dst.fill((12, 12, 18), bar.inflate(2, 2))
+        hc = (110, 220, 110) if t.hp > 60 else ((240, 200, 70) if t.hp > 30 else (240, 80, 70))
+        if p.god:
+            hc = (255, 210, 90)
+        dst.fill(hc, (bar.x, bar.y, int(bar.w * t.hp / TANK_MAX_HP), bar.h))
+        if t.shield > 0:
+            dst.fill((150, 220, 255), (bar.x, bar.bottom + 2, int(bar.w * t.shield / SHIELD_HP), 3))
+        ui.text(dst, "%d" % t.hp, (140, 46), 15, INK, bold=True, anchor="midleft")
+        cash = "∞" if flags.get("money") and not p.is_ai else (
+            money(p.money) if p.money < 100_000 else "$%dk" % (p.money // 1000))
+        ui.text(dst, cash, (272, 46), 17, ACCENT, bold=True, anchor="midright")
+
+        # B: angle / power
+        fine = flags.get("eagle")
+        ui.text(dst, "ANGLE", (296, 7), 11, INK_DIM, bold=True)
+        small_btn("a+", (292, 25, 26, 30), "◀", human)
+        ui.text(dst, ("%.1f°" if fine else "%d°") % (t.angle if fine else round(t.angle)), (345, 40),
+                15 if fine else 21, INK, bold=True, anchor="center")
+        small_btn("a-", (372, 25, 26, 30), "▶", human)
+        ui.text(dst, "POWER", (410, 7), 11, INK_DIM, bold=True)
+        small_btn("p-", (406, 25, 24, 30), "−", human)
+        pb = pygame.Rect(434, 29, 90, 22)
+        dst.fill((12, 12, 18), pb)
+        fw = int(pb.w * t.power / 100)
+        dst.fill(ACCENT_DK, (pb.x, pb.y, fw, pb.h))
+        dst.fill(ACCENT, (pb.x, pb.y, fw, 6))
+        ui.text(dst, ("%.1f" % t.power) if fine else ("%d" % round(t.power)), pb.center, 15, INK, bold=True,
+                anchor="center", shadow=True)
+        small_btn("p+", (528, 25, 24, 30), "+", human)
+
+        # C: weapon
+        ui.text(dst, "WEAPON", (574, 7), 11, INK_DIM, bold=True)
+        ui.text(dst, "Tab / 1–0", (814, 7), 11, (110, 116, 136), anchor="topright")
+        small_btn("w-", (568, 25, 26, 30), "◀", human)
+        small_btn("w+", (790, 25, 26, 30), "▶", human)
+        spec = WEAPON_BY_KEY[t.weapon]
+        cnt = "×" + p.count(t.weapon)
+        nw = ui.font(18, True).size(spec[1])[0]
+        cw = ui.font(16, True).size(cnt)[0]
+        x0 = 692 - (nw + 7 + cw) // 2
+        ui.text(dst, spec[1], (x0, 40), 18, INK, bold=True, anchor="midleft")
+        ui.text(dst, cnt, (x0 + nw + 7, 41), 16, ACCENT, bold=True, anchor="midleft")
+
+        # D: items
+        ui.text(dst, "ITEMS  B·H·K", (830, 7), 11, INK_DIM, bold=True)
+        ui.text(dst, "chute ×%d" % p.inv.get("chute", 0), (996, 7), 11, (170, 176, 196), anchor="topright")
+        small_btn("shield", (828, 25, 54, 30), str(p.inv.get("shield", 0)),
+                  human and p.inv.get("shield", 0) > 0 and t.shield < SHIELD_HP, glyph="shield")
+        small_btn("repair", (886, 25, 54, 30), str(p.inv.get("repair", 0)),
+                  human and p.inv.get("repair", 0) > 0 and t.hp < TANK_MAX_HP, glyph="repair")
+        small_btn("lodestone", (944, 25, 54, 30), str(p.inv.get("lodestone", 0)),
+                  human and p.inv.get("lodestone", 0) > 0 and not t.magnet, glyph="lodestone")
+
+        # E: wind and round
+        ui.text(dst, "WIND", (1012, 7), 11, INK_DIM, bold=True)
+        ui.text(dst, "R%d/%d" % (self.match.round_no + 1, self.match.rounds), (1126, 7), 11, INK_DIM,
+                bold=True, anchor="topright")
+        cx, cy = 1068, 34
+        w = b.wind_eff
+        if abs(w) < 0.5:
+            label = "no air" if flags.get("moon") else ("still" if flags.get("nowind") else "calm")
+            ui.text(dst, label, (cx, cy), 16, INK, bold=True, anchor="center")
+        else:
+            ln = 10 + abs(w) * 4.4
+            d = 1 if w > 0 else -1
+            col = ui.lerp_col((150, 220, 255), (255, 110, 80), abs(w) / MAX_WIND)
+            x0, x1 = cx - d * ln / 2, cx + d * ln / 2
+            pygame.draw.line(dst, col, (x0, cy), (x1, cy), 4)
+            pygame.draw.polygon(dst, col, [(x1 + d * 8, cy), (x1 - d * 2, cy - 7), (x1 - d * 2, cy + 7)])
+            ui.text(dst, "%d %s" % (abs(round(w)), "→" if w > 0 else "←"), (cx, 55), 13, INK, bold=True,
+                    anchor="center")
+
+        # F: fire
+        if b.phase == "aim" and p.is_ai:
+            ui.text(dst, "thinking…", (1207, 33), 16, INK_DIM, anchor="center")
+        else:
+            fb = ui.Button((1144, 10, 126, 46), "FIRE", "fire", primary=True, size=22, enabled=human)
+            fb.draw(dst, mouse)
+            if human:
+                self.buttons["fire"] = fb.rect
+
+        # status line under the HUD: active cheats, mute, steering hint
+        on = [n for n, f in (("gold rain", "money"), ("eagle eye", "eagle"), ("still air", "nowind"),
+                             ("floaty", "floaty"), ("lunacy", "moon"), ("spectra", "rainbow")) if flags.get(f)]
+        on += ["ironclad: " + q.name for q in self.match.players if q.god]
+        if on:
+            ui.text(dst, "CHEATS  " + " · ".join(on), (W - 12, HUD_H + 8), 13, (255, 200, 110), bold=True,
+                    anchor="topright", shadow=True)
+        if self.app.sound.muted:
+            ui.text(dst, "sound off (M)", (12, HUD_H + 8), 13, (246, 242, 230), shadow=True)
+        if human:
+            hint = spec[2] + "     ←→ angle · ↑↓ power · Space fire · Tab weapon · Esc menu"
+            ui.text(dst, hint, (W // 2, H - 10), 14, (246, 242, 230), anchor="midbottom", shadow=True)
+        elif b.phase == "flight" and not p.is_ai and any(q.kind == "guided" for q in b.projectiles):
+            ui.text(dst, "hold ← / → to steer the Kite", (W // 2, H - 10), 16, (160, 240, 210), bold=True,
+                    anchor="midbottom", shadow=True)
+
+
+# ====================================================================== shop
+class ShopScene:
+    COLS = 5
+
+    def __init__(self, app, match, humans, game):
+        self.app = app
+        self.match = match
+        self.humans = humans
+        self.i = 0
+        self.game = game
+        self.focus = 0
+        self.flash = {}
+        self.catalog = [k for k in WEAPON_KEYS[1:] if k not in HIDDEN_WEAPONS] + [it[0] for it in ITEMS]
+        self.bg = make_background("Spires", np.random.default_rng(11), sun=False)
+        self.dim = ui.dim_overlay((W, H), 150)
+        self.pause = None
+        self.cards = []
+
+    @property
+    def player(self):
+        return self.humans[self.i]
+
+    def info(self, key):
+        if key in WEAPON_BY_KEY:
+            w = WEAPON_BY_KEY[key]
+            return w[1], w[2], w[3], w[4]
+        it = ITEM_BY_KEY[key]
+        return it[1], it[2], it[3], it[4]
+
+    def buy(self, key):
+        if ai.buy(self.player, key):
+            self.app.sound.play("buy")
+            self.flash[key] = (0.4, GOOD)
+        else:
+            self.app.sound.play("click")
+            self.flash[key] = (0.4, BAD)
+
+    def done(self):
+        self.app.sound.play("click")
+        self.i += 1
+        self.focus = 0
+        if self.i >= len(self.humans):
+            self.app.goto(self.game)
+            self.game.start_round()
+
+    def handle(self, e):
+        if self.pause:
+            act = self.pause.handle(e)
+            if act == "resume":
+                self.pause = None
+            elif act:
+                self.game.pause_action(act)
+            return
+        n = len(self.catalog)
+        c = self.COLS
+        if e.type == pygame.KEYDOWN:
+            k = e.key
+            if k == pygame.K_ESCAPE:
+                self.pause = PauseMenu(self.app)
+            elif k == pygame.K_RIGHT:
+                self.focus = min(n, self.focus + 1)
+            elif k == pygame.K_LEFT:
+                self.focus = max(0, self.focus - 1)
+            elif k == pygame.K_DOWN:
+                self.focus = min(n, self.focus + c)
+            elif k == pygame.K_UP:
+                self.focus = max(0, self.focus - c) if self.focus < n else n - 1
+            elif k in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_KP_ENTER):
+                if self.focus >= n:
+                    self.done()
+                else:
+                    self.buy(self.catalog[self.focus])
+            elif k == pygame.K_TAB:
+                self.done()
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for key, rect in self.cards:
+                if rect.collidepoint(e.pos):
+                    if key == "done":
+                        self.done()
+                    else:
+                        self.focus = self.catalog.index(key)
+                        self.buy(key)
+                    return
+        elif e.type == pygame.MOUSEMOTION:
+            for key, rect in self.cards:
+                if rect.collidepoint(e.pos):
+                    self.focus = n if key == "done" else self.catalog.index(key)
+
+    def update(self, dt):
+        if self.match.flags.get("money"):
+            for p in self.match.players:
+                if not p.is_ai and p.money < 900_000:
+                    p.money = 999_999
+        for k in list(self.flash):
+            t, c = self.flash[k]
+            t -= dt
+            if t <= 0:
+                del self.flash[k]
+            else:
+                self.flash[k] = (t, c)
+
+    def draw(self, dst):
+        self.cards = []
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        p = self.player
+        m = self.match
+        ui.text(dst, "Supply Depot", (55, 26), 40, INK, serif=True)
+        lead = "Before round %d of %d  ·  shopping: " % (m.round_no + 1, m.rounds)
+        ui.text(dst, lead, (57, 84), 17, INK_DIM)
+        ui.text(dst, p.name, (57 + ui.font(17).size(lead)[0], 84), 17, p.color, bold=True)
+        ui.text(dst, "CASH", (W - 55, 26), 13, INK_DIM, bold=True, anchor="topright")
+        ui.text(dst, money(p.money), (W - 55, 44), 32, ACCENT, bold=True, anchor="topright")
+        cw, ch, gap = 226, 160, 10
+        x0, y0 = 55, 122
+        for i, key in enumerate(self.catalog):
+            r = pygame.Rect(x0 + (i % self.COLS) * (cw + gap), y0 + (i // self.COLS) * (ch + gap), cw, ch)
+            name, blurb, price, bundle = self.info(key)
+            focus = self.focus == i
+            afford = p.money >= price
+            edge = ACCENT if focus else EDGE
+            fl = self.flash.get(key)
+            if fl:
+                edge = fl[1]
+            ui.panel(dst, r, PANEL_HI if focus else PANEL, edge, 12, 2 if (focus or fl) else 1)
+            gl = pygame.Rect(r.x + 10, r.y + 12, 56, 56)
+            pygame.draw.rect(dst, (14, 16, 26), gl, border_radius=10)
+            draw_glyph(dst, key, gl.centerx, gl.centery, 0.9)
+            ui.text(dst, name, (r.x + 76, r.y + 14), 17, INK, bold=True)
+            ui.text(dst, money(price), (r.x + 76, r.y + 40), 16, ACCENT if afford else BAD, bold=True)
+            pw = ui.font(16, True).size(money(price))[0]
+            ui.text(dst, "for %d" % bundle, (r.x + 82 + pw, r.y + 42), 13, INK_DIM)
+            for j, line in enumerate(ui.wrap(blurb, 13, cw - 22)[:3]):
+                ui.text(dst, line, (r.x + 11, r.y + 78 + j * 18), 13, (204, 206, 216))
+            owned = p.inv.get(key, 0)
+            ui.text(dst, "have %d" % owned, (r.right - 12, r.bottom - 8), 13, GOOD if owned else INK_DIM,
+                    bold=True, anchor="bottomright")
+            self.cards.append((key, r))
+        sr = pygame.Rect(55, 652, 820, 112)
+        ui.panel(dst, sr, PANEL, EDGE, 12)
+        ui.text(dst, "STANDINGS", (sr.x + 18, sr.y + 12), 12, ACCENT, bold=True)
+        if m.cheat_rounds:
+            ui.text(dst, "cheats used", (sr.right - 16, sr.y + 12), 12, BAD, bold=True, anchor="topright")
+        for j, q in enumerate(m.standings()[:6]):
+            cx = sr.x + 18 + (j % 3) * 268
+            cy = sr.y + 38 + (j // 3) * 32
+            pygame.draw.circle(dst, q.color, (cx + 6, cy + 9), 6)
+            ui.text(dst, q.name, (cx + 18, cy), 15, INK, bold=True)
+            ui.text(dst, "%d wins · %d kills" % (q.wins, q.kills), (cx + 124, cy + 1), 14, INK_DIM)
+        last = len(self.humans) - 1 == self.i
+        db = ui.Button((W - 55 - 330, 666, 330, 82), "Start next round" if last else "Next shopper", "done",
+                       primary=True, size=22)
+        db.focus = self.focus >= len(self.catalog)
+        db.draw(dst, self.app.mouse)
+        self.cards.append(("done", db.rect))
+        ui.text(dst, "arrows choose · Enter buy · Tab done · Esc menu", (W - 55 - 165, 778), 13, INK_DIM,
+                anchor="center")
+        if self.pause:
+            self.pause.draw(dst)
+
+
+# ====================================================================== standings
+class ScoreScene:
+    def __init__(self, app, match):
+        self.app = app
+        self.match = match
+        self.bg = make_background("Rust Canyon", np.random.default_rng(21), sun=False)
+        self.dim = ui.dim_overlay((W, H), 150)
+        self.focus = 0
+        self.buttons = [
+            ui.Button((0, 0, 220, 56), "Play Again", "again", primary=True, size=20),
+            ui.Button((0, 0, 220, 56), "Hall of Fame", "hall"),
+            ui.Button((0, 0, 200, 56), "Main Menu", "title"),
+            ui.Button((0, 0, 140, 56), "Quit", "quit"),
+        ]
+        self.new_entries = store.record_match(match)
+        top = store.load_scores()
+        self.record = any(e in top for e in self.new_entries)
+        app.sound.play("round")
+
+    def act(self, bid):
+        self.app.sound.play("click")
+        if bid == "again":
+            m = self.match
+            specs = [(p.name, p.color, p.kind) for p in m.players]
+            self.app.start_match(specs, m.rounds, m.style, teams=m.teams, aim_help=m.aim_help)
+        elif bid == "hall":
+            self.app.goto(HallScene(self.app, self.new_entries))
+        elif bid == "title":
+            self.app.goto(TitleScene(self.app))
+        elif bid == "quit":
+            self.app.running = False
+
+    def handle(self, e):
+        n = len(self.buttons)
+        if e.type == pygame.KEYDOWN:
+            if e.key in (pygame.K_LEFT, pygame.K_UP):
+                self.focus = (self.focus - 1) % n
+            elif e.key in (pygame.K_RIGHT, pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % n
+            elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_KP_ENTER):
+                self.act(self.buttons[self.focus].id)
+            elif e.key == pygame.K_ESCAPE:
+                self.act("title")
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for b in self.buttons:
+                if b.hit(e.pos):
+                    self.act(b.id)
+
+    def update(self, dt):
+        pass
+
+    def draw(self, dst):
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        m = self.match
+        st = m.standings()
+        top = st[0]
+        ui.text(dst, "Final Standings", (W // 2, 40), 46, INK, anchor="midtop", serif=True)
+        if m.teams:
+            ts = m.team_standings()
+            if len(ts) > 1 and ts[0][1:4] == ts[1][1:4]:
+                ui.text(dst, "The teams finish level", (W // 2, 104), 22, ACCENT, anchor="midtop")
+            else:
+                ui.text(dst, "Team %s takes the match" % TEAM_NAMES[ts[0][0]], (W // 2, 104), 24,
+                        TEAM_COLORS[ts[0][0]], bold=True, anchor="midtop")
+        else:
+            tied = len(st) > 1 and (st[1].wins, st[1].kills, st[1].damage) == (top.wins, top.kills, top.damage)
+            if tied or top.wins == 0:
+                ui.text(dst, "The ridge stays contested", (W // 2, 104), 22, ACCENT, anchor="midtop")
+            else:
+                ui.text(dst, "%s takes the match" % top.name, (W // 2, 104), 24, top.color, bold=True, anchor="midtop")
+        y_info = 140
+        if m.cheat_rounds:
+            rounds = ", ".join(str(r) for r in sorted(m.cheat_rounds))
+            ui.text(dst, "Cheats used in round%s %s" % ("s" if len(m.cheat_rounds) > 1 else "", rounds),
+                    (W // 2, y_info), 16, BAD, bold=True, anchor="midtop")
+        elif self.record:
+            ui.text(dst, "New entry in the Hall of Fame!", (W // 2, y_info), 16, GOOD, bold=True, anchor="midtop")
+        r = pygame.Rect(0, 0, 940, 80 + 52 * len(st))
+        r.midtop = (W // 2, 172)
+        ui.panel(dst, r, PANEL, EDGE, 14)
+        cols = [("#", 30, "topleft"), ("CREW", 80, "topleft"), ("DRIVER", 330, "topleft"), ("WINS", 540, "topright"),
+                ("KILLS", 630, "topright"), ("DAMAGE", 730, "topright"), ("CASH", 900, "topright")]
+        for label, x, an in cols:
+            ui.text(dst, label, (r.x + x, r.y + 20), 13, ACCENT, bold=True, anchor=an)
+        for i, p in enumerate(st):
+            y = r.y + 54 + i * 52
+            if i == 0 and top.wins > 0:
+                dst.fill((44, 40, 30), (r.x + 12, y - 6, r.w - 24, 46))
+            ui.text(dst, str(i + 1), (r.x + 30, y + 6), 21, INK, bold=True)
+            ui.draw_tank_icon(dst, r.x + 98, y + 32, p.color, 1.2, 50)
+            ui.text(dst, p.name, (r.x + 130, y + 6), 20, p.color, bold=True)
+            drv = "Human" if not p.is_ai else KINDS[p.kind]
+            if p.team is not None:
+                drv = TEAM_NAMES[p.team] + " · " + drv
+            ui.text(dst, drv, (r.x + 330, y + 9), 15, INK_DIM)
+            for v, x in ((p.wins, 540), (p.kills, 630), (p.damage, 730)):
+                ui.text(dst, str(v), (r.x + x, y + 6), 20, INK, bold=True, anchor="topright")
+            ui.text(dst, money(p.money), (r.x + 900, y + 8), 17, ACCENT, anchor="topright")
+        total = sum(b.rect.w for b in self.buttons) + 20 * (len(self.buttons) - 1)
+        bx = W // 2 - total // 2
+        for i, b in enumerate(self.buttons):
+            b.rect.x = bx
+            b.rect.y = min(H - 90, r.bottom + 40)
+            bx += b.rect.w + 20
+            b.focus = i == self.focus
+            b.draw(dst, self.app.mouse)
