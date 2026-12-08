@@ -358,7 +358,9 @@ const USER_NET_IP: &str = "192.168.127.2";
 
 /// deskvm-net (gvproxy's network plus private networks), shipped next to the deskvm binary.
 fn net_helper_path() -> Option<PathBuf> {
+    // Resolve symlinks: `deskvm` on PATH links into deskvm.app/Contents/MacOS.
     let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let p = exe.parent()?.join("deskvm-net");
     p.exists().then_some(p)
 }

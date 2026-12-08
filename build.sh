@@ -17,3 +17,45 @@ else
   echo "go not found: skipping deskvm-net (private networks unavailable)"
 fi
 echo "built: $(pwd)/target/release/deskvm"
+
+# deskvm.app: the same binaries in a bundle (Dock name, icon, Finder, Spotlight). ./install.sh
+# copies it to /Applications (or ~/Applications) and puts `deskvm` on PATH.
+APP=target/release/deskvm.app.new
+rm -rf target/release/deskvm.app.new
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
+[ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>deskvm</string>
+  <key>CFBundleDisplayName</key><string>deskvm</string>
+  <key>CFBundleIdentifier</key><string>io.github.sofmase.deskvm</string>
+  <key>CFBundleExecutable</key><string>deskvm</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+ICONSET=target/release/AppIcon.iconset
+rm -rf target/release/AppIcon.iconset
+mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z $s $s assets/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) assets/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf target/release/AppIcon.iconset
+[ -f "$APP/Contents/MacOS/deskvm-net" ] && codesign --force --sign - "$APP/Contents/MacOS/deskvm-net"
+codesign --force --sign - --entitlements deskvm.entitlements "$APP"
+rm -rf target/release/deskvm.app
+mv "$APP" target/release/deskvm.app
+echo "built: $(pwd)/target/release/deskvm.app"

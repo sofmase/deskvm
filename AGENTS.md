@@ -145,8 +145,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   window.
 
 ### App
-- `todo` A real `deskvm.app` bundle (Spotlight, Finder; the icon exists in `assets/`) and
-  `deskvm` on PATH.
+- `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
+  (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
+  signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
+  ~/Applications) and links `deskvm` into the first writable of /opt/homebrew/bin, /usr/local/bin,
+  ~/.local/bin. deskvm-net is found next to the resolved executable (symlinks followed).
+  `tools/restart.sh VM…` = build, shut the VMs down cleanly, quit, install, reopen the app and
+  start them. Verified: bundle launched with `open -n --env DESKVM_ROOT=…`, control socket and
+  `list`/`quit` work; installed to ~/Applications, `deskvm list` from PATH.
 - `todo` Menu bar item (start, stop, open).
 - `todo` Templates gallery (other distros).
 - `todo` Import / export, start at login.
