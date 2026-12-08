@@ -39,6 +39,7 @@ type Status struct {
 	Error   string   `json:"error,omitempty"`
 	Peers   int      `json:"peers"`
 	Detail  string   `json:"detail,omitempty"`
+	Search  string   `json:"search,omitempty"` // DNS suffix for short names (Tailscale MagicDNS)
 }
 
 // Overlay is a private network the guest's traffic can go through.
@@ -277,8 +278,8 @@ func apiMux(o options, ov Overlay) http.Handler {
 			st.Mode = o.mode
 		}
 		one := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
-		fmt.Fprintf(w, "mode=%s\nstate=%s\nname=%s\nips=%s\nauth_url=%s\nerror=%s\ndetail=%s\npeers=%d\n",
-			one(st.Mode), one(st.State), one(st.Name), strings.Join(st.IPs, ","), one(st.AuthURL), one(st.Error), one(st.Detail), st.Peers)
+		fmt.Fprintf(w, "mode=%s\nstate=%s\nname=%s\nips=%s\nauth_url=%s\nerror=%s\ndetail=%s\npeers=%d\nsearch=%s\n",
+			one(st.Mode), one(st.State), one(st.Name), strings.Join(st.IPs, ","), one(st.AuthURL), one(st.Error), one(st.Detail), st.Peers, one(st.Search))
 	})
 	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))

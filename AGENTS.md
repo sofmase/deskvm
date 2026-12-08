@@ -93,15 +93,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   inspection root) and install it in the guest's CA store and Firefox policy, so HTTPS works
   behind TLS inspection. Reading the Mac's keychain is blocked by policy on the owner's Mac, so
   take a file, not the keychain.
-- `in progress (2026-12-08)` **Cloudflare One / WARP** (`net/cloudflare.go`, mode `cloudflare`):
+- `done (2026-12-08)` **Cloudflare One / WARP** (`net/cloudflare.go`, mode `cloudflare`):
   registers with the WARP client API (`api.cloudflareclient.com`, shape from MIT-licensed usque
   and wgcf), team enrollment with the token from `https://<team>.cloudflareaccess.com/warp`
   (paste the “Open Cloudflare WARP” link as the key; the token is single-use and is deleted after
   enrollment), then WireGuard on port 2408 with `client_id` in the 3 reserved header bytes.
-  Registration is kept in `overlay-state/cloudflare.json`. Unit tests pass (`go test ./...` in
-  `net/`: team parsing, token parsing, config from a sample reply, reserved-byte bind).
-  **Not run live**: registering a device from the owner's work Mac was denied by the permission
-  classifier; needs the owner's go-ahead (free WARP) or a team to test with.
+  Registration is kept in `overlay-state/cloudflare.json`. Free WARP verified live; team
+  enrollment not yet (needs a Cloudflare One team).
 - `todo` deskvm side: `vm.conf` keys `overlay`, `overlay_url`, key in `overlay.key` (0600);
   launch `deskvm-net` instead of gvproxy; Network tab section (mode, server URL, key, status,
   Sign in…, address); CLI `deskvm network NAME tailscale|netbird|wireguard|cloudflare|off`;
@@ -132,6 +130,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Free WARP verified on a throwaway VM: guest `cdn-cgi/trace` says `warp=on` with a Cloudflare
+  IP (Mac: `warp=off`), ~7 MB/s download, and verified HTTPS works in the guest (the tunnel skips
+  the Mac's TLS inspection). Server field defaults: Tailscale `controlplane.tailscale.com`,
+  NetBird `api.netbird.io:443`, swapped on mode change unless a custom URL was typed (checked
+  with `dump`). Tailscale MagicDNS search domain is pushed to the guest resolver as soon as it
+  connects (`resolvectl domain`), so `ssh mybox` works without a VM restart (not verified live:
+  needs a signed-in tailnet).
 - Private networks: deskvm-net replaces gvproxy (built by `build.sh`). Verified on a throwaway
   copy VM (`DESKVM_ROOT=~/vms-test`): mode none: guest DHCP/DNS/internet, SSH forward, and an
   automatic port forward (python http.server on 8765 → 200 on the Mac). Tailscale: reached the

@@ -2,7 +2,7 @@
 //! automatic port forwarding through gvproxy, snapshots, clones and growing the disk.
 
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------------------ SSH
@@ -196,6 +196,7 @@ pub(crate) struct NetStatus {
     pub error: String,
     pub detail: String,
     pub peers: u32,
+    pub search: String,
 }
 
 static NET: Mutex<BTreeMap<String, NetStatus>> = Mutex::new(BTreeMap::new());
@@ -240,6 +241,7 @@ fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
             "error" => st.error = v,
             "detail" => st.detail = v,
             "peers" => st.peers = v.parse().unwrap_or(0),
+            "search" => st.search = v,
             _ => {}
         }
     }
@@ -248,7 +250,28 @@ fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
         let list: Vec<String> = ports.iter().map(|p| p.0.to_string()).collect();
         let _ = net_api(cfg, "/ports", Some(&list.join(",")));
     }
+    // Short names (`ssh mybox`) right away: the DHCP search domain only reaches the guest at its
+    // next start, so tell its resolver now.
+    if st.state == "connected" && !st.search.is_empty() && is_dns_name(&st.search) {
+        let done = SEARCH_SET.lock().unwrap().get(&cfg.name) == Some(&st.search);
+        if !done {
+            let cmd = format!(
+                "dev=$(ip -o route show default | awk '{{print $5; exit}}'); [ -n \"$dev\" ] && sudo resolvectl domain \"$dev\" {}",
+                st.search
+            );
+            if ssh_run(cfg, &cmd, Duration::from_secs(10)).is_ok() {
+                SEARCH_SET.lock().unwrap().insert(cfg.name.clone(), st.search.clone());
+            }
+        }
+    }
     NET.lock().unwrap().insert(cfg.name.clone(), st);
+}
+
+/// VMs whose guest resolver already has the private network's search domain (this deskvm run).
+static SEARCH_SET: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn is_dns_name(s: &str) -> bool {
+    !s.is_empty() && s.len() < 254 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 /// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).

@@ -154,6 +154,7 @@ func (t *tailscaleOverlay) refresh(ctx context.Context) {
 			}
 		}
 	}
+	st.Search = s.MagicDNSSuffix
 	if s.MagicDNSSuffix != "" && t.o.stateDir != "" {
 		// Offered to the guest as a DHCP search domain from the next start, so short names work.
 		_ = os.WriteFile(filepath.Join(t.o.stateDir, "search-domain"), []byte(s.MagicDNSSuffix), 0o644)

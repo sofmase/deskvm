@@ -238,6 +238,18 @@ define_class!(
 
         #[unsafe(method(overlayModeChanged:))]
         fn overlay_mode_changed(&self, _sender: Option<&AnyObject>) {
+            {
+                // Swap in the new network's default server, unless a custom one was typed.
+                let p = self.ivars().pane.borrow();
+                if let (Some(pop), Some(url)) = (p.popups.get("overlay"), p.fields.get("ov_url")) {
+                    let mode = OVERLAYS[pop.indexOfSelectedItem().max(0) as usize].0;
+                    let cur = url.stringValue().to_string();
+                    let cur = cur.trim();
+                    if cur.is_empty() || OVERLAYS.iter().any(|(k, _)| overlay_default_url(k) == cur) {
+                        url.setStringValue(&ns(overlay_default_url(mode)));
+                    }
+                }
+            }
             self.overlay_form_changed();
         }
 
@@ -420,6 +432,15 @@ const OVERLAYS: [(&str, &str); 5] = [
     ("cloudflare", "Cloudflare One (WARP)"),
     ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
 ];
+
+/// The server each network uses unless you run your own (Headscale, self-hosted NetBird).
+fn overlay_default_url(mode: &str) -> &'static str {
+    match mode {
+        "tailscale" => "https://controlplane.tailscale.com",
+        "netbird" => "https://api.netbird.io:443",
+        _ => "",
+    }
+}
 
 /// Save the private-network choice; the key goes to a 0600 file, never into vm.conf.
 pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&str>) -> Result<(), String> {
@@ -1387,7 +1408,8 @@ impl Manager {
         f.y += 32.0;
 
         f.key("Server");
-        let url = NSTextField::textFieldWithString(&ns(&cfg.overlay_url), f.mtm);
+        let shown = if cfg.overlay_url.is_empty() { overlay_default_url(&cfg.overlay) } else { cfg.overlay_url.as_str() };
+        let url = NSTextField::textFieldWithString(&ns(shown), f.mtm);
         url.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 300.0, 22.0));
         f.view.addSubview(&url);
         p.fields.insert("ov_url", url);
@@ -1431,8 +1453,8 @@ impl Manager {
         let has_key = crate::overlay_key_file(&cfg).exists();
         let has_conf = crate::wireguard_conf_file(&cfg).exists();
         let (url_hint, key_hint) = match mode {
-            "tailscale" => ("Empty for tailscale.com, or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
-            "netbird" => ("Empty for app.netbird.io, or your own server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
+            "tailscale" => ("Tailscale's own server; or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
+            "netbird" => ("NetBird's cloud; or your self-hosted server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
             "cloudflare" => (
                 "Team name (acme for acme.cloudflareaccess.com); empty for free WARP",
                 "After Sign in…: the “Open Cloudflare WARP” link",
@@ -1480,7 +1502,7 @@ impl Manager {
                     parts.push(s.ips.join(", "));
                 }
                 if s.peers > 0 {
-                    parts.push(format!("{} peers", s.peers));
+                    parts.push(format!("{} peer{}", s.peers, if s.peers == 1 { "" } else { "s" }));
                 }
                 if !s.detail.is_empty() {
                     parts.push(s.detail.clone());
