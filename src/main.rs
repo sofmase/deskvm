@@ -25,6 +25,7 @@ use std::sync::{mpsc, Mutex};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -96,6 +97,8 @@ struct Config {
     shares: Vec<Share>,
     /// Hostname to set in the guest once it is reachable (after a clone).
     pending_hostname: String,
+    /// The VM window was full screen when last used; it opens that way again.
+    fullscreen: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -146,6 +149,7 @@ impl Config {
                 })
                 .collect(),
             pending_hostname: get("pending_hostname", ""),
+            fullscreen: get("fullscreen", "0") == "1",
             dir,
         })
     }
@@ -157,7 +161,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -172,6 +176,7 @@ impl Config {
             af = if self.autoforward { 1 } else { 0 },
             shares = shares.join(";"),
             ph = self.pending_hostname,
+            fs = if self.fullscreen { 1 } else { 0 },
         );
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -359,6 +364,9 @@ package_update: true
 packages:
   - spice-vdagent
   - openssh-server
+  # The cloud kernel ships without virtio_snd (sound); the generic kernel's extra modules have it.
+  - linux-image-generic
+  - pulseaudio-utils
 mounts:
   - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
   - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
@@ -381,6 +389,12 @@ write_files:
       Exec=/usr/local/bin/deskvm-autoresize
       X-KDE-autostart-phase=1
       NoDisplay=true
+  - path: /etc/xdg/kxkbrc
+    content: |
+      # Mac keyboards: Command acts as Ctrl (Cmd+C, Cmd+V, Cmd+T...), Control acts as the Meta key.
+      [Layout]
+      Options=ctrl:swap_lwin_lctl,ctrl:swap_rwin_rctl
+      ResetOldOptions=true
   - path: /etc/xdg/kded5rc
     content: |
       # deskvm sizes the display from the window; KScreen's saved layouts would fight it.
@@ -388,14 +402,15 @@ write_files:
       autoload=false
   - path: /etc/xdg/kdeglobals
     content: |
-      # The VM window renders at Retina resolution: scale 2 makes KDE look like a Mac app.
-      [KScreen]
+      # deskvm renders the display at twice the window size; KDE scales 2x to match. Locked
+      # ([$i]) so KDE's display settings cannot set a scale that fights it.
+      [KScreen][$i]
       ScaleFactor=2
       ScreenScaleFactors=Virtual-1=2;
   - path: /etc/xdg/kcmfonts
     content: |
       [General]
-      forceFontDPI=192
+      forceFontDPI[$i]=192
   - path: /etc/xdg/powermanagementprofilesrc
     content: |
       # deskvm: the VM's power button (Shut down in deskvm) powers off without a prompt.
@@ -514,6 +529,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             autoforward: true,
             shares: Vec::new(),
             pending_hostname: String::new(),
+            fullscreen: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -716,6 +732,11 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
     }
 }
 
+/// Where a suspended VM's memory is saved.
+pub(crate) fn suspend_file(cfg: &Config) -> PathBuf {
+    cfg.dir.join("suspended.vzvmsave")
+}
+
 /// The Mac folders a VM sees, as one virtiofs share (missing folders are left out).
 fn mac_folders_share(shares: &[Share]) -> Retained<VZDirectoryShare> {
     let mut keys: Vec<Retained<NSString>> = Vec::new();
@@ -907,9 +928,15 @@ struct VmIvars {
     dot: OnceCell<Retained<NSTextField>>,
     buttons: OnceCell<Vec<Retained<NSButton>>>,
     fullscreen: Cell<bool>,
+    /// Leaving full screen because the VM stopped, not because the user asked: don't remember it.
+    quiet_fs: Cell<bool>,
     close_when_stopped: Cell<bool>,
     last_error: RefCell<Option<String>>,
     gvproxy: RefCell<Option<std::process::Child>>,
+    /// The configuration supports saving the VM's memory (suspend/resume).
+    can_save: Cell<bool>,
+    /// Suspend in progress: pausing, saving, then stopping.
+    suspending: Cell<bool>,
 }
 
 define_class!(
@@ -937,12 +964,32 @@ define_class!(
         fn did_enter_full_screen(&self, _n: &NSNotification) {
             self.ivars().fullscreen.set(true);
             self.layout();
+            self.fit_display();
+            self.remember_display(true);
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn did_exit_full_screen(&self, _n: &NSNotification) {
             self.ivars().fullscreen.set(false);
             self.layout();
+            self.fit_display();
+            let quiet = self.ivars().quiet_fs.replace(false);
+            self.remember_display(!quiet);
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn did_end_live_resize(&self, _n: &NSNotification) {
+            self.fit_display();
+            self.remember_display(false);
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, _n: &NSNotification) {
+            // While dragging, the view scales the old frame; the guest resizes once at the end.
+            // Also fires while the window is being built, before the ivars are set.
+            if self.ivars().window.get().is_some_and(|w| !w.inLiveResize()) {
+                self.fit_display();
+            }
         }
     }
 
@@ -1026,11 +1073,18 @@ impl VmWindow {
             dot: OnceCell::new(),
             buttons: OnceCell::new(),
             fullscreen: Cell::new(false),
+            quiet_fs: Cell::new(false),
             close_when_stopped: Cell::new(false),
             last_error: RefCell::new(None),
             gvproxy: RefCell::new(gvproxy),
+            can_save: Cell::new(false),
+            suspending: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        match unsafe { conf.validateSaveRestoreSupportWithError() } {
+            Ok(()) => this.ivars().can_save.set(true),
+            Err(e) => vm_log(&this.ivars().cfg, &format!("suspend not available: {}", e.localizedDescription())),
+        }
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
         unsafe { vm.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
         let _ = this.ivars().vm.set(vm);
@@ -1081,7 +1135,9 @@ impl VmWindow {
             );
             v.setVirtualMachine(Some(self.vm()));
             v.setCapturesSystemKeys(false);
-            v.setAutomaticallyReconfiguresDisplay(true);
+            // deskvm sizes the display itself (fit_display): always 2x the window's points, so the
+            // guest (KDE at scale 2) looks the same and stays sharp on Retina and 1x monitors.
+            v.setAutomaticallyReconfiguresDisplay(false);
             v
         };
         view.setAutoresizingMask(
@@ -1150,6 +1206,61 @@ impl VmWindow {
         window.makeFirstResponder(Some(view));
     }
 
+    /// Save the display size in pixels (so the next boot starts at the window's size, with no
+    /// jump) and, when the user toggled it, whether the window is full screen.
+    fn remember_display(&self, record_fullscreen: bool) {
+        let (w, h) = self.display_target();
+        if self.ivars().window.get().is_none() {
+            return;
+        }
+        let Ok(mut cfg) = Config::load(&self.ivars().cfg.name) else { return };
+        let fs = self.ivars().fullscreen.get();
+        let mut changed = false;
+        if w >= 640 && h >= 400 && (w, h) != (cfg.width, cfg.height) {
+            cfg.width = w;
+            cfg.height = h;
+            changed = true;
+        }
+        if record_fullscreen && cfg.fullscreen != fs {
+            cfg.fullscreen = fs;
+            changed = true;
+        }
+        if changed {
+            let _ = cfg.save();
+        }
+    }
+
+    /// The guest display size for the current window: twice its size in points.
+    fn display_target(&self) -> (isize, isize) {
+        let Some(view) = self.ivars().view.get() else { return (0, 0) };
+        let pts = view.bounds().size;
+        ((pts.width * 2.0).round() as isize, (pts.height * 2.0).round() as isize)
+    }
+
+    /// Resize the guest display to match the window (the guest follows with xrandr).
+    fn fit_display(&self) {
+        if self.raw_state() != VZVirtualMachineState::Running {
+            return;
+        }
+        let (w, h) = self.display_target();
+        if w < 640 || h < 400 {
+            return;
+        }
+        let devices = unsafe { self.vm().graphicsDevices() };
+        let Some(dev) = devices.firstObject() else { return };
+        let displays = unsafe { dev.displays() };
+        let Some(d) = displays.firstObject() else { return };
+        let cur = unsafe { d.sizeInPixels() };
+        if cur.width.round() as isize == w && cur.height.round() as isize == h {
+            return;
+        }
+        match unsafe { d.reconfigureWithSizeInPixels_error(NSSize::new(w as f64, h as f64)) } {
+            // Remember it, so the next boot starts at this size instead of jumping.
+            Ok(()) => self.remember_display(false),
+            Err(e) => vm_log(&self.ivars().cfg, &format!("display resize to {w}x{h} failed: {}", e.localizedDescription())),
+        }
+    }
+
     fn toggle_full_screen(&self) {
         self.window().toggleFullScreen(None);
     }
@@ -1164,12 +1275,116 @@ impl VmWindow {
             return;
         }
         self.show();
-        let handler = RcBlock::new(|err: *mut NSError| {
+        if self.ivars().cfg.fullscreen && !self.ivars().fullscreen.get() {
+            self.toggle_full_screen();
+        }
+        let state = suspend_file(&self.ivars().cfg);
+        if state.exists() && self.ivars().can_save.get() {
+            let this = self.retain();
+            let handler = RcBlock::new(move |err: *mut NSError| {
+                let _ = std::fs::remove_file(suspend_file(&this.ivars().cfg));
+                match unsafe { err.as_ref() } {
+                    None => {
+                        let resumed = this.retain();
+                        let h = RcBlock::new(move |_e: *mut NSError| resumed.after_resume());
+                        unsafe { this.vm().resumeWithCompletionHandler(&h) };
+                    }
+                    Some(e) => {
+                        // Settings changed since the suspend, or the file is stale: boot normally.
+                        vm_log(&this.ivars().cfg, &format!("could not resume, starting fresh: {}", e.localizedDescription()));
+                        this.cold_start();
+                    }
+                }
+            });
+            unsafe { self.vm().restoreMachineStateFromURL_completionHandler(&file_url(&state), &handler) };
+            return;
+        }
+        let _ = std::fs::remove_file(&state);
+        self.cold_start();
+    }
+
+    fn cold_start(&self) {
+        let cfg = self.ivars().cfg.clone();
+        let handler = RcBlock::new(move |err: *mut NSError| {
             if let Some(err) = unsafe { err.as_ref() } {
-                eprintln!("start failed: {}", err.localizedDescription());
+                vm_log(&cfg, &format!("start failed: {}", err.localizedDescription()));
             }
         });
         unsafe { self.vm().startWithCompletionHandler(&handler) };
+    }
+
+    /// After a resume the guest clock is behind by however long it was suspended.
+    fn after_resume(&self) {
+        let cfg = self.ivars().cfg.clone();
+        vm_log(&cfg, "resumed from suspend");
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if ops::ssh_run(&cfg, &format!("sudo date -s @{now} >/dev/null"), std::time::Duration::from_secs(5)).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
+    }
+
+    /// Why this VM cannot be suspended right now, if it cannot.
+    pub(crate) fn suspend_blocker(&self) -> Option<String> {
+        if !self.ivars().can_save.get() {
+            return Some("this VM's configuration does not support saving its memory".into());
+        }
+        if self.raw_state() != VZVirtualMachineState::Running || self.ivars().suspending.get() {
+            return Some("the VM is not running".into());
+        }
+        // The saved state is about as large as the VM's memory.
+        let need = (self.ivars().cfg.memory_gib + 1) << 30;
+        if ops::host_free_bytes() < need {
+            return Some(format!("the Mac needs about {} GB free to save the VM's memory", need >> 30));
+        }
+        None
+    }
+
+    pub(crate) fn can_suspend(&self) -> bool {
+        self.suspend_blocker().is_none()
+    }
+
+    /// Pause, save memory to disk, stop. The next start resumes where it was.
+    pub(crate) fn suspend(&self) {
+        if !self.can_suspend() {
+            return;
+        }
+        self.ivars().suspending.set(true);
+        let this = self.retain();
+        let paused = RcBlock::new(move |err: *mut NSError| {
+            if let Some(e) = unsafe { err.as_ref() } {
+                vm_log(&this.ivars().cfg, &format!("suspend: pause failed: {}", e.localizedDescription()));
+                this.ivars().suspending.set(false);
+                return;
+            }
+            let saver = this.retain();
+            let saved = RcBlock::new(move |err: *mut NSError| {
+                if let Some(e) = unsafe { err.as_ref() } {
+                    vm_log(&saver.ivars().cfg, &format!("suspend: save failed, resuming: {}", e.localizedDescription()));
+                    let _ = std::fs::remove_file(suspend_file(&saver.ivars().cfg));
+                    saver.ivars().suspending.set(false);
+                    let h = RcBlock::new(|_e: *mut NSError| {});
+                    unsafe { saver.vm().resumeWithCompletionHandler(&h) };
+                    return;
+                }
+                vm_log(&saver.ivars().cfg, "suspended");
+                saver.ivars().close_when_stopped.set(true);
+                let stopper = saver.retain();
+                let stopped = RcBlock::new(move |_e: *mut NSError| {
+                    stopper.ivars().suspending.set(false);
+                    stopper.after_stop();
+                });
+                unsafe { saver.vm().stopWithCompletionHandler(&stopped) };
+            });
+            let file = suspend_file(&this.ivars().cfg);
+            let _ = std::fs::remove_file(&file);
+            unsafe { this.vm().saveMachineStateToURL_completionHandler(&file_url(&file), &saved) };
+        });
+        unsafe { self.vm().pauseWithCompletionHandler(&paused) };
     }
 
     fn request_stop(&self) {
@@ -1237,13 +1452,20 @@ impl VmWindow {
         self.stop_network();
         if self.ivars().close_when_stopped.replace(false) {
             if self.ivars().fullscreen.get() {
+                self.ivars().quiet_fs.set(true);
                 self.toggle_full_screen();
             }
             self.window().close();
         }
     }
 
-    fn status_text(&self) -> String {
+    pub(crate) fn status_text(&self) -> String {
+        if self.ivars().suspending.get() {
+            return "suspending".into();
+        }
+        if is_down(self.raw_state()) && suspend_file(&self.ivars().cfg).exists() {
+            return "suspended".into();
+        }
         let s = state_name(self.raw_state());
         match &*self.ivars().last_error.borrow() {
             Some(e) if is_down(self.raw_state()) => format!("{s}: {e}"),
@@ -1252,6 +1474,10 @@ impl VmWindow {
     }
 
     fn tick(&self) {
+        // Catches every other way the window size and the display can drift apart (boot, resume).
+        if !self.window().inLiveResize() {
+            self.fit_display();
+        }
         let mut text = self.status_text();
         if self.ivars().close_when_stopped.get() {
             text = "shutting down…".into();
@@ -1596,7 +1822,7 @@ fn main() {
                 }
             }
         }
-        "stop" | "kill" | "status" => {
+        "stop" | "kill" | "status" | "suspend" => {
             let name = need_name(&args);
             match send(&format!("{cmd} {name}")) {
                 Some(out) => print!("{out}"),
@@ -1660,4 +1886,9 @@ fn main() {
             exit(2)
         }
     }
+}
+
+/// True when the named VM has saved memory waiting to be resumed.
+pub(crate) fn suspend_file_exists(name: &str) -> bool {
+    Config::load(name).map(|c| suspend_file(&c).exists()).unwrap_or(false)
 }

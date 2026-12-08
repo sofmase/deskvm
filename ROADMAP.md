@@ -18,8 +18,11 @@ It takes from the open-source tools, and tries to make each feature one click in
 | Display follows window | – | yes (SPICE) | yes | – | VZ reconfigure + guest xrandr follower, scale 2 |
 | Guest stats (CPU, memory, disk) | – | – | – | yes | Overview tab, over SSH |
 | Templates | many distros | gallery | OCI images | many distros | phase 2 |
-| Suspend / resume | – | yes | yes | yes | phase 2 (VZ save state) |
+| Suspend / resume | – | yes | yes | yes | ⋯ → Suspend, and quitting deskvm suspends running VMs; Start resumes in seconds |
 | Menu bar | – | – | – | yes | phase 2 |
+| Mac keyboard in the guest | – | option | – | n/a | ⌘ acts as Ctrl (⌘C, ⌘V, ⌘T) |
+| Window remembered | – | yes | – | n/a | size and full screen per VM; the guest boots at the window's size |
+| Sound | – | yes | – | n/a | virtio-snd to the Mac's output (generic kernel modules) |
 
 ## Phase 1 (now)
 1. Library window: sidebar of VMs + detail with Overview, Hardware, Storage, Network, Sharing, Snapshots, Logs.
@@ -31,4 +34,4 @@ It takes from the open-source tools, and tries to make each feature one click in
 7. Guest stats and quick actions (Terminal, Finder, copy SSH command).
 
 ## Phase 2
-Templates gallery, suspend/resume, menu bar item, import/export, start at login.
+Templates gallery, menu bar item, import/export, start at login.

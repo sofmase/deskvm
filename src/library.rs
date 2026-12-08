@@ -93,8 +93,13 @@ define_class!(
             }
             self.ivars().quitting.set(true);
             self.ivars().quit_deadline.set(60);
+            // Suspend what can be suspended, so the next launch resumes where you left off.
             for w in self.live_vms() {
-                w.request_stop();
+                if w.can_suspend() {
+                    w.suspend();
+                } else {
+                    w.request_stop();
+                }
             }
             NSApplicationTerminateReply::TerminateLater
         }
@@ -139,6 +144,16 @@ define_class!(
         fn stop_action(&self, _sender: Option<&AnyObject>) {
             if let Some(w) = self.sel_window() {
                 w.request_stop();
+            }
+        }
+
+        #[unsafe(method(suspendAction:))]
+        fn suspend_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(w) = self.sel_window() {
+                match w.suspend_blocker() {
+                    None => w.suspend(),
+                    Some(why) => self.alert("Cannot suspend", &capitalize(&why)),
+                }
             }
         }
 
@@ -590,6 +605,7 @@ impl Manager {
         let more = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(dw - 78.0, 26.0, 52.0, 30.0), true);
         more.addItemWithTitle(&ns("⋯"));
         for (t, a) in [
+            ("Suspend", sel!(suspendAction:)),
             ("Restart", sel!(restartAction:)),
             ("Force stop", sel!(forceStop:)),
             ("Clone…", sel!(cloneAction:)),
@@ -810,7 +826,7 @@ impl Manager {
         let mut parts = Vec::new();
         match &preparing {
             Some(p) => parts.push(format!("Creating: {p}")),
-            None => parts.push(capitalize(&self.ivars().running.borrow().get(&name).map(|w| w.status_text()).unwrap_or_else(|| "stopped".into()))),
+            None => parts.push(capitalize(&self.state_text(&name))),
         }
         if let Some(p) = iv.pending.borrow().get(&name) {
             parts.push(
@@ -826,26 +842,34 @@ impl Manager {
             let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| "Ubuntu 24.04".into());
             parts.push(format!("{os} · {}", if c.desktop == "gnome" { "GNOME" } else { "KDE Plasma" }));
         }
+        let free = ops::host_free_bytes();
+        if free < (6 << 30) {
+            // A full Mac disk makes the VM's writes fail; say so before it happens.
+            parts.push(format!("⚠ only {:.1} GB free on the Mac", free as f64 / (1u64 << 30) as f64));
+        }
         iv.header_state.get().unwrap().setStringValue(&ns(&parts.join("  ·  ")));
         let busy = preparing.is_some();
         let primary = iv.primary.get().unwrap();
-        primary.setTitle(&ns(if up { "Open" } else { "Start" }));
+        let suspended = !up && crate::suspend_file_exists(&name);
+        primary.setTitle(&ns(if up { "Open" } else if suspended { "Resume" } else { "Start" }));
         primary.setEnabled(!busy && !iv.pending.borrow().contains_key(&name));
         iv.stop.get().unwrap().setEnabled(up);
         let more = iv.more.get().unwrap();
-        // Items: 0 title, 1 Restart, 2 Force stop, 3 Clone, 4 Terminal, 5 Finder, 6 Delete
+        // Items: 0 title, 1 Suspend, 2 Restart, 3 Force stop, 4 Clone, 5 Terminal, 6 Finder, 7 Delete
         more.setAutoenablesItems(false);
         let enable = |i: isize, on: bool| {
             if let Some(it) = more.itemAtIndex(i) {
                 it.setEnabled(on);
             }
         };
-        enable(1, up);
+        let running = self.ivars().running.borrow().get(&name).map(|w| w.raw_state() == VZVirtualMachineState::Running).unwrap_or(false);
+        enable(1, running);
         enable(2, up);
-        enable(3, !up && !busy);
-        enable(4, up);
-        enable(5, !busy);
-        enable(6, !up && !busy);
+        enable(3, up);
+        enable(4, !up && !busy);
+        enable(5, up);
+        enable(6, !busy);
+        enable(7, !up && !busy);
     }
 
     // ------------------------------------------------------------------ panes
@@ -1418,7 +1442,7 @@ impl Manager {
         let dash = "—";
         match self.ivars().tab.get() {
             0 => {
-                set("state", &capitalize(&self.ivars().running.borrow().get(&cfg.name).map(|w| w.status_text()).unwrap_or_else(|| "stopped".into())));
+                set("state", &capitalize(&self.state_text(&cfg.name)));
                 match &g {
                     Some(g) if g.updated.is_some() => {
                         set("os", &format!("{}  ·  kernel {}", g.os, g.kernel));
@@ -1565,6 +1589,15 @@ impl Manager {
                 self.alert(&format!("Cannot start {name}"), &e);
                 e
             }
+        }
+    }
+
+    /// "running", "suspended", "stopped", ... including VMs without a window.
+    fn state_text(&self, name: &str) -> String {
+        match self.ivars().running.borrow().get(name) {
+            Some(w) => w.status_text(),
+            None if crate::suspend_file_exists(name) => "suspended".into(),
+            None => "stopped".into(),
         }
     }
 
@@ -1830,6 +1863,16 @@ impl Manager {
             }
             "status" => self.vm_state(&name) + "\n",
             "start" => self.start_vm(&name) + "\n",
+            "suspend" => match self.ivars().running.borrow().get(&name) {
+                Some(w) => match w.suspend_blocker() {
+                    None => {
+                        w.suspend();
+                        "suspending\n".into()
+                    }
+                    Some(why) => format!("cannot suspend: {why}\n"),
+                },
+                None => "not running\n".into(),
+            },
             "stop" | "kill" => match self.ivars().running.borrow().get(&name) {
                 Some(w) if cmd == "stop" => {
                     w.request_stop();
@@ -1929,6 +1972,20 @@ impl Manager {
                 frame.size = content.size;
                 win.setFrame_display(frame, true);
                 "ok\n".into()
+            }
+            "resize-vm" => {
+                let w: f64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1280.0);
+                let h: f64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(800.0);
+                match self.ivars().running.borrow().get(&name) {
+                    Some(vm) => {
+                        let win = vm.window();
+                        let mut frame = win.frame();
+                        frame.size = win.frameRectForContentRect(rect(0.0, 0.0, w, h + 40.0)).size;
+                        win.setFrame_display(frame, true);
+                        "ok\n".into()
+                    }
+                    None => "not running\n".into(),
+                }
             }
             "snap" => {
                 let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();

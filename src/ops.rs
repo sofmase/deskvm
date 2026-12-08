@@ -354,6 +354,8 @@ pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
         return Err("that snapshot is gone".into());
     }
     take_snapshot(cfg, &format!("Before restoring, {}", when(now_secs())))?;
+    // Saved memory belongs to the disk being replaced.
+    let _ = std::fs::remove_file(crate::suspend_file(cfg));
     for f in SNAPSHOT_FILES {
         let tmp = cfg.dir.join(format!("{f}.restore"));
         let _ = std::fs::remove_file(&tmp);
@@ -396,10 +398,15 @@ pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
         let mut cfg = src.clone();
         cfg.name = new_name.to_string();
         cfg.dir = dir.clone();
-        cfg.mac = random_mac();
-        cfg.ssh_port = if cfg.network == "user" { next_free_ssh_port() } else { 0 };
-        if cfg.network != "user" {
+        // With user networking every VM has its own private network (its own gvproxy), so the
+        // clone keeps the MAC: the guest's network config is matched to it. On the shared NAT
+        // network it needs a new MAC and address.
+        if cfg.network == "user" {
+            cfg.ssh_port = next_free_ssh_port();
+        } else {
+            cfg.mac = random_mac();
             cfg.ip = next_free_ip();
+            cfg.ssh_port = 0;
         }
         cfg.pending_hostname = new_name.to_string();
         cfg.save().map_err(|e| e.to_string())?;
@@ -420,6 +427,8 @@ pub(crate) fn grow_disk(cfg: &Config, new_gib: u64) -> Result<(), String> {
     if new_gib <= cfg.disk_gib {
         return Err(format!("The disk is already {} GB; it can only grow.", cfg.disk_gib));
     }
+    // A suspended VM's saved memory expects the old disk size.
+    let _ = std::fs::remove_file(crate::suspend_file(cfg));
     if !(10..=2048).contains(&new_gib) {
         return Err("Disk must be between 10 and 2048 GB.".into());
     }
