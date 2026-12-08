@@ -131,6 +131,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
+- `todo` **Craterline multiplayer**: play against people on other machines. Ideas to weigh:
+  lockstep turns over TCP (the game is turn-based, so only aim/power/weapon per shot and a
+  shared random seed need to travel), host/join by address or a short code; works across VMs on
+  the same Mac, over Tailscale/NetBird, or the internet. Keep hot-seat play as it is.
+- `todo` **Fedora** as a second distro (templates): Fedora Cloud aarch64 image, KDE Plasma
+  (Wayland only on current Fedora: display scale via `kscreen-doctor`, not X11 `xrandr`).
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
   (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
   installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
