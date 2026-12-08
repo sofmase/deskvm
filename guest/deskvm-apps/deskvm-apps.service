@@ -1,0 +1,10 @@
+[Unit]
+Description=deskvm seamless apps (guest Wayland compositor, talks to deskvm over vsock)
+
+[Service]
+ExecStart=/usr/local/bin/deskvm-apps
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

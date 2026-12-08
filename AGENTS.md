@@ -154,6 +154,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
+- `todo` **Seamless apps: install deskvm-apps in every VM** (like `ensure_games`): embed the
+  crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
+  wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
+  user unit. Or prebuild per distro and embed the binary.
 - `todo` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
   - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
@@ -183,6 +187,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- Seamless apps end to end over vsock in fed: `deskvm apps fed` → connected; `tools/fake_guest.py`
+  opened its Mac window; `deskvm app fed firefox` opened Firefox as its own Mac window with the
+  Fedora start page and live title. Apps that ask for a tiny size (Firefox ~304×304) get a
+  default Mac size and a Configure. The compositor runs as a systemd user service
+  (`guest/deskvm-apps/deskvm-apps.service`, binary `/usr/local/bin/deskvm-apps`), installed by
+  hand in fed so far. Not yet checked by eye: input, resize, close, sharpness (tester checks 1-6).
 - Seamless apps, guest half: `guest/deskvm-apps` (Rust, Smithay 0.7.0), headless Wayland
   compositor speaking wire protocol v1 to the host (vsock CID 2 port 7100, retry every 2 s;
   `--tcp HOST:PORT`, `--socket-name NAME`, `--verbose` for tests). Globals: compositor,

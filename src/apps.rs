@@ -674,7 +674,15 @@ impl AppView {
 
     fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize) {
         let mtm = self.mtm();
-        let (w, h) = (w.clamp(200, 4000) as f64, h.clamp(150, 3000) as f64);
+        // Apps that leave the size to the compositor (Firefox asks for ~300×300) get a usable
+        // default; configure() below tells the guest when the Mac size differs from the app's.
+        let asked = (w, h);
+        let (w, h) = if w < 480 && h < 360 {
+            let vis = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size).unwrap_or(NSSize::new(1440.0, 900.0));
+            ((vis.width * 0.75).min(1280.0), (vis.height * 0.8).min(860.0))
+        } else {
+            (w.clamp(200, 4000) as f64, h.clamp(150, 3000) as f64)
+        };
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
@@ -720,7 +728,8 @@ impl AppView {
         };
         self.addTrackingArea(&area);
         let _ = self.ivars().window.set(window.clone());
-        self.ivars().size.set((w as i32, h as i32));
+        self.ivars().size.set(asked);
+        self.configure();
         window.makeKeyAndOrderFront(None);
         window.makeFirstResponder(Some(self));
         NSApplication::sharedApplication(mtm).activate();
