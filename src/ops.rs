@@ -397,6 +397,7 @@ pub(crate) fn start_monitor() {
                 if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());
                 }
+                certs::ensure(&cfg);
                 if cfg.games {
                     ensure_games(&cfg);
                 }

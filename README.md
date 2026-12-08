@@ -48,6 +48,7 @@ deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL
 deskvm network NAME pause|resume  turn the private network off or on, at once
 deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)
 deskvm apps NAME                  list the guest app windows open on the Mac
+deskvm certs | cert add FILE      CA certificates trusted in every VM (TLS inspection roots)
 deskvm mode NAME apps|desktop     Apps mode hides the VM desktop (also ⌃⌘C, the Apps menu, the menu-bar icon)
 deskvm quit
 ```

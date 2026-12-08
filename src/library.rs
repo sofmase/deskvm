@@ -312,6 +312,23 @@ define_class!(
             }
         }
 
+        #[unsafe(method(addCert:))]
+        fn add_cert(&self, _sender: Option<&AnyObject>) {
+            self.add_cert_dialog();
+        }
+
+        #[unsafe(method(removeCert:))]
+        fn remove_cert(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            if let Some(c) = certs::list().get(i) {
+                if let Err(e) = certs::remove(&c.name) {
+                    self.alert("Could not remove the certificate", &e);
+                }
+                certs::changed();
+                self.build_pane();
+            }
+        }
+
         #[unsafe(method(addShare:))]
         fn add_share(&self, _sender: Option<&AnyObject>) {
             self.add_share_dialog();
@@ -1468,6 +1485,57 @@ impl Manager {
             }
         }
         let _ = p;
+        self.pane_certs(f);
+    }
+
+    /// CA certificates trusted by every VM (system store and Firefox).
+    fn pane_certs(&self, f: &mut Form) {
+        f.section("Trusted certificates (all VMs)");
+        let certs = certs::list();
+        if certs.is_empty() {
+            f.note(
+                "None. Behind TLS inspection (Zscaler, a corporate proxy), add your organisation's root \
+                 certificate (.crt, .pem or .cer) so HTTPS works in the VMs: system tools and Firefox.",
+            );
+        }
+        for (i, c) in certs.iter().enumerate() {
+            let t = label(if c.subject.is_empty() { &c.name } else { &c.subject }, 12.0, true, false, f.mtm);
+            t.setFrame(rect(Form::X, f.y + 2.0, f.width - 2.0 * Form::X - 360.0, 16.0));
+            t.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            f.view.addSubview(&t);
+            let d = label(&format!("until {}", c.expires), 12.0, false, true, f.mtm);
+            d.setFrame(rect(f.width - Form::X - 350.0, f.y + 2.0, 250.0, 16.0));
+            d.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&d);
+            let b = make_button("Remove", sel!(removeCert:), self, f.mtm);
+            b.setTag(i as isize);
+            b.setFrame(rect(f.width - Form::X - 86.0, f.y - 4.0, 86.0, 26.0));
+            b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&b);
+            f.y += 32.0;
+        }
+        f.buttons(Form::X, &[("Add certificate…", sel!(addCert:), 0)]);
+        if !certs.is_empty() {
+            f.note("Installed in every VM: running ones within seconds, the others when they start.");
+        }
+    }
+
+    fn add_cert_dialog(&self) {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setMessage(Some(&ns("Choose a CA certificate (.crt, .pem or .cer) to trust in every VM")));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        match certs::add(&path) {
+            Ok(_) => {
+                certs::changed();
+                self.build_pane();
+            }
+            Err(e) => self.alert("Could not add the certificate", &e),
+        }
     }
 
     /// Tailscale, NetBird or WireGuard for this VM, run by deskvm-net on the Mac: nothing to

@@ -119,10 +119,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify WARP+ with a real key and a Cloudflare One team.
 - `todo` Verify end to end with real accounts: Tailscale sign-in (got the login URL, not signed
   in), a NetBird setup key, a real WireGuard provider `.conf` (Surfshark). Needs the owner.
-- `todo` **Trusted certificates for the guest**: pick a `.crt`/`.pem` (e.g. the corporate TLS
-  inspection root) and install it in the guest's CA store and Firefox policy, so HTTPS works
-  behind TLS inspection. Reading the Mac's keychain is blocked by policy on the owner's Mac, so
-  take a file, not the keychain.
+- `done (2026-12-09)` **Trusted certificates (all VMs)** (`src/certs.rs`): `.crt/.pem/.cer` (PEM
+  bundle split per cert, DER converted with `/usr/bin/openssl`) kept in `<root>/certs/NAME.crt`;
+  Network tab "Trusted certificates (all VMs)" (Add certificate…, Remove) and CLI
+  `deskvm certs | cert add FILE | cert remove NAME`. The SSH monitor installs the set in each
+  running guest, keyed by a hash in `/etc/deskvm/certs/.hash`: system store
+  (`update-ca-certificates` or `update-ca-trust`) and Firefox policy
+  `/etc/firefox/policies/policies.json` `Certificates.Install` (other entries kept). Verified in
+  fed: a test CA → `curl https://localhost:8443` (openssl s_server, cert signed by it) = 200, policy
+  written; removing it cleans the anchors and the policy. Not verified: Ubuntu, Firefox UI.
 - `done (2026-12-08)` **Cloudflare WARP** (`net/cloudflare.go`, mode `warp`; old `cloudflare` maps
   to it): one choice for free WARP, WARP+ (license key in the Key field, `PUT /reg/<id>/account`)
   and a Cloudflare One team (team name in Server). Endpoint ports rotate (2408, 500, 1701, 4500, ...)
@@ -133,11 +138,6 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   enrollment), then WireGuard on port 2408 with `client_id` in the 3 reserved header bytes.
   Registration is kept in `overlay-state/cloudflare.json`. Free WARP verified live; team
   enrollment not yet (needs a Cloudflare One team).
-- `todo` deskvm side: `vm.conf` keys `overlay`, `overlay_url`, key in `overlay.key` (0600);
-  launch `deskvm-net` instead of gvproxy; Network tab section (mode, server URL, key, status,
-  Sign in…, address); CLI `deskvm network NAME tailscale|netbird|wireguard|cloudflare|off`;
-  status on the Overview tab.
-
 ### Engines
 - `todo` **GPU engine** without outside apps: embed libkrun-efi (Hypervisor.framework) with
   virtio-gpu Venus → MoltenVK → Metal; guest desktop on Zink. Start with a feasibility spike:

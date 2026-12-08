@@ -11,6 +11,7 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod certs;
 mod ops;
 mod qcow2;
 
@@ -22,7 +23,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use std::ptr::NonNull;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, LazyLock, Mutex};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -2253,6 +2254,34 @@ fn main() {
                 }
             }
         }
+        "cert" | "certs" => {
+            // Global (every VM): the GUI's monitor notices the change and syncs running guests.
+            match (args.get(1).map(String::as_str), args.get(2)) {
+                (Some("add"), Some(file)) => match certs::add(Path::new(file)) {
+                    Ok(names) => println!("trusted in every VM: {}", names.join(", ")),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        exit(1)
+                    }
+                },
+                (Some("remove"), Some(name)) => match certs::remove(name) {
+                    Ok(()) => println!("removed {name}"),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        exit(1)
+                    }
+                },
+                (None, _) | (Some("list"), _) => {
+                    for c in certs::list() {
+                        println!("{}\t{}\tuntil {}", c.name, c.subject, c.expires);
+                    }
+                }
+                _ => {
+                    eprintln!("usage: deskvm certs | cert add FILE | cert remove NAME");
+                    exit(2)
+                }
+            }
+        }
         "start" => {
             let name = need_name(&args);
             if Config::load(&name).is_err() {
@@ -2333,7 +2362,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)"
             );
             exit(2)
         }
