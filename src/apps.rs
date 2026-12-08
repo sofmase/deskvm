@@ -5,7 +5,7 @@
 //! and close requests back. Wire protocol v1 is in docs/SEAMLESS-APPS.md.
 
 use super::*;
-use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions};
+use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use objc2_core_foundation::CFData;
@@ -15,7 +15,7 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 
 pub(crate) const PORT: u32 = 7100;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 // Host → guest
 const HOST_HELLO: u16 = 100;
@@ -28,6 +28,8 @@ const BUTTON: u16 = 106;
 const SCROLL: u16 = 107;
 const LAUNCH: u16 = 108;
 const POINTER_LEAVE: u16 = 109;
+const SET_MODE: u16 = 110;
+const CLIPBOARD_TO_GUEST: u16 = 111;
 
 // Guest → host
 const HELLO: u16 = 1;
@@ -37,6 +39,8 @@ const FRAME: u16 = 4;
 const WINDOW_CLOSE: u16 = 5;
 const SIZE_HINTS: u16 = 6;
 const CURSOR: u16 = 7;
+const WINDOW_MOVE: u16 = 8;
+const CLIPBOARD_FROM_GUEST: u16 = 9;
 
 // ------------------------------------------------------------------ codec
 
@@ -102,7 +106,12 @@ impl In<'_> {
 // ------------------------------------------------------------------ messages to the main thread
 
 enum Msg {
-    New { id: u32, w: i32, h: i32, title: String, app_id: String },
+    Hello(u32),
+    /// `parent` 0 = top level; else x, y are points from the parent's content top-left.
+    /// kind: 0 normal, 1 dialog, 2 popup/menu/tooltip.
+    New { id: u32, w: i32, h: i32, title: String, app_id: String, parent: u32, x: i32, y: i32, kind: u32 },
+    Move { id: u32, x: i32, y: i32 },
+    Clip(String),
     Title { id: u32, title: String },
     /// A new frame for this window is waiting in `LATEST`.
     Image { id: u32 },
@@ -134,6 +143,7 @@ fn reader(conn: u64, mut stream: std::fs::File) {
     let mut head = [0u8; 8];
     let mut body = Vec::new();
     let space = CGColorSpace::new_device_rgb();
+    let mut version = 1;
     loop {
         if stream.read_exact(&mut head).is_err() {
             break;
@@ -149,12 +159,19 @@ fn reader(conn: u64, mut stream: std::fs::File) {
         }
         let mut r = In(&body);
         let msg = match kind {
-            HELLO => continue,
+            HELLO => {
+                version = r.u32();
+                Msg::Hello(version)
+            }
             WINDOW_NEW => {
                 let id = r.u32();
                 let (w, h) = (r.i32(), r.i32());
-                Msg::New { id, w, h, title: r.str(), app_id: r.str() }
+                let (title, app_id) = (r.str(), r.str());
+                let (parent, x, y, kind) = if version >= 2 { (r.u32(), r.i32(), r.i32(), r.u32()) } else { (0, 0, 0, 0) };
+                Msg::New { id, w, h, title, app_id, parent, x, y, kind }
             }
+            WINDOW_MOVE => Msg::Move { id: r.u32(), x: r.i32(), y: r.i32() },
+            CLIPBOARD_FROM_GUEST => Msg::Clip(r.str()),
             WINDOW_TITLE => Msg::Title { id: r.u32(), title: r.str() },
             FRAME => {
                 let id = r.u32();
@@ -239,6 +256,8 @@ struct Conn {
     tx: mpsc::Sender<Vec<u8>>,
     _socket: Retained<VZVirtioSocketConnection>,
     windows: BTreeMap<u32, Retained<AppView>>,
+    /// The guest's protocol version (from its Hello): 1 = own compositor, 2 = KDE windows.
+    version: u32,
 }
 
 #[derive(Default)]
@@ -272,13 +291,31 @@ fn on_main(conn: u64, msg: Msg) {
         }
         let Some(c) = s.conns.get_mut(&conn) else { return };
         match msg {
-            Msg::New { id, w, h, title, app_id } => {
+            Msg::Hello(version) => {
+                c.version = version;
+                if version >= 2 {
+                    let on = vm_apps_mode(&c.vm);
+                    let _ = c.tx.send(Out::new(SET_MODE).u32(on as u32).done());
+                    if let Some(text) = clipboard::current() {
+                        let _ = c.tx.send(Out::new(CLIPBOARD_TO_GUEST).str(&text).done());
+                    }
+                }
+            }
+            Msg::New { id, w, h, title, app_id, parent, x, y, kind } => {
                 let view = AppView::new(&c.vm, id, c.tx.clone(), mtm);
-                view.open(w, h, &title, &app_id, c.windows.len());
+                let parent = c.windows.get(&parent).map(|p| p.window().retain());
+                let nth = c.windows.values().filter(|v| v.window().parentWindow().is_none()).count();
+                view.open(w, h, &title, &app_id, nth, parent.as_deref(), (x, y), kind);
                 if let Some(old) = c.windows.insert(id, view) {
                     closing.push(old);
                 }
             }
+            Msg::Move { id, x, y } => {
+                if let Some(v) = c.windows.get(&id) {
+                    v.place((x, y));
+                }
+            }
+            Msg::Clip(text) => clipboard::set_from_guest(&text),
             Msg::Title { id, title } => {
                 if let Some(v) = c.windows.get(&id) {
                     v.window().setTitle(&ns(&title));
@@ -429,7 +466,7 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
                 old.extend(c.windows.into_values());
             }
         }
-        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new() });
+        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new(), version: 1 });
         id
     });
     old.into_iter().for_each(dispose);
@@ -523,6 +560,7 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
+            clipboard::tick();
             self.mods_reset();
             self.send(Out::new(FOCUS).u32(self.ivars().id).u32(1));
         }
@@ -674,21 +712,29 @@ impl AppView {
         let _ = self.ivars().tx.send(m.done());
     }
 
-    fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize, parent: Option<&NSWindow>, at: (i32, i32), kind: u32) {
         let mtm = self.mtm();
+        let popup = parent.is_some() && kind == 2;
         // Apps that leave the size to the compositor (Firefox asks for ~300×300) get a usable
         // default; configure() below tells the guest when the Mac size differs from the app's.
         let asked = (w, h);
-        let (w, h) = if w < 480 && h < 360 {
+        let (w, h) = if parent.is_some() {
+            (w.max(1) as f64, h.max(1) as f64)
+        } else if w < 480 && h < 360 {
             let vis = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size).unwrap_or(NSSize::new(1440.0, 900.0));
             ((vis.width * 0.75).min(1280.0), (vis.height * 0.8).min(860.0))
         } else {
             (w.clamp(200, 4000) as f64, h.clamp(150, 3000) as f64)
         };
-        let style = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
+        let style = if popup {
+            NSWindowStyleMask::Borderless
+        } else {
+            NSWindowStyleMask::Titled
+                | NSWindowStyleMask::Closable
+                | NSWindowStyleMask::Miniaturizable
+                | NSWindowStyleMask::Resizable
+        };
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -704,8 +750,13 @@ impl AppView {
         window.setContentView(Some(self));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.setAcceptsMouseMovedEvents(true);
-        window.center();
-        if nth > 0 {
+        if let Some(p) = parent {
+            // Menus, tooltips and dialogs ride on their parent window.
+            unsafe { p.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
+        } else {
+            window.center();
+        }
+        if parent.is_none() && nth > 0 {
             let f = window.frame();
             window.setFrameTopLeftPoint(NSPoint::new(f.origin.x + 28.0 * nth as f64, f.origin.y + f.size.height - 28.0 * nth as f64));
         }
@@ -731,11 +782,32 @@ impl AppView {
         self.addTrackingArea(&area);
         let _ = self.ivars().window.set(window.clone());
         self.ivars().size.set(asked);
-        self.configure();
-        window.makeKeyAndOrderFront(None);
+        if parent.is_some() {
+            self.place(at);
+        } else {
+            self.configure();
+        }
         window.makeFirstResponder(Some(self));
+        if popup {
+            // A menu must not take focus from its parent: keys keep going to the guest's
+            // focused window, which routes them to the menu.
+            window.orderFront(None);
+            return;
+        }
+        window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(mtm).activate();
         vm_log_name(&self.ivars().vm, &format!("app window {}: {label}", self.ivars().id));
+    }
+
+    /// Put a child window at (x, y) points from its parent's content top-left.
+    fn place(&self, at: (i32, i32)) {
+        let Some(w) = self.ivars().window.get() else { return };
+        let Some(p) = w.parentWindow() else { return };
+        let pc = p.contentRectForFrameRect(p.frame());
+        let mine = w.contentRectForFrameRect(w.frame());
+        let top = pc.origin.y + pc.size.height - at.1 as f64;
+        let content = NSRect::new(NSPoint::new(pc.origin.x + at.0 as f64, top - mine.size.height), mine.size);
+        w.setFrame_display(w.frameRectForContentRect(content), true);
     }
 
     fn show_image(&self, image: &CGImage) {
@@ -774,6 +846,9 @@ impl AppView {
 
     fn key(&self, e: &NSEvent, down: bool) {
         self.sync_mods(e.modifierFlags());
+        if down && e.modifierFlags().contains(NSEventModifierFlags::Command) {
+            clipboard::tick(); // ⌘V right after copying on the Mac pastes the new text
+        }
         let Some(code) = evdev_key(e.keyCode()) else { return };
         if down {
             // The guest repeats keys itself.
@@ -1200,8 +1275,31 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
         return;
     }
     win.set_apps_mode(apps_mode);
-    if apps_mode && window_count(vm) == 0 {
-        // Nothing on screen now: open the menu so the next step is obvious.
+    STATE.with(|s| {
+        let s = s.borrow();
+        if let Some(c) = s.by_vm.get(vm).and_then(|id| s.conns.get(id)) {
+            if c.version >= 2 {
+                let _ = c.tx.send(Out::new(SET_MODE).u32(apps_mode as u32).done());
+            }
+        }
+    });
+    if apps_mode {
+        // KDE's windows arrive in a moment; if none do, open the menu so the next step is clear.
+        let vm = vm.to_string();
+        let check = RcBlock::new(move |_t: NonNull<NSTimer>| {
+            if window_count(&vm) == 0 && vm_apps_mode(&vm) {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    pop_menu(mtm);
+                }
+            }
+        });
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.5, false, &check) };
+    }
+}
+
+/// Open the menu-bar icon's menu (later, not inside an event or menu action).
+fn pop_menu(mtm: MainThreadMarker) {
+    {
         MENUS.with(|m| {
             if let Some((_, item)) = m.borrow().as_ref() {
                 if let Some(b) = item.button(mtm) {
@@ -1255,5 +1353,56 @@ mod menu_tests {
                 ("Konsole".to_string(), "konsole %x".to_string()),
             ]
         );
+    }
+}
+
+/// Is this VM in Apps mode (its desktop window hidden)?
+fn vm_apps_mode(vm: &str) -> bool {
+    MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).map(|w| w.apps_mode())).unwrap_or(false))
+}
+
+/// Text clipboard between the Mac and the guests (protocol v2 guests, both modes).
+pub(crate) mod clipboard {
+    use super::*;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+
+    /// Larger texts are not sent (a frame-sized copy every time would stall the link).
+    const MAX: usize = 4 << 20;
+
+    thread_local! {
+        /// The pasteboard change count last seen (or last written by us from a guest).
+        static SEEN: Cell<isize> = const { Cell::new(-1) };
+    }
+
+    pub(crate) fn current() -> Option<String> {
+        let pb = NSPasteboard::generalPasteboard();
+        SEEN.with(|s| s.set(pb.changeCount()));
+        let text = unsafe { pb.stringForType(NSPasteboardTypeString) }?.to_string();
+        (!text.is_empty() && text.len() <= MAX).then_some(text)
+    }
+
+    /// A guest copied text: put it on the Mac pasteboard (and don't send it back).
+    pub(crate) fn set_from_guest(text: &str) {
+        if text.len() > MAX {
+            return;
+        }
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        unsafe { pb.setString_forType(&ns(text), NSPasteboardTypeString) };
+        SEEN.with(|s| s.set(pb.changeCount()));
+    }
+
+    /// The Mac pasteboard changed since we last looked: send its text to every guest.
+    pub(crate) fn tick() {
+        let count = NSPasteboard::generalPasteboard().changeCount();
+        if SEEN.with(|s| s.get()) == count {
+            return;
+        }
+        let Some(text) = current() else { return };
+        STATE.with(|s| {
+            for c in s.borrow().conns.values().filter(|c| c.version >= 2) {
+                let _ = c.tx.send(Out::new(CLIPBOARD_TO_GUEST).str(&text).done());
+            }
+        });
     }
 }

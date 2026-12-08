@@ -2137,6 +2137,7 @@ impl Manager {
     }
 
     pub(crate) fn tick(&self) {
+        apps::clipboard::tick();
         let t = self.ivars().ticks.get() + 1;
         self.ivars().ticks.set(t);
         // Drop VMs whose window is closed and that are stopped, so new settings apply next start.

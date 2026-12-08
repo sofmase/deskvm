@@ -37,6 +37,16 @@ standard Mac window controls, sharp on Retina.
 - Server-side decorations (`xdg-decoration`): apps draw no title bar; the Mac window frame is
   the only frame.
 
+## Direction change (with Udi, 2026-12-09): KDE's own windows
+
+The separate compositor (`guest/deskvm-apps`, protocol v1) runs apps beside KDE, so
+single-instance apps cross over (Firefox launched from KDE opened a window in the Apps-mode
+Firefox). Apps mode now mirrors **KDE's own windows** instead, like Parallels Coherence:
+`guest/deskvm-coherence` (protocol v2) runs in the KDE session, streams each KWin window
+(zkde_screencast → PipeWire), injects input (KWin fake input), and syncs the clipboard. Switching
+modes moves every window; one Firefox, one clipboard. KDE VMs only; the v1 compositor stays for
+other desktops for now.
+
 ## Apps mode (no terminal)
 
 - **Apps** menu in the menu bar, and the same menu behind a menu-bar icon: per running VM, the
@@ -84,6 +94,19 @@ Rules:
 - The host replies to every Frame implicitly by nothing; the guest paces by the app's
   `wl_surface.frame` callbacks, sent after the Frame is written to the socket (back-pressure).
 - Key repeat is done by the guest (Wayland clients repeat themselves via `repeat_info`).
+
+## Wire protocol v2 (deskvm-coherence)
+
+v1 plus: HostHello and Hello `version=2`;
+- Guest → host 2 WindowNew: `u32 id, i32 w, i32 h, str title, str app_id, u32 parent, i32 x, i32 y, u32 kind`
+  (parent 0 = top level, else x/y are points from the parent's content top-left; kind 0 normal,
+  1 dialog, 2 popup/menu/tooltip: borderless child window on the Mac that never takes focus).
+- Guest → host 8 WindowMove: `u32 id, i32 x, i32 y` (child windows).
+- Guest → host 9 Clipboard: `str text`. Host → guest 111 Clipboard: `str text` (both modes; the
+  host sends its text after Hello, on ⌘ keys in app windows, on window focus and once a second).
+- Host → guest 110 SetMode: `u32 apps` (after the guest's Hello and on every switch; 0 = the
+  guest closes all mirrored windows, the connection stays for the clipboard).
+The host reads v1 WindowNew from a v1 guest.
 
 ## Stages and tester checks
 
