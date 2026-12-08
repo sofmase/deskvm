@@ -773,6 +773,7 @@ impl AppView {
     }
 
     fn key(&self, e: &NSEvent, down: bool) {
+        self.sync_mods(e.modifierFlags());
         let Some(code) = evdev_key(e.keyCode()) else { return };
         if down {
             // The guest repeats keys itself.
@@ -816,6 +817,29 @@ impl AppView {
         if (old ^ flags) & caps != 0 {
             self.send_key(58, true);
             self.send_key(58, false);
+        }
+    }
+
+    /// Every key event carries the true modifier state: release any modifier the guest still
+    /// holds that is up now (a missed flagsChanged would leave ⌘ = Ctrl stuck, and typing turns
+    /// into shortcuts), and press one that is down but was never sent.
+    fn sync_mods(&self, f: NSEventModifierFlags) {
+        let old = self.ivars().mods.get();
+        let mut m = old;
+        for (flag, both, left) in [
+            (NSEventModifierFlags::Shift, 0x02 | 0x04, 0x02),
+            (NSEventModifierFlags::Control, 0x01 | 0x2000, 0x01),
+            (NSEventModifierFlags::Option, 0x20 | 0x40, 0x20),
+            (NSEventModifierFlags::Command, 0x08 | 0x10, 0x08),
+        ] {
+            if !f.contains(flag) {
+                m &= !both;
+            } else if m & both == 0 {
+                m |= left;
+            }
+        }
+        if m != old {
+            self.modifiers(m);
         }
     }
 

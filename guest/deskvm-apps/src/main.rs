@@ -164,6 +164,8 @@ pub struct State {
     cb_timer_armed: bool,
     stats: Stats,
     verbose: bool,
+    /// Keys the host holds down (evdev codes), to drop unbalanced presses/releases.
+    keys_down: std::collections::HashSet<u32>,
 }
 
 impl State {
@@ -453,6 +455,21 @@ impl State {
                     self.host = None;
                     self.hello = false;
                 }
+                // The host is gone: let go of every key it held, or a modifier stays stuck.
+                let held: Vec<u32> = self.keys_down.drain().collect();
+                if let Some(kb) = self.seat.get_keyboard() {
+                    for code in held {
+                        let t = self.now_ms();
+                        kb.input::<(), _>(
+                            self,
+                            Keycode::new(code + 8),
+                            smithay::backend::input::KeyState::Released,
+                            SERIAL_COUNTER.next_serial(),
+                            t,
+                            |_, _, _| FilterResult::Forward,
+                        );
+                    }
+                }
                 for w in &mut self.wins {
                     w.announced = false;
                     w.in_flight = false;
@@ -536,6 +553,11 @@ impl State {
                 }
             }
             Key { id, code, pressed } => {
+                // A repeated press or a release of a key that is not down would unbalance xkb's
+                // modifier state (a stuck Ctrl turns typing into shortcuts): drop them.
+                if pressed && !self.keys_down.insert(code) || !pressed && !self.keys_down.remove(&code) {
+                    return;
+                }
                 let kb = self.seat.get_keyboard().unwrap();
                 if kb.current_focus().is_none() {
                     if let Some(idx) = self.win_idx(id) {
@@ -1037,6 +1059,7 @@ fn main() {
         cb_timer_armed: false,
         stats: Stats { frames: 0, bytes: 0, last_print: Instant::now() },
         verbose,
+        keys_down: Default::default(),
     };
 
     let mut last_cleanup = Instant::now();
