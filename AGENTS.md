@@ -77,6 +77,13 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   then stopped answering after the VPN came up. Port 500 worked; deskvm-net now rotates ports.
 - **Pane rebuilds** (tab 3 rebuilds when the guest's ports change) must keep the form: `build_pane`
   saves and restores the Join choice, typed text and cursor.
+- **Fedora specifics**: cloud-init rejects `to: default` in a static route (use `0.0.0.0/0`); a
+  YAML plain scalar with `: ` or `{}` silently drops the whole user-data (use `- |` blocks and
+  check with `ruby -ryaml`); the cloud image lacks `kernel-modules` (virtio_snd) and, with weak
+  deps off, `pipewire` itself. The guest settings script skips X11 tweaks on Fedora (Wayland
+  scales on its own; font DPI or GDK_SCALE would double it).
+- **Layout**: the library window's minimum is 920×560; panes are laid out for the current width
+  and rebuilt when it changes. Check every tab with `dump` at 920 wide (no control past the edge).
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
@@ -135,8 +142,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   lockstep turns over TCP (the game is turn-based, so only aim/power/weapon per shot and a
   shared random seed need to travel), host/join by address or a short code; works across VMs on
   the same Mac, over Tailscale/NetBird, or the internet. Keep hot-seat play as it is.
-- `todo` **Fedora** as a second distro (templates): Fedora Cloud aarch64 image, KDE Plasma
-  (Wayland only on current Fedora: display scale via `kscreen-doctor`, not X11 `xrandr`).
+- `done (2026-12-08)` **Fedora 43** (`distro=fedora`, New VM menu, `--distro fedora`):
+  `cloud_init_fedora` (wheel group, dnf, NetworkManager, KDE Plasma on Wayland, sddm autologin,
+  `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
+  network, disk growth, Plasma session, scale 2, resize follows the window, sound, Craterline.
+- `todo` Fedora: clipboard Mac ↔ guest (spice-vdagent is X11-only; Wayland apps likely miss it),
+  GNOME on Fedora, more distros (Debian, Arch).
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
   (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
   installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
@@ -147,6 +158,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Fedora 43 added and verified (see Backlog). Library window: Network form hints moved under the
+  fields, status shows one address, stale status hidden for stopped VMs, button rows wrap,
+  Hardware rows fit the width, panes re-laid out on width change; every tab checked at 920 and
+  1200 wide with `dump`. Fedora mirror redirector can hand out dead mirrors: download retries and
+  falls back to dl.fedoraproject.org.
 - Craterline bundled: `games/craterline/`, embedded by `build.rs`, installed by deskvm in every VM
   (on by default). Verified on a throwaway copy: installed, marker written, desktop icon,
   `craterline --selftest` passed from `/opt/craterline`. Fonts now found on Ubuntu and Fedora.

@@ -36,7 +36,8 @@ gvisor-tap-vsock) if it is installed, without private networks.
 
 ```
 deskvm [gui]                      open the library window
-deskvm list | create | start | stop | kill | status | ip | ssh NAME
+deskvm create NAME [--distro ubuntu|fedora] [--desktop kde|gnome] [--cpus N --memory GB --disk GB]
+deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
 deskvm clone NAME NEW

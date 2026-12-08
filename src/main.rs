@@ -44,6 +44,8 @@ use objc2_foundation::{
 use objc2_virtualization::*;
 
 const BAR_HEIGHT: f64 = 40.0;
+const FEDORA_URL: &str =
+    "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-43-1.6.aarch64.qcow2";
 const UBUNTU_URL: &str =
     "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img";
 
@@ -91,6 +93,8 @@ struct Config {
     ssh_user: String,
     /// "kde" or "gnome" (informational).
     desktop: String,
+    /// Linux distribution: "ubuntu" (24.04) or "fedora" (43).
+    distro: String,
     /// Forward the guest's listening TCP ports to the same port on 127.0.0.1.
     autoforward: bool,
     /// Mac folders shown in the guest at /mnt/mac/<name>.
@@ -150,6 +154,7 @@ impl Config {
             height: get("height", "1200").parse().unwrap_or(1200),
             ssh_user: get("ssh_user", &std::env::var("USER").unwrap_or_default()),
             desktop: get("desktop", "kde"),
+            distro: get("distro", "ubuntu"),
             autoforward: get("autoforward", "1") == "1",
             shares: get("shares", "")
                 .split(';')
@@ -177,7 +182,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -189,6 +194,7 @@ impl Config {
             h = self.height,
             user = self.ssh_user,
             desktop = self.desktop,
+            distro = self.distro,
             af = if self.autoforward { 1 } else { 0 },
             shares = shares.join(";"),
             ph = self.pending_hostname,
@@ -264,9 +270,37 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 }
 
 /// The Ubuntu 24.04 arm64 cloud image (qcow2), cached in ~/vms/.cache.
-fn base_image(name: &str) -> Result<PathBuf, String> {
+fn base_image(name: &str, distro: &str) -> Result<PathBuf, String> {
     let cache = vms_root().join(".cache");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    if distro == "fedora" {
+        let img = cache.join("Fedora-Cloud-Base-Generic-43-1.6.aarch64.qcow2");
+        if !img.exists() {
+            set_progress(name, "downloading Fedora 43 (about 550 MB)");
+            let part = cache.join("download.part");
+            // The mirror redirector times out now and then; Fedora's own server is the fallback.
+            let direct = FEDORA_URL.replace("download.fedoraproject.org", "dl.fedoraproject.org");
+            let mut last = String::new();
+            for url in [FEDORA_URL, direct.as_str()] {
+                match run(Command::new("curl")
+                    .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "-o"])
+                    .arg(&part)
+                    .arg(url))
+                {
+                    Ok(_) => {
+                        last.clear();
+                        break;
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            if !last.is_empty() {
+                return Err(last);
+            }
+            std::fs::rename(&part, &img).map_err(|e| e.to_string())?;
+        }
+        return Ok(img);
+    }
     let img = cache.join("ubuntu-24.04-server-cloudimg-arm64.img");
     if img.exists() {
         return Ok(img);
@@ -361,6 +395,9 @@ fn random_mac() -> String {
 }
 
 fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (String, String, String) {
+    if cfg.distro == "fedora" {
+        return cloud_init_fedora(cfg, pubkey, pw_hash);
+    }
     let user = &cfg.ssh_user;
     let tz = host_timezone();
     // X11 sessions, so the SPICE agent can share the clipboard.
@@ -571,8 +608,145 @@ power_state:
     (user_data, meta, net)
 }
 
-fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str) -> Result<(), String> {
-    let desktop = if desktop.eq_ignore_ascii_case("kde") { "kde" } else { "gnome" };
+/// First boot for Fedora 43 Cloud: dnf, the wheel group, NetworkManager, KDE Plasma on Wayland.
+fn cloud_init_fedora(cfg: &Config, pubkey: &str, pw_hash: &str) -> (String, String, String) {
+    let user = &cfg.ssh_user;
+    let tz = host_timezone();
+    let (gw, dns) = if cfg.network == "user" {
+        ("192.168.127.1".to_string(), "192.168.127.1".to_string())
+    } else {
+        (format!("{NAT_PREFIX}.1"), format!("{NAT_PREFIX}.1, 1.1.1.1, 8.8.8.8"))
+    };
+    let indent = |t: &str| t.lines().map(|l| format!("      {l}\n")).collect::<String>();
+    let settings_script = indent(GUEST_SETTINGS_SCRIPT);
+    let settings_unit = indent(GUEST_SETTINGS_UNIT);
+    let packages = "plasma-desktop plasma-workspace-wayland kwin-wayland sddm sddm-wayland-plasma kscreen \
+                    konsole dolphin firefox plasma-nm breeze-icon-theme pipewire pipewire-alsa pipewire-pulseaudio wireplumber \
+                    dejavu-sans-fonts dejavu-serif-fonts";
+    let user_data = format!(
+        r#"#cloud-config
+hostname: {name}
+timezone: {tz}
+users:
+  - name: {user}
+    gecos: {user}
+    shell: /bin/bash
+    groups: [wheel, adm]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    passwd: "{pw_hash}"
+    ssh_authorized_keys:
+      - {pubkey}
+ssh_pwauth: false
+packages:
+  - spice-vdagent
+  - pulseaudio-utils
+  - python3-pygame
+  - python3-numpy
+mounts:
+  - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
+  - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
+write_files:
+  - path: /etc/sddm.conf.d/autologin.conf
+    content: |
+      [Autologin]
+      User={user}
+      Session=plasma
+  - path: /usr/local/bin/deskvm-display
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # deskvm (Plasma on Wayland): use deskvm's display scale, and switch to the display's
+      # preferred mode (the deskvm window's size) whenever deskvm resizes it.
+      k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
+      fit() {{
+        out=$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '/^Output:/{{print $3; exit}}')
+        [ -n "$out" ] || return
+        id=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json,sys
+      for o in json.load(sys.stdin).get("outputs", []):
+          if o.get("connected") and o.get("preferredModes"):
+              print(o["preferredModes"][0]); break' 2>/dev/null)
+        [ -n "$id" ] && kscreen-doctor "output.$out.mode.$id" >/dev/null 2>&1
+        kscreen-doctor "output.$out.scale.$k" >/dev/null 2>&1
+      }}
+      sleep 3; fit
+      udevadm monitor --udev --subsystem-match=drm | while read -r line; do
+        case "$line" in *change*) sleep 0.5; fit ;; esac
+      done
+  - path: /etc/xdg/autostart/deskvm-display.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=deskvm display follows window
+      Exec=/usr/local/bin/deskvm-display
+      NoDisplay=true
+  - path: /usr/local/sbin/deskvm-settings
+    permissions: "0755"
+    content: |
+{settings_script}  - path: /etc/systemd/system/deskvm-settings.service
+    content: |
+{settings_unit}  - path: /etc/xdg/kxkbrc
+    content: |
+      # Mac keyboards: Command acts as Ctrl (Cmd+C, Cmd+V, Cmd+T...), Control acts as the Meta key.
+      [Layout]
+      Options=ctrl:swap_lwin_lctl,ctrl:swap_rwin_rctl
+      ResetOldOptions=true
+  - path: /etc/xdg/kdeglobals
+    content: |
+      # No GPU in the VM: every animation frame is drawn on the CPU (llvmpipe).
+      [KDE]
+      AnimationDurationFactor=0
+  - path: /etc/xdg/powermanagementprofilesrc
+    content: |
+      # deskvm: the VM's power button (Shut down in deskvm) powers off without a prompt.
+      [AC][HandleButtonEvents]
+      powerButtonAction=8
+      [Battery][HandleButtonEvents]
+      powerButtonAction=8
+      [LowBattery][HandleButtonEvents]
+      powerButtonAction=8
+  - path: /etc/binfmt.d/rosetta.conf
+    content: |
+      :rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF
+runcmd:
+  - systemctl enable deskvm-settings.service
+  # The desktop is installed here rather than through `packages:` so a dropped download is retried.
+  # The cloud image has no kernel-modules package, so no virtio_snd (sound).
+  - dnf -y install "kernel-modules-$(uname -r)" >> /var/log/deskvm-install.log 2>&1 || true
+  - |
+    for try in 1 2 3 4 5 6 7 8; do
+      echo "deskvm: $(date +%T) installing the desktop (try $try)" > /dev/hvc0
+      if dnf -y --setopt=install_weak_deps=False --setopt=retries=10 install {packages} >> /var/log/deskvm-install.log 2>&1; then
+        echo "deskvm: $(date +%T) desktop installed" > /dev/hvc0
+        break
+      fi
+      tail -n 5 /var/log/deskvm-install.log > /dev/hvc0
+      sleep 30
+    done
+  - |
+    echo 'network: {{config: disabled}}' > /etc/cloud/cloud.cfg.d/99-deskvm-network.cfg
+  - systemctl enable sddm.service
+  - systemctl set-default graphical.target
+power_state:
+  mode: reboot
+  message: deskvm first-boot setup finished
+  condition: true
+"#,
+        name = cfg.name,
+    );
+    let meta = format!("instance-id: {}-{}\nlocal-hostname: {}\n", cfg.name, std::process::id(), cfg.name);
+    let net = format!(
+        "version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"{mac}\"\n    set-name: eth0\n    addresses: [{ip}/24]\n    routes:\n      - to: 0.0.0.0/0\n        via: {gw}\n    nameservers:\n      addresses: [{dns}]\n",
+        mac = cfg.mac,
+        ip = cfg.ip,
+    );
+    (user_data, meta, net)
+}
+
+fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
+    let distro = if distro.eq_ignore_ascii_case("fedora") { "fedora" } else { "ubuntu" };
+    // Fedora comes with KDE Plasma only (Wayland).
+    let desktop = if distro == "fedora" || desktop.eq_ignore_ascii_case("kde") { "kde" } else { "gnome" };
     if !valid_name(name) {
         return Err("use letters, digits, - or _ for the name".into());
     }
@@ -581,7 +755,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
         return Err(format!("{} already exists", dir.display()));
     }
     let result = (|| -> Result<(), String> {
-        let img = base_image(name)?;
+        let img = base_image(name, distro)?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         set_progress(name, "unpacking the disk image");
         qcow2::convert_to_raw(&img, &dir.join("disk"), disk_gib << 30)?;
@@ -600,6 +774,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             height: 1200,
             ssh_user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
             desktop: desktop.to_string(),
+            distro: distro.to_string(),
             autoforward: true,
             shares: Vec::new(),
             pending_hostname: String::new(),
@@ -845,6 +1020,13 @@ mountpoint -q /run/deskvm || mount -t virtiofs -o ro deskvm-meta /run/deskvm 2>/
 s=$(tr -dc 0-9 < /run/deskvm/display-scale 2>/dev/null)
 case "$s" in 1|2) ;; *) exit 0 ;; esac
 [ "$(cat /var/lib/deskvm-scale 2>/dev/null)" = "$s" ] && exit 0
+if [ -f /etc/fedora-release ]; then
+  # Plasma on Wayland scales everything itself (deskvm-display sets the scale at login);
+  # X11 tweaks (font DPI, GDK_SCALE) would scale twice.
+  printf '[KDE]\nAnimationDurationFactor=0\n' > /etc/xdg/kdeglobals
+  echo "$s" > /var/lib/deskvm-scale
+  exit 0
+fi
 dpi=$((96 * s)); cursor=$((24 * s)); panel=$((44 * s))
 if [ "$s" = 2 ]; then gdk_dpi=0.5; else gdk_dpi=1; fi
 cat > /etc/xdg/kdeglobals <<EOF
@@ -1985,7 +2167,12 @@ fn main() {
                 .find(|w| w[0] == "--desktop")
                 .map(|w| w[1].clone())
                 .unwrap_or_else(|| "kde".into());
-            let r = create_vm(&name, cpus, mem, disk, &desktop);
+            let distro = args
+                .windows(2)
+                .find(|w| w[0] == "--distro")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "ubuntu".into());
+            let r = create_vm(&name, cpus, mem, disk, &desktop, &distro);
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = watcher.join();
             match r {

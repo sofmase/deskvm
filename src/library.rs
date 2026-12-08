@@ -41,6 +41,8 @@ struct Pane {
     popups: HashMap<&'static str, Retained<NSPopUpButton>>,
     /// The VM this pane shows.
     vm: String,
+    /// The width the pane was laid out for.
+    width: f64,
     text: Option<Retained<NSTextView>>,
     /// Shape of list content; when it changes the pane is rebuilt.
     signature: String,
@@ -85,6 +87,16 @@ define_class!(
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _n: &NSNotification) {
             self.fit_pane();
+            // Wrapped text was measured for the old width: lay the pane out again (not on every
+            // step of a live resize; windowDidEndLiveResize covers that).
+            if !self.window().inLiveResize() {
+                self.relayout_if_width_changed();
+            }
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn did_end_live_resize(&self, _n: &NSNotification) {
+            self.relayout_if_width_changed();
         }
     }
 
@@ -592,6 +604,11 @@ impl<'a> Form<'a> {
             let b = make_button(title, *action, self.m, self.mtm);
             b.setTag(*tag);
             let w = b.fittingSize().width.max(70.0) + 8.0;
+            // Wrap to a new row rather than run past the pane's edge in a narrow window.
+            if cx > x && cx + w > self.width - Self::X {
+                cx = x;
+                self.y += 32.0;
+            }
             b.setFrame(rect(cx, self.y - 3.0, w, 28.0));
             self.view.addSubview(&b);
             cx += w + 6.0;
@@ -763,7 +780,8 @@ impl Manager {
         dot.setFrame(rect(28.0, 58.0, 16.0, 18.0));
         detail.addSubview(&dot);
         let state = label("", 12.0, false, true, mtm);
-        state.setFrame(rect(44.0, 59.0, dw - 470.0, 16.0));
+        // Below the buttons, so it can use the whole width.
+        state.setFrame(rect(44.0, 59.0, dw - 72.0, 16.0));
         state.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | top);
         detail.addSubview(&state);
 
@@ -1004,7 +1022,8 @@ impl Manager {
             );
         }
         if let Ok(c) = Config::load(&name) {
-            let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| "Ubuntu 24.04".into());
+            let fallback = if c.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" };
+            let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| fallback.into());
             parts.push(format!("{os} · {}", if c.desktop == "gnome" { "GNOME" } else { "KDE Plasma" }));
         }
         let free = ops::host_free_bytes();
@@ -1038,6 +1057,15 @@ impl Manager {
     }
 
     // ------------------------------------------------------------------ panes
+
+    fn relayout_if_width_changed(&self) {
+        let Some(scroll) = self.ivars().pane_scroll.get() else { return };
+        let w = scroll.contentSize().width;
+        let built = self.ivars().pane.borrow().width;
+        if (w - built).abs() > 1.0 && self.ivars().tab.get() != 6 {
+            self.build_pane();
+        }
+    }
 
     fn fit_pane(&self) {
         let (Some(scroll), Some(pane)) = (self.ivars().pane_scroll.get(), self.ivars().pane_view.get()) else { return };
@@ -1098,6 +1126,7 @@ impl Manager {
         let height = f.done();
         pane_view.setFrame(rect(0.0, 0.0, width, height));
         pane.vm = cfg.name.clone();
+        pane.width = width;
         *self.ivars().pane.borrow_mut() = pane;
         if let Some((vm, pop, fields)) = keep.filter(|k| k.0 == cfg.name && self.ivars().tab.get() == 3) {
             let _ = vm;
@@ -1195,6 +1224,9 @@ impl Manager {
     }
 
     fn pane_hardware(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        // Rows fit the pane's width (the window's minimum size is 920 points).
+        let avail = (f.width - LABEL_W - 2.0 * Form::X).max(300.0);
+        let slider_w = (avail - 130.0).min(280.0);
         let max_cpus = unsafe { VZVirtualMachineConfiguration::maximumAllowedCPUCount() } as f64;
         let max_mem = (unsafe { VZVirtualMachineConfiguration::maximumAllowedMemorySize() } >> 30) as f64;
         let host_cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8) as f64;
@@ -1208,7 +1240,7 @@ impl Manager {
             let s = unsafe {
                 NSSlider::sliderWithValue_minValue_maxValue_target_action(value, min, max, Some(self), Some(sel!(sliderMoved:)), f.mtm)
             };
-            s.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 280.0, 24.0));
+            s.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, slider_w, 24.0));
             let steps = (max - min) as isize + 1;
             if steps <= 64 {
                 s.setNumberOfTickMarks(steps);
@@ -1216,7 +1248,7 @@ impl Manager {
             }
             f.view.addSubview(&s);
             let v = label("", 12.0, false, false, f.mtm);
-            v.setFrame(rect(Form::X + LABEL_W + 292.0, f.y + 2.0, 260.0, 16.0));
+            v.setFrame(rect(Form::X + LABEL_W + slider_w + 12.0, f.y + 2.0, avail - slider_w - 12.0, 16.0));
             f.view.addSubview(&v);
             p.sliders.insert(key, s);
             p.labels.insert(key, v);
@@ -1228,7 +1260,7 @@ impl Manager {
                 true,
                 f.mtm,
             );
-            hint.setFrame(rect(Form::X + LABEL_W, f.y, 280.0, 14.0));
+            hint.setFrame(rect(Form::X + LABEL_W, f.y, avail, 14.0));
             f.view.addSubview(&hint);
             f.y += 28.0;
         }
@@ -1244,7 +1276,7 @@ impl Manager {
             r.setState(if cfg.display_scale == scale { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
             f.view.addSubview(&r);
             let h = label(hint, 11.0, false, true, f.mtm);
-            h.setFrame(rect(Form::X + LABEL_W + 92.0, f.y + 1.0, 520.0, 14.0));
+            h.setFrame(rect(Form::X + LABEL_W + 92.0, f.y + 1.0, avail - 92.0, 14.0));
             f.view.addSubview(&h);
             p.buttons.insert(key, r);
             f.y += 24.0;
@@ -1253,7 +1285,7 @@ impl Manager {
         f.y += 8.0;
         let b = f.buttons(Form::X + LABEL_W, &[("Save", sel!(applyHardware:), 0)]);
         let status = label("", 12.0, false, true, f.mtm);
-        status.setFrame(rect(Form::X + LABEL_W + 100.0, f.y - 30.0, 420.0, 16.0));
+        status.setFrame(rect(Form::X + LABEL_W + 100.0, f.y - 30.0, avail - 100.0, 16.0));
         f.view.addSubview(&status);
         p.buttons.insert("save", b[0].clone());
         p.labels.insert("hw_status", status);
@@ -1447,7 +1479,10 @@ impl Manager {
             return;
         }
         f.key("Join");
-        let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(f.mtm), rect(Form::X + LABEL_W, f.y - 4.0, 300.0, 26.0), false);
+        // Fields shrink in narrow windows; the Turn off button sits right of the menu.
+        let avail = (f.width - LABEL_W - 2.0 * Form::X).max(220.0);
+        let fw = (avail - 108.0).min(300.0).max(160.0);
+        let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(f.mtm), rect(Form::X + LABEL_W, f.y - 4.0, fw, 26.0), false);
         for (_, title) in OVERLAYS {
             pop.addItemWithTitle(&ns(title));
         }
@@ -1460,7 +1495,7 @@ impl Manager {
         f.view.addSubview(&pop);
         p.popups.insert("overlay", pop);
         let toggle = crate::make_button(if cfg.overlay_paused { "Turn on" } else { "Turn off" }, sel!(toggleOverlay:), self, f.mtm);
-        toggle.setFrame(rect(Form::X + LABEL_W + 308.0, f.y - 5.0, 100.0, 28.0));
+        toggle.setFrame(rect(Form::X + LABEL_W + fw + 8.0, f.y - 5.0, 100.0, 28.0));
         f.view.addSubview(&toggle);
         p.buttons.insert("ov_toggle", toggle);
         f.y += 32.0;
@@ -1468,25 +1503,28 @@ impl Manager {
         f.key("Server");
         let shown = if cfg.overlay_url.is_empty() { overlay_default_url(&cfg.overlay) } else { cfg.overlay_url.as_str() };
         let url = NSTextField::textFieldWithString(&ns(shown), f.mtm);
-        url.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 300.0, 22.0));
+        url.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, fw, 22.0));
         f.view.addSubview(&url);
         p.fields.insert("ov_url", url);
+        let hint_w = (f.width - LABEL_W - 2.0 * Form::X).max(200.0);
         let hint = label("", 11.0, false, true, f.mtm);
-        hint.setFrame(rect(Form::X + LABEL_W + 310.0, f.y + 2.0, 300.0, 14.0));
+        hint.setFrame(rect(Form::X + LABEL_W, f.y + 23.0, hint_w, 14.0));
+        hint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         f.view.addSubview(&hint);
         p.labels.insert("ov_url_hint", hint);
-        f.y += 30.0;
+        f.y += 44.0;
 
         f.key("Key");
         let key: Retained<NSTextField> = Retained::into_super(objc2_app_kit::NSSecureTextField::new(f.mtm));
-        key.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 300.0, 22.0));
+        key.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, fw, 22.0));
         f.view.addSubview(&key);
         p.fields.insert("ov_key", key);
         let khint = label("", 11.0, false, true, f.mtm);
-        khint.setFrame(rect(Form::X + LABEL_W + 310.0, f.y + 2.0, 315.0, 14.0));
+        khint.setFrame(rect(Form::X + LABEL_W, f.y + 23.0, hint_w, 14.0));
+        khint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         f.view.addSubview(&khint);
         p.labels.insert("ov_key_hint", khint);
-        f.y += 30.0;
+        f.y += 44.0;
 
         let b = f.buttons(
             Form::X + LABEL_W,
@@ -1497,8 +1535,7 @@ impl Manager {
         p.buttons.insert("ov_signin", b[2].clone());
         p.buttons.insert("ov_copy", b[3].clone());
         p.labels.insert("ov_status", f.text("Status", ""));
-        f.note("deskvm runs the client on your Mac, so nothing is installed in the VM. The VM appears on your \
-             network under its own name; its servers are reachable there on every port. Changes apply when the VM starts.");
+        f.note("deskvm runs this on your Mac: nothing is installed in the VM. Join, Server and Key apply when the VM starts; Turn off/on works at once.");
         drop(b);
         // Fill hints and button states for the chosen mode.
         let _ = p;
@@ -1543,7 +1580,8 @@ impl Manager {
             b.setEnabled(!cfg.overlay.is_empty() && mode == cfg.overlay);
             b.setTitle(&ns(if cfg.overlay_paused { "Turn on" } else { "Turn off" }));
         }
-        let st = ops::net_status(&cfg.name);
+        // A stopped VM has no live network status (the last one can linger in the cache).
+        let st = if self.is_up(&cfg.name) { ops::net_status(&cfg.name) } else { None };
         on("ov_signin", st.as_ref().map(|s| !s.auth_url.is_empty()).unwrap_or(false));
         on("ov_copy", st.as_ref().map(|s| s.state == "connected").unwrap_or(false));
         let text = match (&st, cfg.overlay.as_str()) {
@@ -1562,8 +1600,8 @@ impl Manager {
                 if !s.name.is_empty() {
                     parts.push(s.name.clone());
                 }
-                if !s.ips.is_empty() {
-                    parts.push(s.ips.join(", "));
+                if let Some(ip) = s.ips.first() {
+                    parts.push(ip.clone()); // the IPv4 one; IPv6 makes the line too long
                 }
                 if s.peers > 0 {
                     parts.push(format!("{} peer{}", s.peers, if s.peers == 1 { "" } else { "s" }));
@@ -1877,7 +1915,7 @@ impl Manager {
                     }
                     _ => {
                         let waiting = if up { "waiting for the VM…" } else { dash };
-                        set("os", if up { waiting } else { "Ubuntu 24.04" });
+                        set("os", if up { waiting } else if cfg.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" });
                         set("uptime", if up { waiting } else { "not running" });
                         for k in ["cpu", "mem", "disk"] {
                             meter(k, 0.0);
@@ -1887,10 +1925,11 @@ impl Manager {
                 }
                 set("host", &format!("{} for the disk (sparse; up to {} GB)", gib(cfg.disk_used()), cfg.disk_gib));
                 if !cfg.overlay.is_empty() {
-                    let t = match ops::net_status(&cfg.name) {
+                    let t = match if up { ops::net_status(&cfg.name) } else { None } {
                         _ if cfg.overlay_paused => "turned off (Network tab)".to_string(),
                         Some(st) if st.state == "connected" => {
-                            if st.name.is_empty() { st.ips.join(", ") } else { format!("{}  ({})", st.name, st.ips.join(", ")) }
+                            let ip = st.ips.first().cloned().unwrap_or_default();
+                            if st.name.is_empty() { ip } else { format!("{}  ({ip})", st.name) }
                         }
                         Some(st) if st.state == "needs-login" => "needs sign-in: Network tab".into(),
                         Some(st) => st.state.clone(),
@@ -2181,8 +2220,9 @@ impl Manager {
         l.setFrame(rect(0.0, 4.0, 120.0, 18.0));
         view.addSubview(&l);
         let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(122.0, 0.0, 216.0, 26.0), false);
-        popup.addItemWithTitle(&ns("KDE Plasma"));
-        popup.addItemWithTitle(&ns("GNOME"));
+        popup.addItemWithTitle(&ns("Ubuntu 24.04 · KDE Plasma"));
+        popup.addItemWithTitle(&ns("Ubuntu 24.04 · GNOME"));
+        popup.addItemWithTitle(&ns("Fedora 43 · KDE Plasma"));
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
         a.window().setInitialFirstResponder(Some(&fields[0]));
@@ -2190,7 +2230,12 @@ impl Manager {
             return;
         }
         let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
-        let desktop = if popup.indexOfSelectedItem() == 1 { "gnome" } else { "kde" }.to_string();
+        let (distro, desktop) = match popup.indexOfSelectedItem() {
+            1 => ("ubuntu", "gnome"),
+            2 => ("fedora", "kde"),
+            _ => ("ubuntu", "kde"),
+        };
+        let (distro, desktop) = (distro.to_string(), desktop.to_string());
         let name = v[0].clone();
         let (Ok(cpus), Ok(mem), Ok(disk)) = (v[1].parse::<usize>(), v[2].parse::<u64>(), v[3].parse::<u64>()) else {
             self.alert("Invalid values", "CPUs, memory and disk must be whole numbers.");
@@ -2208,7 +2253,7 @@ impl Manager {
         *self.ivars().selected.borrow_mut() = Some(name.clone());
         self.rebuild();
         std::thread::spawn(move || {
-            let result = create_vm(&name, cpus, mem, disk, &desktop);
+            let result = create_vm(&name, cpus, mem, disk, &desktop, &distro);
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {
                     if let Some(m) = m.get() {
