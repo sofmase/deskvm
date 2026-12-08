@@ -34,7 +34,8 @@ The control socket is `~/vms/.deskvm.sock` (`printf 'cmd args\n' | nc -U ~/vms/.
 Hidden commands for testing: `dump` (every control in the library window with frame, text and
 enabled state: the reliable UI check), `snap` (PNGs of all windows to `~/vms/.snap-*.png`; text
 does not render when the window is on an asleep or secondary display, so prefer `dump`),
-`select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`.
+`select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`, `popup KEY N`
+(choose item N of a pane popup, as a click), `type KEY TEXT` (focus a pane field and type).
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
@@ -71,6 +72,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   TLS inspection (Zscaler); that is the network, not deskvm-net (gvproxy behaves the same).
 - **Org policy on the owner's Mac** blocks: `screencapture`, reading the keychain (`security
   find-certificate`), `pbcopy`, reading `/proc/*/environ`, force push. Don't retry or work around.
+- **The Mac's corporate VPN** (utun, 100.64.0.1) can drop UDP 2408 to Cloudflare: WARP connected,
+  then stopped answering after the VPN came up. Port 500 worked; deskvm-net now rotates ports.
+- **Pane rebuilds** (tab 3 rebuilds when the guest's ports change) must keep the form: `build_pane`
+  saves and restores the Join choice, typed text and cursor.
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
@@ -87,13 +92,17 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-08)` deskvm side: `vm.conf` keys `overlay`, `overlay_url`; Network tab section
   (Join, Server, Key, WireGuard .conf…, Sign in…, Copy address, live status); Overview line;
   CLI `deskvm network NAME [off|tailscale|netbird|wireguard] [--url U] [--key K] [--conf FILE]`.
+- `todo` Verify WARP+ with a real key and a Cloudflare One team.
 - `todo` Verify end to end with real accounts: Tailscale sign-in (got the login URL, not signed
   in), a NetBird setup key, a real WireGuard provider `.conf` (Surfshark). Needs the owner.
 - `todo` **Trusted certificates for the guest**: pick a `.crt`/`.pem` (e.g. the corporate TLS
   inspection root) and install it in the guest's CA store and Firefox policy, so HTTPS works
   behind TLS inspection. Reading the Mac's keychain is blocked by policy on the owner's Mac, so
   take a file, not the keychain.
-- `done (2026-12-08)` **Cloudflare One / WARP** (`net/cloudflare.go`, mode `cloudflare`):
+- `done (2026-12-08)` **Cloudflare WARP** (`net/cloudflare.go`, mode `warp`; old `cloudflare` maps
+  to it): one choice for free WARP, WARP+ (license key in the Key field, `PUT /reg/<id>/account`)
+  and a Cloudflare One team (team name in Server). Endpoint ports rotate (2408, 500, 1701, 4500, ...)
+  until one answers; the working one is remembered. Details:
   registers with the WARP client API (`api.cloudflareclient.com`, shape from MIT-licensed usque
   and wgcf), team enrollment with the token from `https://<team>.cloudflareaccess.com/warp`
   (paste the “Open Cloudflare WARP” link as the key; the token is single-use and is deleted after
@@ -131,6 +140,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- One "Cloudflare WARP" choice (free, WARP+ key, or team); WARP+ key unit-tested against a fake
+  API (not live). WARP stopped answering on 2408 behind the Mac's VPN: endpoint port rotation,
+  verified on the owner's VM (2408 -> 500, `warp=on`, Google/GitHub/Wikipedia load). Network form
+  keeps its state across pane rebuilds (checked with the new `popup`/`type` test hooks).
 - Turn off / Turn on for the private network, live (no restart): deskvm-net `POST /pause`,
   `-paused` at start, `overlay_paused` in `vm.conf`, CLI `deskvm network NAME pause|resume`.
   Verified on the owner's VM: `warp=off` while turned off, `warp=on` after.
