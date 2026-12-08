@@ -252,6 +252,9 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 		return newWireGuard(o)
 	case "cloudflare":
 		return newCloudflare(o), nil
+	case "warp": // free Cloudflare WARP: no team, no account
+		o.controlURL = ""
+		return newCloudflare(o), nil
 	}
 	return nil, fmt.Errorf("unknown private network %q", o.mode)
 }

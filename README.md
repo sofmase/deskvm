@@ -12,7 +12,7 @@ one click instead of a config file.
 - **Networking that works behind VPNs and Zscaler**: gvproxy user-mode networking with a
   Lima-style relay, automatic port forwarding of whatever the guest listens on.
 - **Private networks without touching the guest**: join Tailscale (or Headscale), NetBird,
-  Cloudflare One (WARP), or any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
+  Cloudflare WARP (free) or Cloudflare One, or any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
   Mac; the VM shows up under its own name and is reachable on every port.
 - **Disks** grow with one button, even while running; APFS snapshots and clones are instant.
 - **Shared folders** from the Mac, live, at `/mnt/mac/<name>`.
@@ -41,7 +41,7 @@ deskvm clone NAME NEW
 deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
-deskvm network NAME [off|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
+deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
 deskvm quit
 ```
 

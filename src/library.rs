@@ -425,11 +425,12 @@ fn dump_view(v: &NSView, depth: usize, out: &mut String) {
 }
 
 /// Private networks deskvm-net can join: (vm.conf value, menu title).
-const OVERLAYS: [(&str, &str); 5] = [
+const OVERLAYS: [(&str, &str); 6] = [
     ("", "Off"),
+    ("warp", "Cloudflare WARP (free, no account)"),
     ("tailscale", "Tailscale"),
     ("netbird", "NetBird"),
-    ("cloudflare", "Cloudflare One (WARP)"),
+    ("cloudflare", "Cloudflare One (team)"),
     ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
 ];
 
@@ -445,7 +446,7 @@ fn overlay_default_url(mode: &str) -> &'static str {
 /// Save the private-network choice; the key goes to a 0600 file, never into vm.conf.
 pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&str>) -> Result<(), String> {
     if !OVERLAYS.iter().any(|(k, _)| *k == mode) {
-        return Err(format!("unknown private network {mode:?} (use tailscale, netbird, cloudflare, wireguard or off)"));
+        return Err(format!("unknown private network {mode:?} (use warp, tailscale, netbird, cloudflare, wireguard or off)"));
     }
     if let Some(k) = key {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1112,7 +1113,7 @@ impl Manager {
         let access = if cfg.ssh_port > 0 { format!("127.0.0.1 port {}", cfg.ssh_port) } else { cfg.ip.clone() };
         f.text("SSH", &access);
         if !cfg.overlay.is_empty() {
-            p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(' ').next().unwrap_or("")).unwrap_or("Private"), ""));
+            p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(" (").next().unwrap_or("")).unwrap_or("Private"), ""));
         }
         f.key("Command");
         let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
@@ -1455,10 +1456,8 @@ impl Manager {
         let (url_hint, key_hint) = match mode {
             "tailscale" => ("Tailscale's own server; or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
             "netbird" => ("NetBird's cloud; or your self-hosted server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
-            "cloudflare" => (
-                "Team name (acme for acme.cloudflareaccess.com); empty for free WARP",
-                "After Sign in…: the “Open Cloudflare WARP” link",
-            ),
+            "cloudflare" => ("Team name, e.g. acme", "After Sign in…: the “Open Cloudflare WARP” link"),
+            "warp" => ("Nothing to set up", "No account needed"),
             "wireguard" => ("Not used: the .conf has the server", if has_conf { "Not used: .conf imported" } else { "Not used: import your provider's .conf" }),
             _ => ("", ""),
         };

@@ -1833,6 +1833,14 @@ fn run_gui(start: Option<String>) {
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // The Dock icon (assets/icon.png, drawn by assets/make-icon.swift).
+    {
+        static ICON: &[u8] = include_bytes!("../assets/icon.png");
+        let data = objc2_foundation::NSData::with_bytes(ICON);
+        if let Some(img) = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data) {
+            unsafe { app.setApplicationIconImage(Some(&img)) };
+        }
+    }
     add_menu(&app, mtm);
     let manager = Manager::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*manager)));

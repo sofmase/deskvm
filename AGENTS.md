@@ -112,7 +112,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   window.
 
 ### App
-- `todo` A real `deskvm.app` bundle (Dock, Spotlight, icon) and `deskvm` on PATH.
+- `todo` A real `deskvm.app` bundle (Spotlight, Finder; the icon exists in `assets/`) and
+  `deskvm` on PATH.
 - `todo` Menu bar item (start, stop, open).
 - `todo` Templates gallery (other distros).
 - `todo` Import / export, start at login.
@@ -130,6 +131,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Free WARP is its own choice (`warp`, "Cloudflare WARP (free, no account)"); `cloudflare` is now
+  Cloudflare One (team). The owner's ubuntu VM runs on free WARP (`warp=on`, HTTPS verified).
+- App icon: `assets/icon.png`, drawn by `assets/make-icon.swift`, set as the Dock icon at start.
+  Not seen in the Dock by an agent (screen capture is blocked); the image itself was checked.
 - Free WARP verified on a throwaway VM: guest `cdn-cgi/trace` says `warp=on` with a Cloudflare
   IP (Mac: `warp=off`), ~7 MB/s download, and verified HTTPS works in the guest (the tunnel skips
   the Mac's TLS inspection). Server field defaults: Tailscale `controlplane.tailscale.com`,
