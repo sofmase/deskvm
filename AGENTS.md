@@ -59,7 +59,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Suspend** needs free Mac disk space of about memory + 1 GB; deskvm refuses otherwise.
 - **objc2**: callbacks can fire while an object is still being built (`windowDidResize` during
   `setFrameUsingName`); guard ivars with `get()`, never `unwrap()` there.
-- **This Mac's Go proxy** (corporate Artifactory) blocks very new module versions with 403.
+- **Curated Go proxies** can block very new module versions with 403.
   Pin older ones (Tailscale v1.104.2, NetBird v0.80.0, `golang.org/x/crypto` v0.59.0 worked).
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
@@ -108,13 +108,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   read-only virtiofs share (`deskvm-meta`, `~/vms/<name>/guest/`) via `deskvm-settings.service`;
   older VMs get the hook over SSH. Verified on a throwaway copy: Fast gave 1280×800, KDE scale 1,
   panel 44; Sharp 2560×1600, scale 2, panel 88. glxgears (software): Fast ~94–140 FPS, Sharp
-  ~66–74 FPS at the same window size. Commit 0db9412.
-- KWin compositing and animations off (no GPU). Commit 0715072.
-- 2× cursor and GTK scale (7daf565); KDE panel at 2× height (b204407).
+  ~66–74 FPS at the same window size. Commit ee7038e.
+- KWin compositing and animations off (no GPU). Commit 1b25d47.
+- 2× cursor and GTK scale (72c916e); KDE panel at 2× height (46be188).
 - Suspend/resume (⋯ menu, CLI, on quit), display that follows the window at 2× points,
   remembered window size and full screen, sound (virtio_snd), ⌘ as Ctrl, low-disk warning,
-  clone keeps the MAC on user networking. Commit d48d990.
+  clone keeps the MAC on user networking. Commit 363550c.
 - Library window with sidebar and tabs, snapshots, clones, disk growth, automatic port
-  forwarding, shared folders, CLI for all of it. Commit 3c69275.
+  forwarding, shared folders, CLI for all of it. Commit e1f34eb.
 - First version: VZ manager with gvproxy relay, Cached+Fsync disks, KDE display fit.
-  Commit d522d91.
+  Commit 71dd621.
