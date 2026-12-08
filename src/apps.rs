@@ -1092,10 +1092,15 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
     })
 }
 
+#[derive(Clone)]
 enum Action {
     Launch(String, String),
     Mode(String, bool),
     Refresh(String),
+    Start(String),
+    Stop(String),
+    Show(String),
+    Library,
 }
 
 thread_local! {
@@ -1123,13 +1128,7 @@ define_class!(
         fn apps_action(&self, sender: Option<&AnyObject>) {
             let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
             let tag = item.tag();
-            let action = ACTIONS.with(|a| {
-                a.borrow().get(tag as usize).map(|a| match a {
-                    Action::Launch(v, c) => Action::Launch(v.clone(), c.clone()),
-                    Action::Mode(v, on) => Action::Mode(v.clone(), *on),
-                    Action::Refresh(v) => Action::Refresh(v.clone()),
-                })
-            });
+            let action = ACTIONS.with(|a| a.borrow().get(tag as usize).cloned());
             match action {
                 Some(Action::Launch(vm, cmd)) => {
                     launch(&vm, &cmd);
@@ -1138,6 +1137,37 @@ define_class!(
                 Some(Action::Refresh(vm)) => {
                     INSTALLED.lock().unwrap().remove(&vm);
                     refresh_installed(&vm);
+                }
+                Some(Action::Start(vm)) => {
+                    MANAGER.with(|m| {
+                        if let Some(m) = m.get() {
+                            m.start_vm(&vm);
+                        }
+                    });
+                }
+                Some(Action::Stop(vm)) => {
+                    let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+                    if let Some(w) = w {
+                        w.request_stop();
+                    }
+                }
+                Some(Action::Show(vm)) => {
+                    let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+                    if let Some(w) = w {
+                        if w.apps_mode() {
+                            set_mode(&vm, false, self.mtm());
+                        } else {
+                            w.window().makeKeyAndOrderFront(None);
+                            NSApplication::sharedApplication(self.mtm()).activate();
+                        }
+                    }
+                }
+                Some(Action::Library) => {
+                    MANAGER.with(|m| {
+                        if let Some(m) = m.get() {
+                            m.show_library();
+                        }
+                    });
                 }
                 None => {}
             }
@@ -1182,36 +1212,45 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
-        let vms: Vec<(String, bool)> = MANAGER.with(|m| {
-            let Some(m) = m.get() else { return Vec::new() };
-            let mut v: Vec<(String, bool)> = m
-                .ivars()
+        // Every VM: running ones with their mode and programs, stopped ones with Start.
+        let running: HashMap<String, bool> = MANAGER.with(|m| {
+            let Some(m) = m.get() else { return HashMap::new() };
+            m.ivars()
                 .running
                 .borrow()
                 .iter()
                 .filter(|(_, w)| !is_down(w.raw_state()))
                 .map(|(n, w)| (n.clone(), w.apps_mode()))
-                .collect();
-            v.sort();
-            v
+                .collect()
         });
-        if vms.is_empty() {
-            self.item(menu, "No VM is running", None);
-            return;
+        let all = list_vms();
+        if all.is_empty() {
+            self.item(menu, "No VMs yet", None);
         }
-        for (i, (vm, apps_mode)) in vms.iter().enumerate() {
+        for (i, vm) in all.iter().enumerate() {
             if i > 0 {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
+            let Some(&apps_mode) = running.get(vm) else {
+                self.item(menu, &format!("○ {vm} — stopped"), None);
+                self.item(menu, "Start", Some(Action::Start(vm.clone())));
+                continue;
+            };
             let up = connected(vm);
-            self.item(menu, &format!("{vm} — {}", if *apps_mode { "Apps mode" } else { "Desktop mode" }), None);
-            if *apps_mode {
-                self.item(menu, "Show the desktop   ⌃⌘C", Some(Action::Mode(vm.clone(), false)));
-            } else if up {
-                self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
+            self.item(menu, &format!("● {vm} — {}", if apps_mode { "Apps mode" } else { "Desktop mode" }), None);
+            self.item(menu, if apps_mode { "Show the desktop   ⌃⌘C" } else { "Show window" }, Some(if apps_mode {
+                Action::Mode(vm.clone(), false)
             } else {
-                self.item(menu, "Apps mode: waiting for the guest helper", None);
+                Action::Show(vm.clone())
+            }));
+            if !apps_mode {
+                if up {
+                    self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
+                } else {
+                    self.item(menu, "Apps mode: waiting for the guest helper", None);
+                }
             }
+            self.item(menu, "Shut down", Some(Action::Stop(vm.clone())));
             if !up {
                 continue;
             }
@@ -1237,6 +1276,8 @@ impl AppsMenu {
             self.item(&sub, "Refresh the list", Some(Action::Refresh(vm.clone())));
             open.setSubmenu(Some(&sub));
         }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        self.item(menu, "Open deskvm…", Some(Action::Library));
     }
 }
 
@@ -1245,7 +1286,7 @@ impl AppsMenu {
 pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     let target = AppsMenu::new(mtm);
     let top = NSMenuItem::new(mtm);
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("Apps"));
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("VMs"));
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     top.setSubmenu(Some(&menu));
     bar.addItem(&top);
@@ -1411,4 +1452,30 @@ pub(crate) mod clipboard {
             }
         });
     }
+}
+
+/// The menu-bar menu as text (control command `menu`), so it can be checked without a screen.
+pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
+    let Some(target) = MENUS.with(|m| m.borrow().as_ref().map(|(t, _)| t.clone())) else {
+        return "no menu\n".into();
+    };
+    let menu = NSMenu::new(mtm);
+    target.fill(&menu);
+    fn walk(menu: &NSMenu, depth: usize, out: &mut String) {
+        for i in 0..menu.numberOfItems() {
+            let Some(item) = menu.itemAtIndex(i) else { continue };
+            if item.isSeparatorItem() {
+                out.push_str(&format!("{}---\n", "  ".repeat(depth)));
+                continue;
+            }
+            let state = if item.isEnabled() { "" } else { "  (disabled)" };
+            out.push_str(&format!("{}{}{state}\n", "  ".repeat(depth), item.title()));
+            if let Some(sub) = item.submenu() {
+                walk(&sub, depth + 1, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(&menu, 0, &mut out);
+    out
 }

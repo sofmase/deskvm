@@ -38,7 +38,7 @@ The control socket is `~/vms/.deskvm.sock` (`printf 'cmd args\n' | nc -U ~/vms/.
 Hidden commands for testing: `dump` (every control in the library window with frame, text and
 enabled state: the reliable UI check), `snap` (PNGs of all windows to `~/vms/.snap-*.png`; text
 does not render when the window is on an asleep or secondary display, so prefer `dump`),
-`select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`, `popup KEY N`
+`menu` (the menu-bar menu as text), `select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`, `popup KEY N`
 (choose item N of a pane popup, as a click), `type KEY TEXT` (focus a pane field and type).
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
@@ -153,7 +153,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `tools/restart.sh VM…` = build, shut the VMs down cleanly, quit, install, reopen the app and
   start them. Verified: bundle launched with `open -n --env DESKVM_ROOT=…`, control socket and
   `list`/`quit` work; installed to ~/Applications, `deskvm list` from PATH.
-- `todo` Menu bar item (start, stop, open).
+- `done (2026-12-09)` Menu-bar icon menu (also the **VMs** menu in the menu bar): every VM; stopped →
+  Start; running → mode, Show window, Apps mode switch, Shut down, Open app ▸ (guest programs);
+  Open deskvm…. Control command `menu` prints it as text (verified).
 - `todo` Templates gallery (other distros).
 - `todo` Import / export, start at login.
 - `todo` Verify suspend/resume end to end (needs ~9 GB free on the Mac for an 8 GB VM).

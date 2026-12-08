@@ -2107,6 +2107,12 @@ impl Manager {
 
     // ------------------------------------------------------------------ VMs
 
+    /// Bring the library window to the front (menu-bar menu).
+    pub(crate) fn show_library(&self) {
+        self.window().makeKeyAndOrderFront(None);
+        NSApplication::sharedApplication(self.mtm()).activate();
+    }
+
     pub(crate) fn start_vm(&self, name: &str) -> String {
         let existing = self.ivars().running.borrow().get(name).cloned();
         if let Some(w) = existing {
@@ -2416,6 +2422,7 @@ impl Manager {
             "status" => self.vm_state(&name) + "\n",
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
+            "menu" => apps::dump_menu(self.mtm()),
             "mode" => match line.split_whitespace().nth(2) {
                 Some(m @ ("apps" | "desktop")) => {
                     apps::set_mode(&name, m == "apps", self.mtm());
