@@ -1,0 +1,99 @@
+# Seamless guest apps (Parallels-Coherence-like)
+
+Goal: a Linux app in the VM, a browser first, shows as its own Mac window. No guest desktop,
+standard Mac window controls, sharp on Retina.
+
+## Decisions (with Udi, 2026-12-08)
+
+- **Own bridge, both ends ours.** A small Wayland compositor in the guest (`guest/deskvm-apps`,
+  Rust + Smithay, MIT) and a vsock client in deskvm on the Mac. No third-party Mac apps
+  (Cocoa-Way, Wawona, waypipe-darwin are references only; see the handoff's links).
+  Rejected: a kiosk-style single app on the VM display (cannot do two windows, Dock icons);
+  waypipe + a full Wayland compositor on the Mac (the Mac side must implement all of Wayland,
+  and waypipe versions must match on both ends).
+- **Wayland apps** in the guest; X11 apps later through XWayland. Seamless apps run in their
+  own compositor, beside (not inside) the KDE desktop session.
+- **⌘ acts as Ctrl** (⌘C, ⌘V, ⌘T, ⌘L), Control acts as Meta, as in the deskvm desktop.
+- **No GPU** under VZ: apps render in software into `wl_shm` buffers; the compositor sends only
+  damaged rectangles.
+- Test machine: MacBook Pro Mac16,8 (M4 Pro), macOS 27.2.1. Screen capture is blocked by org
+  policy: UI checks are by eye (owner) and by deskvm's `dump` control command (agents).
+
+## Architecture
+
+```
+ guest (Linux)                                   Mac (deskvm)
+ ┌──────────────────────────────┐   vsock    ┌──────────────────────────────────┐
+ │ firefox ──wayland──┐          │  port 7100 │ AppBridge: VZVirtioSocketListener │
+ │ other app ─────────┤ deskvm-  │◀──────────▶│  one NSWindow per toplevel,       │
+ │                    │ apps     │            │  layer contents from pixels,      │
+ │  (wl_shm buffers)  │ (Smithay)│            │  input + resize back to the guest │
+ └──────────────────────────────┘            └──────────────────────────────────┘
+```
+
+- The guest connects to the host (CID 2) on vsock port **7100** and reconnects if dropped.
+- Popups and menus (`xdg_popup`) are composited into their parent window's image in stage 1
+  (clipped to the parent); separate popup windows come in stage 2.
+- Server-side decorations (`xdg-decoration`): apps draw no title bar; the Mac window frame is
+  the only frame.
+
+## Wire protocol v1
+
+Every message: `u32 len` (bytes after this field), `u16 type`, `u16 reserved (0)`, payload.
+Little-endian. `str` = `u32 byte length` + UTF-8. Sizes in **logical points** unless the field
+says pixels; `scale` converts (pixels = points × scale).
+
+Host → guest
+
+| type | name | payload |
+|---|---|---|
+| 100 | HostHello | `u32 version=1`, `u32 scale` (2 on Retina) |
+| 101 | Configure | `u32 id`, `i32 w`, `i32 h` (points; window content size) |
+| 102 | CloseRequest | `u32 id` (the Mac close button; the app may ask to save) |
+| 103 | Focus | `u32 id`, `u32 focused` (1/0) — keyboard focus follows the key Mac window |
+| 104 | Key | `u32 id`, `u32 evdev keycode`, `u32 pressed` (1/0) |
+| 105 | PointerMove | `u32 id`, `f64 x`, `f64 y` (points, from the window content's top-left) |
+| 106 | Button | `u32 id`, `u32 evdev button` (BTN_LEFT 0x110, RIGHT 0x111, MIDDLE 0x112), `u32 pressed` |
+| 107 | Scroll | `u32 id`, `f64 dx`, `f64 dy` (points; trackpad deltas, positive = content moves up/left) |
+| 108 | Launch | `str command` (run through `sh -c` with this compositor's `WAYLAND_DISPLAY`) |
+| 109 | PointerLeave | `u32 id` |
+
+Guest → host
+
+| type | name | payload |
+|---|---|---|
+| 1 | Hello | `u32 version=1` |
+| 2 | WindowNew | `u32 id`, `i32 w`, `i32 h` (points), `str title`, `str app_id` |
+| 3 | WindowTitle | `u32 id`, `str title` |
+| 4 | Frame | `u32 id`, `u32 buf_w`, `u32 buf_h` (pixels), `u32 n`, then `n` × (`u32 x, y, w, h` in pixels followed immediately by `w*h*4` bytes BGRA8 premultiplied, rows tight) |
+| 5 | WindowClose | `u32 id` (the toplevel is gone) |
+| 6 | SizeHints | `u32 id`, `i32 min_w, min_h, max_w, max_h` (points, 0 = none) |
+| 7 | Cursor | `u32 shape` (0 default, 1 text, 2 pointer, 3 wait, 4 none, 5 resize-ew, 6 resize-ns) |
+
+Rules:
+- The first Frame after WindowNew or a size change covers the whole buffer.
+- The host replies to every Frame implicitly by nothing; the guest paces by the app's
+  `wl_surface.frame` callbacks, sent after the Frame is written to the socket (back-pressure).
+- Key repeat is done by the guest (Wayland clients repeat themselves via `repeat_info`).
+
+## Stages and tester checks
+
+Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):
+1. `deskvm app fed firefox` shows Firefox as its own Mac window, no guest desktop.
+2. Drag, resize, minimise, close with Mac controls; resize re-lays out the page.
+3. Typing in the URL bar works; Hebrew/English switching behaviour recorded. Trackpad scroll.
+4. Sharp text on Retina.
+5. Close and relaunch: no leftover guest process, no orphan Mac window.
+6. Scrolling and YouTube feel, deskvm CPU at idle, recorded.
+
+Stage 2: clipboard (text, then images), two windows, popups as child windows.
+Stage 3: files via virtio-fs, open-with from Finder, `xdg-open` from the guest.
+Stage 4: Dock icons per app, launcher entries, notifications.
+Stage 5: HiDPI polish, multi-monitor, IME, audio, cursor shapes, performance (compression,
+IOSurface).
+
+## Risks
+
+Popups, subsurfaces, clipboard offers, cursor, IME, fractional scale are where per-app bridges
+break. No 3D under VZ: video and WebGL are slow and cost battery. Frames are raw pixels in
+stage 1 (a full Retina frame is 16 MB; damage keeps it small; compression later).
