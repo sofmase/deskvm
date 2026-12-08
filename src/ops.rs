@@ -197,12 +197,25 @@ pub(crate) struct NetStatus {
     pub detail: String,
     pub peers: u32,
     pub search: String,
+    pub paused: bool,
 }
 
 static NET: Mutex<BTreeMap<String, NetStatus>> = Mutex::new(BTreeMap::new());
 
 pub(crate) fn net_status(name: &str) -> Option<NetStatus> {
     NET.lock().unwrap().get(name).cloned()
+}
+
+/// Turn the running VM's private network off or on, right away (no restart).
+pub(crate) fn set_net_paused(cfg: &Config, paused: bool) -> Result<(), String> {
+    let out = net_api(cfg, "/pause", Some(if paused { "1" } else { "0" }))?;
+    if out.trim() != format!("paused={paused}") {
+        return Err(format!("deskvm-net answered {out:?}"));
+    }
+    if let Some(st) = NET.lock().unwrap().get_mut(&cfg.name) {
+        st.paused = paused;
+    }
+    Ok(())
 }
 
 /// Call deskvm-net's API on its unix socket.
@@ -242,6 +255,7 @@ fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
             "detail" => st.detail = v,
             "peers" => st.peers = v.parse().unwrap_or(0),
             "search" => st.search = v,
+            "paused" => st.paused = v == "true",
             _ => {}
         }
     }

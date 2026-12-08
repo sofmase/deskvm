@@ -131,6 +131,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Turn off / Turn on for the private network, live (no restart): deskvm-net `POST /pause`,
+  `-paused` at start, `overlay_paused` in `vm.conf`, CLI `deskvm network NAME pause|resume`.
+  Verified on the owner's VM: `warp=off` while turned off, `warp=on` after.
 - Free WARP is its own choice (`warp`, "Cloudflare WARP (free, no account)"); `cloudflare` is now
   Cloudflare One (team). The owner's ubuntu VM runs on free WARP (`warp=on`, HTTPS verified).
 - App icon: `assets/icon.png`, drawn by `assets/make-icon.swift`, set as the Dock icon at start.

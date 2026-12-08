@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,7 +41,12 @@ type Status struct {
 	Peers   int      `json:"peers"`
 	Detail  string   `json:"detail,omitempty"`
 	Search  string   `json:"search,omitempty"` // DNS suffix for short names (Tailscale MagicDNS)
+	Paused  bool     `json:"paused"`           // turned off: the guest's traffic goes direct
 }
+
+// paused turns the private network off without restarting anything: new connections and DNS
+// lookups go direct while it is set (connections already open finish where they are).
+var paused atomic.Bool
 
 // Overlay is a private network the guest's traffic can go through.
 type Overlay interface {
@@ -88,7 +94,9 @@ func main() {
 	flag.StringVar(&o.wgConfig, "wg-config", "", "WireGuard wg-quick .conf (Surfshark, Mullvad, Proton, your own)")
 	flag.StringVar(&o.logFile, "log-file", "", "log here instead of stderr")
 	flag.StringVar(&o.pidFile, "pid-file", "", "write the process id here")
+	startPaused := flag.Bool("paused", false, "start with the private network turned off")
 	flag.Parse()
+	paused.Store(*startPaused)
 
 	if o.logFile != "" {
 		f, err := os.OpenFile(o.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -163,7 +171,7 @@ func run(o options) error {
 	}
 	var direct net.Dialer
 	forwarder.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if ov != nil {
+		if ov != nil && !paused.Load() {
 			host, _, _ := net.SplitHostPort(address)
 			if ip, err := netip.ParseAddr(host); err == nil && !ip.IsLoopback() && ov.Routes(ip.Unmap()) {
 				return ov.Dial(ctx, network, address)
@@ -172,7 +180,7 @@ func run(o options) error {
 		return direct.DialContext(ctx, network, address)
 	}
 	dns.Overlay = func(name string) ([]net.IPAddr, bool) {
-		if ov == nil {
+		if ov == nil || paused.Load() {
 			return nil, false
 		}
 		return ov.Lookup(name)
@@ -270,6 +278,7 @@ func apiMux(o options, ov Overlay) http.Handler {
 			st = ov.Status()
 			st.Mode = o.mode
 		}
+		st.Paused = paused.Load()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
 	})
@@ -281,8 +290,16 @@ func apiMux(o options, ov Overlay) http.Handler {
 			st.Mode = o.mode
 		}
 		one := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
-		fmt.Fprintf(w, "mode=%s\nstate=%s\nname=%s\nips=%s\nauth_url=%s\nerror=%s\ndetail=%s\npeers=%d\nsearch=%s\n",
-			one(st.Mode), one(st.State), one(st.Name), strings.Join(st.IPs, ","), one(st.AuthURL), one(st.Error), one(st.Detail), st.Peers, one(st.Search))
+		fmt.Fprintf(w, "mode=%s\nstate=%s\nname=%s\nips=%s\nauth_url=%s\nerror=%s\ndetail=%s\npeers=%d\nsearch=%s\npaused=%t\n",
+			one(st.Mode), one(st.State), one(st.Name), strings.Join(st.IPs, ","), one(st.AuthURL), one(st.Error), one(st.Detail), st.Peers, one(st.Search), paused.Load())
+	})
+	// POST /pause with "1" turns the private network off, "0" back on; it answers the new state.
+	mux.HandleFunc("/pause", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			b, _ := io.ReadAll(io.LimitReader(r.Body, 16))
+			paused.Store(strings.TrimSpace(string(b)) == "1")
+		}
+		fmt.Fprintf(w, "paused=%t\n", paused.Load())
 	})
 	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))

@@ -106,6 +106,8 @@ struct Config {
     overlay: String,
     /// Custom control / management server (Headscale, self-hosted NetBird); empty for the default.
     overlay_url: String,
+    /// The private network is turned off: traffic goes direct (switchable while running).
+    overlay_paused: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -160,6 +162,7 @@ impl Config {
             display_scale: if get("display_scale", "2") == "1" { 1 } else { 2 },
             overlay: get("overlay", ""),
             overlay_url: get("overlay_url", ""),
+            overlay_paused: get("overlay_paused", "0") == "1",
             dir,
         })
     }
@@ -171,7 +174,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -190,6 +193,7 @@ impl Config {
             ds = self.display_scale,
             ov = self.overlay,
             ou = self.overlay_url,
+            op = if self.overlay_paused { 1 } else { 0 },
         );
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -596,6 +600,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             display_scale: 2,
             overlay: String::new(),
             overlay_url: String::new(),
+            overlay_paused: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -945,6 +950,9 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
             .arg(wireguard_conf_file(cfg));
         if !cfg.overlay_url.is_empty() {
             cmd.arg("-control-url").arg(&cfg.overlay_url);
+        }
+        if cfg.overlay_paused {
+            cmd.arg("-paused");
         }
     }
     let mut child = cmd

@@ -253,6 +253,11 @@ define_class!(
             self.overlay_form_changed();
         }
 
+        #[unsafe(method(toggleOverlay:))]
+        fn toggle_overlay_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_overlay();
+        }
+
         #[unsafe(method(saveOverlay:))]
         fn save_overlay_action(&self, _sender: Option<&AnyObject>) {
             self.save_overlay();
@@ -463,6 +468,9 @@ pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&
     if mode != cfg.overlay {
         // Another network's identity must not carry over.
         let _ = std::fs::remove_dir_all(cfg.dir.join("overlay-state"));
+    }
+    if mode != cfg.overlay {
+        cfg.overlay_paused = false;
     }
     cfg.overlay = mode.to_string();
     cfg.overlay_url = url.to_string();
@@ -1406,6 +1414,10 @@ impl Manager {
         }
         f.view.addSubview(&pop);
         p.popups.insert("overlay", pop);
+        let toggle = crate::make_button(if cfg.overlay_paused { "Turn on" } else { "Turn off" }, sel!(toggleOverlay:), self, f.mtm);
+        toggle.setFrame(rect(Form::X + LABEL_W + 308.0, f.y - 5.0, 100.0, 28.0));
+        f.view.addSubview(&toggle);
+        p.buttons.insert("ov_toggle", toggle);
         f.y += 32.0;
 
         f.key("Server");
@@ -1479,11 +1491,17 @@ impl Manager {
             f.setEnabled(matches!(mode, "tailscale" | "netbird" | "cloudflare"));
         }
         on("ov_conf", mode == "wireguard");
+        if let Some(b) = p.buttons.get("ov_toggle") {
+            // Only for the network that is saved; a new choice needs Save first.
+            b.setEnabled(!cfg.overlay.is_empty() && mode == cfg.overlay);
+            b.setTitle(&ns(if cfg.overlay_paused { "Turn on" } else { "Turn off" }));
+        }
         let st = ops::net_status(&cfg.name);
         on("ov_signin", st.as_ref().map(|s| !s.auth_url.is_empty()).unwrap_or(false));
         on("ov_copy", st.as_ref().map(|s| s.state == "connected").unwrap_or(false));
         let text = match (&st, cfg.overlay.as_str()) {
             (_, "") => "Off".to_string(),
+            _ if cfg.overlay_paused => "Turned off: the VM uses your Mac's own connection. Turn on to use it again.".to_string(),
             (None, _) if !self.is_up(&cfg.name) => "Connects when the VM starts".into(),
             (None, _) => "Starting…".into(),
             (Some(s), _) if s.mode != cfg.overlay => "Restart the VM to switch networks".into(),
@@ -1515,6 +1533,27 @@ impl Manager {
         if let Some(l) = p.labels.get("ov_status") {
             l.setStringValue(&ns(&text));
         }
+    }
+
+    /// Turn the saved private network off or on. A running VM switches at once.
+    fn toggle_overlay(&self) {
+        let Some(mut cfg) = self.sel_cfg() else { return };
+        if cfg.overlay.is_empty() {
+            return;
+        }
+        let paused = !cfg.overlay_paused;
+        if self.is_up(&cfg.name) {
+            if let Err(e) = ops::set_net_paused(&cfg, paused) {
+                self.alert("Could not switch the private network", &e);
+                return;
+            }
+        }
+        cfg.overlay_paused = paused;
+        if let Err(e) = cfg.save() {
+            self.alert("Could not save", &e.to_string());
+            return;
+        }
+        self.overlay_form_changed();
     }
 
     fn save_overlay(&self) {
@@ -1802,6 +1841,7 @@ impl Manager {
                 set("host", &format!("{} for the disk (sparse; up to {} GB)", gib(cfg.disk_used()), cfg.disk_gib));
                 if !cfg.overlay.is_empty() {
                     let t = match ops::net_status(&cfg.name) {
+                        _ if cfg.overlay_paused => "turned off (Network tab)".to_string(),
                         Some(st) if st.state == "connected" => {
                             if st.name.is_empty() { st.ips.join(", ") } else { format!("{}  ({})", st.name, st.ips.join(", ")) }
                         }
@@ -2335,6 +2375,25 @@ impl Manager {
                         ),
                         None => format!("mode={}\nstate={}\n", if cfg.overlay.is_empty() { "off" } else { &cfg.overlay }, if self.is_up(&name) { "starting" } else { "vm not running" }),
                     };
+                }
+                if matches!(args[0], "pause" | "resume") {
+                    if cfg.overlay.is_empty() {
+                        return "no private network is set\n".into();
+                    }
+                    let paused = args[0] == "pause";
+                    if self.is_up(&name) {
+                        if let Err(e) = ops::set_net_paused(&cfg, paused) {
+                            return e + "\n";
+                        }
+                    }
+                    cfg.overlay_paused = paused;
+                    if let Err(e) = cfg.save() {
+                        return e.to_string() + "\n";
+                    }
+                    if self.sel().as_deref() == Some(&name) {
+                        self.build_pane();
+                    }
+                    return format!("{} {}\n", cfg.overlay, if paused { "turned off" } else { "turned on" });
                 }
                 let mode = if args[0] == "off" { "" } else { args[0] };
                 let mut url = cfg.overlay_url.clone();

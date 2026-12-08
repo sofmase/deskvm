@@ -42,6 +42,7 @@ deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
 deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
+deskvm network NAME pause|resume  turn the private network off or on, at once
 deskvm quit
 ```
 
