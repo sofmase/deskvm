@@ -98,8 +98,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
-- `in progress (2026-12-08)` An original artillery game installed in the VM (separate agent;
-  source in `~/vms/games/`, not in this repo).
+- `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
+  (KDE menu Games → Craterline, `craterline`). Source in `~/vms/games/craterline/`, not in this
+  repo; headless `--selftest` passes.
 
 ## Progress log (newest first)
 
