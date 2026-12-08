@@ -1,0 +1,10 @@
+[package]
+name = "deskvm-apps"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Headless Wayland compositor that streams each guest app window to deskvm on the Mac"
+
+[dependencies]
+smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop"] }
+libc = "0.2"

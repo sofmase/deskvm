@@ -92,6 +92,17 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
+- **deskvm-apps (guest compositor)**: Smithay 0.7.0 builds on Fedora's Rust 1.100 with
+  `default-features = false, features = ["wayland_frontend", "desktop"]` (no renderer features:
+  compositing is our own blit from `RendererSurfaceState` + `shm::with_buffer_contents`).
+  `SurfaceCachedState` lives in `wayland::shell::xdg`, not `compositor`; `delegate_cursor_shape!`
+  needs an (empty) `TabletSeatHandler` impl; the KDE decoration handler takes the
+  `org_kde_kwin_server_decoration::Mode`, the state constructor the `..._manager::Mode`.
+  Firefox (software WebRender) damages whole 512-px tiles even for a blinking caret: the
+  compositor diffs each damaged rect against the last frame and sends only the changed box
+  (caret blink 2 MB → 544 bytes). In the fed VM `connect(AF_VSOCK, CID 2)` fails with ENODEV
+  until the VM has a virtio-socket device. A killed compositor leaves
+  `$XDG_RUNTIME_DIR/<socket>` + `.lock` behind (harmless, reused on next start).
 
 ## Backlog
 
@@ -170,6 +181,23 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   turn banner over the moon, banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+### 2026-12-09
+- Seamless apps, guest half: `guest/deskvm-apps` (Rust, Smithay 0.7.0), headless Wayland
+  compositor speaking wire protocol v1 to the host (vsock CID 2 port 7100, retry every 2 s;
+  `--tcp HOST:PORT`, `--socket-name NAME`, `--verbose` for tests). Globals: compositor,
+  subcompositor, shm, xdg_wm_base (toplevels, popups with grabs, popups kept inside the window),
+  seat (keyboard xkb "us", pointer), output (scale from HostHello), xdg-decoration and KDE
+  server-decoration (forced server-side), data device (stub), viewporter, cursor-shape (→ Cursor).
+  Software compositing at buffer scale, Frames with changed rectangles only, frame callbacks
+  after the Frame is written (16 ms fallback when a commit changed nothing). Build in the VM:
+  `cd /mnt/mac/deskvm/guest/deskvm-apps && CARGO_TARGET_DIR=$HOME/target-apps cargo build --release`.
+  Verified in the fed VM with `tools/fake_host.py` (TCP fake host): foot 11/11 and Firefox 14/14
+  checks (first full Frame, Configure resize → full Frame at the new size, typing a URL loads a
+  local page and the title follows, scroll, right-click menu popup and Escape, reconnect
+  re-announces, CloseRequest → WindowClose and the process exits; PNGs inspected by eye).
+  Not verified: against the real Mac side (the VM has no vsock device yet: ENODEV), two windows,
+  Hebrew layout, XWayland apps.
 
 ### 2026-12-08
 - Fedora 43 added and verified (see Backlog). Library window: Network form hints moved under the
