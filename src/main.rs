@@ -102,6 +102,10 @@ struct Config {
     /// Guest pixels per window point: 2 = Sharp (Retina), 1 = Fast (a quarter of the pixels
     /// to draw; the VM has no GPU, so every pixel costs CPU).
     display_scale: u8,
+    /// Private network the VM joins through deskvm-net: "", "tailscale", "netbird", "wireguard".
+    overlay: String,
+    /// Custom control / management server (Headscale, self-hosted NetBird); empty for the default.
+    overlay_url: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -154,6 +158,8 @@ impl Config {
             pending_hostname: get("pending_hostname", ""),
             fullscreen: get("fullscreen", "0") == "1",
             display_scale: if get("display_scale", "2") == "1" { 1 } else { 2 },
+            overlay: get("overlay", ""),
+            overlay_url: get("overlay_url", ""),
             dir,
         })
     }
@@ -165,7 +171,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -182,6 +188,8 @@ impl Config {
             ph = self.pending_hostname,
             fs = if self.fullscreen { 1 } else { 0 },
             ds = self.display_scale,
+            ov = self.overlay,
+            ou = self.overlay_url,
         );
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -303,6 +311,24 @@ fn next_free_ip() -> String {
 /// User-mode networking (gvproxy): the guest is always 192.168.127.2 behind its own
 /// gvproxy, and SSH reaches it through a forwarded port on 127.0.0.1.
 const USER_NET_IP: &str = "192.168.127.2";
+
+/// deskvm-net (gvproxy's network plus private networks), shipped next to the deskvm binary.
+fn net_helper_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join("deskvm-net");
+    p.exists().then_some(p)
+}
+
+/// Files for the VM's private network.
+pub(crate) fn overlay_key_file(cfg: &Config) -> PathBuf {
+    cfg.dir.join("overlay.key")
+}
+pub(crate) fn wireguard_conf_file(cfg: &Config) -> PathBuf {
+    cfg.dir.join("wireguard.conf")
+}
+pub(crate) fn net_api_socket(cfg: &Config) -> PathBuf {
+    cfg.dir.join("net.sock")
+}
 
 fn gvproxy_path() -> Option<PathBuf> {
     ["/opt/podman/bin/gvproxy", "/opt/homebrew/bin/gvproxy", "/usr/local/bin/gvproxy"]
@@ -568,6 +594,8 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             pending_hostname: String::new(),
             fullscreen: false,
             display_scale: 2,
+            overlay: String::new(),
+            overlay_url: String::new(),
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -879,7 +907,14 @@ fn mac_folders_share(shares: &[Share]) -> Retained<VZDirectoryShare> {
 fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     use std::io::Read;
     use std::os::unix::net::UnixStream;
-    let gv = gvproxy_path().ok_or("gvproxy not found (install Podman or gvproxy)")?;
+    let helper = net_helper_path();
+    if helper.is_none() && !cfg.overlay.is_empty() {
+        return Err(format!("{} needs deskvm-net next to the deskvm binary (run ./build.sh)", cfg.overlay));
+    }
+    let gv = match &helper {
+        Some(h) => h.clone(),
+        None => gvproxy_path().ok_or("gvproxy not found (install Podman or gvproxy)")?,
+    };
     let gv_sock = cfg.dir.join("gv.sock");
     let pid_file = cfg.dir.join("gvproxy.pid");
     if let Ok(pid) = std::fs::read_to_string(&pid_file) {
@@ -891,7 +926,28 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     let _ = std::fs::remove_file(&gv_sock);
     let _ = std::fs::remove_file(cfg.dir.join("vm-net.sock"));
     let _ = std::fs::remove_file(cfg.dir.join("gvapi.sock"));
-    let mut child = Command::new(gv)
+    let mut cmd = Command::new(&gv);
+    if helper.is_some() {
+        let _ = std::fs::remove_file(net_api_socket(cfg));
+        cmd.arg("-api")
+            .arg(format!("unix://{}", net_api_socket(cfg).display()))
+            .arg("-device-mac")
+            .arg(&cfg.mac)
+            .arg("-mode")
+            .arg(if cfg.overlay.is_empty() { "none" } else { &cfg.overlay })
+            .arg("-state")
+            .arg(cfg.dir.join("overlay-state"))
+            .arg("-hostname")
+            .arg(&cfg.name)
+            .arg("-key-file")
+            .arg(overlay_key_file(cfg))
+            .arg("-wg-config")
+            .arg(wireguard_conf_file(cfg));
+        if !cfg.overlay_url.is_empty() {
+            cmd.arg("-control-url").arg(&cfg.overlay_url);
+        }
+    }
+    let mut child = cmd
         .arg("-listen-qemu")
         .arg(format!("unix://{}", gv_sock.display()))
         .arg("-ssh-port")
@@ -906,7 +962,7 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("gvproxy: {e}"))?;
+        .map_err(|e| format!("{}: {e}", gv.display()))?;
     let mut stream = None;
     for _ in 0..100 {
         if let Ok(s) = UnixStream::connect(&gv_sock) {
@@ -1010,7 +1066,7 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
         std::thread::sleep(std::time::Duration::from_millis(200));
         unsafe { libc::close(relay_fd) };
     });
-    vm_log(cfg, "network: gvproxy started (qemu stream relay)");
+    vm_log(cfg, &format!("network: {} started (qemu stream relay){}", gv.file_name().and_then(|n| n.to_str()).unwrap_or("gvproxy"), if cfg.overlay.is_empty() { String::new() } else { format!(", private network: {}", cfg.overlay) }));
     Ok((child, vz_fd))
 }
 
@@ -1948,7 +2004,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {

@@ -22,7 +22,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/library.rs` | `Manager`: the library window (sidebar, header, tabs: Overview, Hardware, Storage, Network, Sharing, Snapshots, Logs), pending-after-shutdown operations, quit flow, control-socket commands. |
 | `src/ops.rs` | Work that is not UI: SSH (`ssh_run`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
-| `net/` | **Work in progress**: `deskvm-net`, a Go replacement for gvproxy with private networks (Tailscale, NetBird, WireGuard). Does not build yet, see Backlog. |
+| `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
 | `build.sh` | Build + codesign (Virtualization.framework requires the entitlement). Signs a copy and moves it, so a running deskvm is safe. |
 | `ROADMAP.md` | Feature comparison with Lima, UTM, Tart, OrbStack. |
@@ -31,8 +31,10 @@ Runtime layout: `~/vms/<name>/` holds `vm.conf`, `disk` (raw, sparse), `efi-vars
 `seed.iso`, `ssh_key`, `console.log`, `deskvm.log`, `gvproxy.log`, `snapshots/<epoch>/`,
 `guest/` (settings the guest reads at boot), `suspended.vzvmsave` (when suspended).
 The control socket is `~/vms/.deskvm.sock` (`printf 'cmd args\n' | nc -U ~/vms/.deskvm.sock`).
-Hidden commands for testing: `snap` (PNGs of all windows to `~/vms/.snap-*.png`), `select NAME`,
-`tab N`, `resize W H` (library window), `resize-vm NAME W H`.
+Hidden commands for testing: `dump` (every control in the library window with frame, text and
+enabled state: the reliable UI check), `snap` (PNGs of all windows to `~/vms/.snap-*.png`; text
+does not render when the window is on an asleep or secondary display, so prefer `dump`),
+`select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`.
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
@@ -61,6 +63,13 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   `setFrameUsingName`); guard ivars with `get()`, never `unwrap()` there.
 - **Curated Go proxies** can block very new module versions with 403.
   Pin older ones (Tailscale v1.104.2, NetBird v0.80.0, `golang.org/x/crypto` v0.59.0 worked).
+- **Private network secrets** live in `<vm>/overlay.key` and `<vm>/wireguard.conf` (0600), never in
+  `vm.conf`. Switching networks deletes `<vm>/overlay-state` (the old identity).
+- **WireGuard full tunnel** (`AllowedIPs = 0.0.0.0/0`): until the server answers, the guest has
+  no internet and no DNS by design (no leak). DNS goes to the `.conf`'s `DNS =` through the tunnel.
+- **Corporate TLS inspection**: HTTPS from the guest fails certificate checks on a Mac behind
+  TLS inspection (Zscaler); that is the network, not deskvm-net (gvproxy behaves the same).
+- **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
 
@@ -69,13 +78,17 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Private networks (`net/`)
-- `in progress (2026-12-08)` **deskvm-net**: Go helper replacing gvproxy; Tailscale (tsnet:
+- `done (2026-12-08)` **deskvm-net**: Go helper replacing gvproxy; Tailscale (tsnet:
   outbound via `Dial`, inbound on any port via the fallback TCP handler, MagicDNS), NetBird
   (embed client: setup key, `ListenTCP` per guest port), WireGuard (wg-quick `.conf`, any
-  provider, e.g. Surfshark, Mullvad, Proton; DNS through the tunnel). Code written in
-  `net/*.go`; `go mod tidy` still fails on proxy-blocked versions: pin `gvisor.dev/gvisor`,
-  `github.com/miekg/dns`, `github.com/onsi/ginkgo/v2` to allowed versions (or drop the vendored
-  tests), keep tailscale v1.104.2 and netbird v0.80.0.
+  provider, e.g. Surfshark, Mullvad, Proton; DNS through the tunnel).
+- `done (2026-12-08)` deskvm side: `vm.conf` keys `overlay`, `overlay_url`; Network tab section
+  (Join, Server, Key, WireGuard .conf…, Sign in…, Copy address, live status); Overview line;
+  CLI `deskvm network NAME [off|tailscale|netbird|wireguard] [--url U] [--key K] [--conf FILE]`.
+- `todo` Verify end to end with real accounts: Tailscale sign-in (got the login URL, not signed
+  in), a NetBird setup key, a real WireGuard provider `.conf` (Surfshark). Needs the owner.
+- `todo` **Trust the Mac's root certificates in the guest** (one checkbox): export the Mac's
+  System keychain roots into the guest's CA store, so HTTPS works behind TLS inspection.
 - `todo` **Cloudflare Zero Trust (WARP)** as a fourth private network (free up to 50 users):
   enroll with the team name, then WireGuard or MASQUE to Cloudflare.
 - `todo` deskvm side: `vm.conf` keys `overlay`, `overlay_url`, key in `overlay.key` (0600);
@@ -100,11 +113,22 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ### Guest
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
   (KDE menu Games → Craterline, `craterline`). Source in `~/vms/games/craterline/`, not in this
-  repo; headless `--selftest` passes.
+  repo; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
+  cheated rounds flagged), Kite / Cinderflow / Blink Flare / Lodestone, teams, day-dusk-night and
+  weather, options screen, Hall of Fame. Known small overlaps: damage number over a tank name,
+  turn banner over the moon, banner says the weather in moon mode.
 
 ## Progress log (newest first)
 
 ### 2026-12-08
+- Private networks: deskvm-net replaces gvproxy (built by `build.sh`). Verified on a throwaway
+  copy VM (`DESKVM_ROOT=~/vms-test`): mode none: guest DHCP/DNS/internet, SSH forward, and an
+  automatic port forward (python http.server on 8765 → 200 on the Mac). Tailscale: reached the
+  control server and showed the sign-in URL (`needs-login`), guest internet still up. WireGuard
+  with a dummy `.conf`: handshakes sent, guest had no internet or DNS (no leak); bad `.conf`
+  rejected by the CLI. Network tab checked with `dump`. Not verified: a signed-in Tailscale,
+  NetBird, a real WireGuard server.
+- Control command `dump` (text view of the library window) and `.snap-pane.png`.
 - Display quality per VM: Sharp (2×) or Fast (1×). The guest applies the scale at boot from a
   read-only virtiofs share (`deskvm-meta`, `~/vms/<name>/guest/`) via `deskvm-settings.service`;
   older VMs get the hook over SSH. Verified on a throwaway copy: Fast gave 1280×800, KDE scale 1,

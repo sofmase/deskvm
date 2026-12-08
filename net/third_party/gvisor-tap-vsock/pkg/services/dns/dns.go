@@ -163,7 +163,8 @@ func (h *dnsHandler) hasAddresses(name string) bool {
 	return err == nil && len(ips) > 0
 }
 
-// Overlay, when set, answers names on the VM's tailnet (MagicDNS) before the host resolver.
+// Overlay, when set, answers names on the VM's private network (MagicDNS, or the WireGuard
+// tunnel's DNS server) before the host resolver.
 var Overlay func(name string) ([]net.IPAddr, bool)
 
 func overlayLookup(name string) ([]net.IPAddr, bool) {

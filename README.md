@@ -11,6 +11,9 @@ one click instead of a config file.
 - **Display** follows the window, sharp (2×) or fast (1×), remembered per VM with full screen.
 - **Networking that works behind VPNs and Zscaler**: gvproxy user-mode networking with a
   Lima-style relay, automatic port forwarding of whatever the guest listens on.
+- **Private networks without touching the guest**: join Tailscale (or Headscale), NetBird, or
+  any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
+  Mac; the VM shows up under its own name and is reachable on every port.
 - **Disks** grow with one button, even while running; APFS snapshots and clones are instant.
 - **Shared folders** from the Mac, live, at `/mnt/mac/<name>`.
 - **Suspend and resume**: quitting saves running VMs' memory; the next start resumes.
@@ -23,8 +26,9 @@ one click instead of a config file.
 ./target/release/deskvm          # opens the library window
 ```
 
-Needs Xcode command line tools, Rust, and `gvproxy` (from Podman or gvisor-tap-vsock) for
-user-mode networking.
+Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net` (in `net/`),
+the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
+gvisor-tap-vsock) if it is installed, without private networks.
 
 ## Command line
 
@@ -37,6 +41,7 @@ deskvm clone NAME NEW
 deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
+deskvm network NAME [off|tailscale|netbird|wireguard] [--url URL] [--key KEY] [--conf FILE]
 deskvm quit
 ```
 

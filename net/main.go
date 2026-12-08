@@ -267,6 +267,17 @@ func apiMux(o options, ov Overlay) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
 	})
+	// The same as key=value lines, for deskvm (no JSON parser needed there).
+	mux.HandleFunc("/status.txt", func(w http.ResponseWriter, _ *http.Request) {
+		st := Status{Mode: o.mode, State: "off"}
+		if ov != nil {
+			st = ov.Status()
+			st.Mode = o.mode
+		}
+		one := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
+		fmt.Fprintf(w, "mode=%s\nstate=%s\nname=%s\nips=%s\nauth_url=%s\nerror=%s\ndetail=%s\npeers=%d\n",
+			one(st.Mode), one(st.State), one(st.Name), strings.Join(st.IPs, ","), one(st.AuthURL), one(st.Error), one(st.Detail), st.Peers)
+	})
 	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 		var ports []uint16

@@ -24,7 +24,8 @@ const (
 )
 
 // Dial, when set, replaces the host dial for outbound connections from the guest
-// (deskvm routes tailnet addresses through an embedded Tailscale or NetBird client).
+// (deskvm routes private-network addresses through an embedded Tailscale, NetBird or
+// WireGuard client).
 var Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 func dialOut(network, address string, timeout time.Duration) (net.Conn, error) {

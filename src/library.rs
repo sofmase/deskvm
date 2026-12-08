@@ -38,6 +38,7 @@ struct Pane {
     fields: HashMap<&'static str, Retained<NSTextField>>,
     sliders: HashMap<&'static str, Retained<NSSlider>>,
     buttons: HashMap<&'static str, Retained<NSButton>>,
+    popups: HashMap<&'static str, Retained<NSPopUpButton>>,
     text: Option<Retained<NSTextView>>,
     /// Shape of list content; when it changes the pane is rebuilt.
     signature: String,
@@ -235,6 +236,41 @@ define_class!(
             }
         }
 
+        #[unsafe(method(overlayModeChanged:))]
+        fn overlay_mode_changed(&self, _sender: Option<&AnyObject>) {
+            self.overlay_form_changed();
+        }
+
+        #[unsafe(method(saveOverlay:))]
+        fn save_overlay_action(&self, _sender: Option<&AnyObject>) {
+            self.save_overlay();
+        }
+
+        #[unsafe(method(importWireguard:))]
+        fn import_wireguard_action(&self, _sender: Option<&AnyObject>) {
+            self.import_wireguard();
+        }
+
+        #[unsafe(method(overlaySignIn:))]
+        fn overlay_sign_in(&self, _sender: Option<&AnyObject>) {
+            if let Some(st) = self.sel().and_then(|n| ops::net_status(&n)) {
+                if !st.auth_url.is_empty() {
+                    let _ = Command::new("open").arg(&st.auth_url).status();
+                }
+            }
+        }
+
+        #[unsafe(method(copyOverlayAddress:))]
+        fn copy_overlay_address(&self, _sender: Option<&AnyObject>) {
+            if let Some(st) = self.sel().and_then(|n| ops::net_status(&n)) {
+                // WireGuard's name is the server; the VM's own address is its tunnel IP.
+                let text = if st.name.is_empty() || st.mode == "wireguard" { st.ips.first().cloned().unwrap_or_default() } else { st.name.clone() };
+                let pb = NSPasteboard::generalPasteboard();
+                pb.clearContents();
+                pb.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString });
+            }
+        }
+
         #[unsafe(method(openPort:))]
         fn open_port(&self, sender: Option<&AnyObject>) {
             if let Some(port) = tag_of(sender) {
@@ -339,6 +375,96 @@ fn bar(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSProgressIndicator> {
 
 fn pct(used: u64, total: u64) -> f64 {
     if total == 0 { 0.0 } else { used as f64 / total as f64 }
+}
+
+fn dump_view(v: &NSView, depth: usize, out: &mut String) {
+    if v.isHidden() {
+        return;
+    }
+    let f = v.frame();
+    let class = v.class().name().to_string_lossy().to_string();
+    let any: &AnyObject = v.as_ref();
+    let mut text = String::new();
+    if let Some(b) = any.downcast_ref::<NSPopUpButton>() {
+        text = format!("[{}]", b.titleOfSelectedItem().map(|t| t.to_string()).unwrap_or_default());
+    } else if let Some(b) = any.downcast_ref::<NSButton>() {
+        text = format!("({}){}", b.title(), if b.isEnabled() { "" } else { " disabled" });
+    } else if let Some(t) = any.downcast_ref::<NSTextField>() {
+        text = format!("\"{}\"{}", t.stringValue(), if t.isEnabled() { "" } else { " disabled" });
+    }
+    let interesting = !text.is_empty() || depth < 3;
+    if interesting {
+        out.push_str(&format!(
+            "{}{} {:.0},{:.0} {:.0}x{:.0} {}\n",
+            "  ".repeat(depth),
+            class,
+            f.origin.x,
+            f.origin.y,
+            f.size.width,
+            f.size.height,
+            text.replace('\n', " ")
+        ));
+    }
+    if text.is_empty() {
+        for c in v.subviews().iter() {
+            dump_view(&c, depth + 1, out);
+        }
+    }
+}
+
+/// Private networks deskvm-net can join: (vm.conf value, menu title).
+const OVERLAYS: [(&str, &str); 4] = [
+    ("", "Off"),
+    ("tailscale", "Tailscale"),
+    ("netbird", "NetBird"),
+    ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
+];
+
+/// Save the private-network choice; the key goes to a 0600 file, never into vm.conf.
+pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&str>) -> Result<(), String> {
+    if !OVERLAYS.iter().any(|(k, _)| *k == mode) {
+        return Err(format!("unknown private network {mode:?} (use tailscale, netbird, wireguard or off)"));
+    }
+    if let Some(k) = key {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(crate::overlay_key_file(cfg))
+            .map_err(|e| e.to_string())?;
+        use std::io::Write;
+        f.write_all(k.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    if mode != cfg.overlay {
+        // Another network's identity must not carry over.
+        let _ = std::fs::remove_dir_all(cfg.dir.join("overlay-state"));
+    }
+    cfg.overlay = mode.to_string();
+    cfg.overlay_url = url.to_string();
+    cfg.save().map_err(|e| e.to_string())
+}
+
+/// Copy a wg-quick configuration into the VM's folder (0600), after a basic check.
+pub(crate) fn import_wireguard_conf(cfg: &Config, path: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let lower = text.to_lowercase();
+    for need in ["[interface]", "privatekey", "address", "[peer]", "publickey", "endpoint"] {
+        if !lower.contains(need) {
+            return Err(format!("{} has no {need}", path.display()));
+        }
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(crate::wireguard_conf_file(cfg))
+        .map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn capitalize(s: &str) -> String {
@@ -963,6 +1089,9 @@ impl Manager {
         f.section("Connect");
         let access = if cfg.ssh_port > 0 { format!("127.0.0.1 port {}", cfg.ssh_port) } else { cfg.ip.clone() };
         f.text("SSH", &access);
+        if !cfg.overlay.is_empty() {
+            p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(' ').next().unwrap_or("")).unwrap_or("Private"), ""));
+        }
         f.key("Command");
         let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
         cmd.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
@@ -1179,6 +1308,7 @@ impl Manager {
             f.text("Internet", "macOS shared network (NAT)");
             f.text("VM address", &cfg.ip);
         }
+        self.pane_private_network(f, p, cfg);
         f.section("Ports");
         let check = unsafe {
             NSButton::checkboxWithTitle_target_action(
@@ -1230,6 +1360,177 @@ impl Manager {
             }
         }
         let _ = p;
+    }
+
+    /// Tailscale, NetBird or WireGuard for this VM, run by deskvm-net on the Mac: nothing to
+    /// install in the guest.
+    fn pane_private_network(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        f.section("Private network");
+        if cfg.network != "user" {
+            f.note("Private networks need the VM's own user-mode network (gvproxy), not macOS NAT.");
+            return;
+        }
+        f.key("Join");
+        let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(f.mtm), rect(Form::X + LABEL_W, f.y - 4.0, 300.0, 26.0), false);
+        for (_, title) in OVERLAYS {
+            pop.addItemWithTitle(&ns(title));
+        }
+        let idx = OVERLAYS.iter().position(|(k, _)| *k == cfg.overlay).unwrap_or(0);
+        pop.selectItemAtIndex(idx as isize);
+        unsafe {
+            pop.setTarget(Some(self));
+            pop.setAction(Some(sel!(overlayModeChanged:)));
+        }
+        f.view.addSubview(&pop);
+        p.popups.insert("overlay", pop);
+        f.y += 32.0;
+
+        f.key("Server");
+        let url = NSTextField::textFieldWithString(&ns(&cfg.overlay_url), f.mtm);
+        url.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 300.0, 22.0));
+        f.view.addSubview(&url);
+        p.fields.insert("ov_url", url);
+        let hint = label("", 11.0, false, true, f.mtm);
+        hint.setFrame(rect(Form::X + LABEL_W + 310.0, f.y + 2.0, 300.0, 14.0));
+        f.view.addSubview(&hint);
+        p.labels.insert("ov_url_hint", hint);
+        f.y += 30.0;
+
+        f.key("Key");
+        let key: Retained<NSTextField> = Retained::into_super(objc2_app_kit::NSSecureTextField::new(f.mtm));
+        key.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 300.0, 22.0));
+        f.view.addSubview(&key);
+        p.fields.insert("ov_key", key);
+        let khint = label("", 11.0, false, true, f.mtm);
+        khint.setFrame(rect(Form::X + LABEL_W + 310.0, f.y + 2.0, 315.0, 14.0));
+        f.view.addSubview(&khint);
+        p.labels.insert("ov_key_hint", khint);
+        f.y += 30.0;
+
+        let b = f.buttons(
+            Form::X + LABEL_W,
+            &[("Save", sel!(saveOverlay:), 0), ("WireGuard .conf…", sel!(importWireguard:), 0), ("Sign in…", sel!(overlaySignIn:), 0), ("Copy address", sel!(copyOverlayAddress:), 0)],
+        );
+        p.buttons.insert("ov_save", b[0].clone());
+        p.buttons.insert("ov_conf", b[1].clone());
+        p.buttons.insert("ov_signin", b[2].clone());
+        p.buttons.insert("ov_copy", b[3].clone());
+        p.labels.insert("ov_status", f.text("Status", ""));
+        f.note("deskvm runs the client on your Mac, so nothing is installed in the VM. The VM appears on your \
+             network under its own name; its servers are reachable there on every port. Changes apply when the VM starts.");
+        drop(b);
+        // Fill hints and button states for the chosen mode.
+        let _ = p;
+    }
+
+    fn overlay_form_changed(&self) {
+        let p = self.ivars().pane.borrow();
+        let Some(cfg) = self.sel_cfg() else { return };
+        let mode = p.popups.get("overlay").map(|x| OVERLAYS[x.indexOfSelectedItem().max(0) as usize].0).unwrap_or("");
+        let has_key = crate::overlay_key_file(&cfg).exists();
+        let has_conf = crate::wireguard_conf_file(&cfg).exists();
+        let (url_hint, key_hint) = match mode {
+            "tailscale" => ("Empty for tailscale.com, or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
+            "netbird" => ("Empty for app.netbird.io, or your own server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
+            "wireguard" => ("Not used: the .conf has the server", if has_conf { "Not used: .conf imported" } else { "Not used: import your provider's .conf" }),
+            _ => ("", ""),
+        };
+        if let Some(l) = p.labels.get("ov_url_hint") {
+            l.setStringValue(&ns(url_hint));
+        }
+        if let Some(l) = p.labels.get("ov_key_hint") {
+            l.setStringValue(&ns(key_hint));
+        }
+        let on = |k: &str, v: bool| {
+            if let Some(b) = p.buttons.get(k) {
+                b.setEnabled(v);
+            }
+        };
+        if let Some(f) = p.fields.get("ov_url") {
+            f.setEnabled(mode == "tailscale" || mode == "netbird");
+        }
+        if let Some(f) = p.fields.get("ov_key") {
+            f.setEnabled(mode == "tailscale" || mode == "netbird");
+        }
+        on("ov_conf", mode == "wireguard");
+        let st = ops::net_status(&cfg.name);
+        on("ov_signin", st.as_ref().map(|s| !s.auth_url.is_empty()).unwrap_or(false));
+        on("ov_copy", st.as_ref().map(|s| s.state == "connected").unwrap_or(false));
+        let text = match (&st, cfg.overlay.as_str()) {
+            (_, "") => "Off".to_string(),
+            (None, _) if !self.is_up(&cfg.name) => "Connects when the VM starts".into(),
+            (None, _) => "Starting…".into(),
+            (Some(s), _) if s.mode != cfg.overlay => "Restart the VM to switch networks".into(),
+            (Some(s), _) => {
+                let mut parts = vec![match s.state.as_str() {
+                    "connected" => "Connected".to_string(),
+                    "needs-login" => "Needs sign-in".into(),
+                    "error" => "Error".into(),
+                    other => capitalize(other),
+                }];
+                if !s.name.is_empty() {
+                    parts.push(s.name.clone());
+                }
+                if !s.ips.is_empty() {
+                    parts.push(s.ips.join(", "));
+                }
+                if s.peers > 0 {
+                    parts.push(format!("{} peers", s.peers));
+                }
+                if !s.detail.is_empty() {
+                    parts.push(s.detail.clone());
+                }
+                if !s.error.is_empty() {
+                    parts.push(s.error.clone());
+                }
+                parts.join("  ·  ")
+            }
+        };
+        if let Some(l) = p.labels.get("ov_status") {
+            l.setStringValue(&ns(&text));
+        }
+    }
+
+    fn save_overlay(&self) {
+        let Some(mut cfg) = self.sel_cfg() else { return };
+        let (mode, url, key) = {
+            let p = self.ivars().pane.borrow();
+            (
+                p.popups.get("overlay").map(|x| OVERLAYS[x.indexOfSelectedItem().max(0) as usize].0).unwrap_or(""),
+                p.fields.get("ov_url").map(|f| f.stringValue().to_string().trim().to_string()).unwrap_or_default(),
+                p.fields.get("ov_key").map(|f| f.stringValue().to_string().trim().to_string()).unwrap_or_default(),
+            )
+        };
+        if mode == "wireguard" && !crate::wireguard_conf_file(&cfg).exists() {
+            self.alert("Import a WireGuard .conf first", "Download a WireGuard configuration from your VPN provider (Surfshark: Manual setup → WireGuard), then choose it with “WireGuard .conf…”.");
+            return;
+        }
+        if let Err(e) = set_overlay(&mut cfg, mode, &url, if key.is_empty() { None } else { Some(&key) }) {
+            self.alert("Could not save", &e);
+            return;
+        }
+        let msg = if self.is_up(&cfg.name) { "Saved. Restart the VM (⋯ → Restart) to connect." } else { "Saved. It connects when the VM starts." };
+        self.build_pane();
+        self.alert("Private network", msg);
+    }
+
+    fn import_wireguard(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setMessage(Some(&ns("Choose your provider's WireGuard configuration (.conf)")));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        match import_wireguard_conf(&cfg, &path) {
+            Ok(()) => {
+                self.overlay_form_changed();
+                self.alert("WireGuard configuration imported", "Choose WireGuard under Join and press Save.");
+            }
+            Err(e) => self.alert("Not a WireGuard configuration", &e),
+        }
     }
 
     fn pane_sharing(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
@@ -1473,6 +1774,18 @@ impl Manager {
                     }
                 }
                 set("host", &format!("{} for the disk (sparse; up to {} GB)", gib(cfg.disk_used()), cfg.disk_gib));
+                if !cfg.overlay.is_empty() {
+                    let t = match ops::net_status(&cfg.name) {
+                        Some(st) if st.state == "connected" => {
+                            if st.name.is_empty() { st.ips.join(", ") } else { format!("{}  ({})", st.name, st.ips.join(", ")) }
+                        }
+                        Some(st) if st.state == "needs-login" => "needs sign-in: Network tab".into(),
+                        Some(st) => st.state.clone(),
+                        None if up => "starting…".into(),
+                        None => "connects when the VM starts".into(),
+                    };
+                    set("overlay", &t);
+                }
             }
             1 => {
                 drop(p);
@@ -1493,6 +1806,11 @@ impl Manager {
                 }
                 set("host", &format!("{} (snapshots share most of it)", gib(cfg.disk_used())));
                 set("free", &gib(ops::host_free_bytes()));
+            }
+            3 => {
+                drop(p);
+                self.overlay_form_changed();
+                return;
             }
             _ => {}
         }
@@ -1980,6 +2298,55 @@ impl Manager {
                 win.setFrame_display(frame, true);
                 "ok\n".into()
             }
+            "network" => {
+                let Ok(mut cfg) = Config::load(&name) else { return format!("no VM named {name}\n") };
+                let args: Vec<&str> = parts.collect();
+                if args.is_empty() {
+                    return match ops::net_status(&name) {
+                        Some(s) => format!(
+                            "mode={}\nstate={}\nname={}\nips={}\nsign_in={}\npeers={}\ndetail={}\nerror={}\n",
+                            s.mode, s.state, s.name, s.ips.join(","), s.auth_url, s.peers, s.detail, s.error
+                        ),
+                        None => format!("mode={}\nstate={}\n", if cfg.overlay.is_empty() { "off" } else { &cfg.overlay }, if self.is_up(&name) { "starting" } else { "vm not running" }),
+                    };
+                }
+                let mode = if args[0] == "off" { "" } else { args[0] };
+                let mut url = cfg.overlay_url.clone();
+                let mut key = None;
+                let mut i = 1;
+                while i < args.len() {
+                    match args[i] {
+                        "--url" if i + 1 < args.len() => {
+                            url = args[i + 1].to_string();
+                            i += 1;
+                        }
+                        "--key" if i + 1 < args.len() => {
+                            key = Some(args[i + 1].to_string());
+                            i += 1;
+                        }
+                        "--conf" if i + 1 < args.len() => {
+                            if let Err(e) = import_wireguard_conf(&cfg, Path::new(args[i + 1])) {
+                                return e + "\n";
+                            }
+                            i += 1;
+                        }
+                        other => return format!("unknown option {other}\n"),
+                    }
+                    i += 1;
+                }
+                if mode == "wireguard" && !crate::wireguard_conf_file(&cfg).exists() {
+                    return "wireguard needs --conf FILE (your provider's wg-quick .conf)\n".into();
+                }
+                match set_overlay(&mut cfg, mode, &url, key.as_deref()) {
+                    Ok(()) => {
+                        if self.sel().as_deref() == Some(&name) {
+                            self.build_pane();
+                        }
+                        if self.is_up(&name) { "saved; restart the VM to connect\n".into() } else { "saved; connects when the VM starts\n".into() }
+                    }
+                    Err(e) => e + "\n",
+                }
+            }
             "display" => {
                 let want = match parts.next() {
                     Some("sharp") => 2u8,
@@ -2018,6 +2385,10 @@ impl Manager {
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
                 }
+                // The detail pane on its own: the window snapshot can miss scroll-view content.
+                if let Some(v) = self.ivars().pane_view.get() {
+                    shots.push((vms_root().join(".snap-pane.png"), Retained::into_super(v.clone())));
+                }
                 for (n, w) in self.ivars().running.borrow().iter() {
                     if let Some(v) = w.window().contentView() {
                         shots.push((vms_root().join(format!(".snap-vm-{n}.png")), v));
@@ -2026,6 +2397,15 @@ impl Manager {
                 let mut out = String::new();
                 for (path, view) in shots {
                     out += &snap_view(&view, &path);
+                }
+                out
+            }
+            "dump" => {
+                // The library window's views as text (class, frame, text, state): a check that
+                // does not depend on the window being drawable.
+                let mut out = String::new();
+                if let Some(v) = self.window().contentView() {
+                    dump_view(&v, 0, &mut out);
                 }
                 out
             }

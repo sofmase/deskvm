@@ -185,6 +185,72 @@ fn parse_stats(text: &str) -> GuestInfo {
     g
 }
 
+/// What deskvm-net reports about the VM's private network.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct NetStatus {
+    pub mode: String,
+    pub state: String,
+    pub name: String,
+    pub ips: Vec<String>,
+    pub auth_url: String,
+    pub error: String,
+    pub detail: String,
+    pub peers: u32,
+}
+
+static NET: Mutex<BTreeMap<String, NetStatus>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn net_status(name: &str) -> Option<NetStatus> {
+    NET.lock().unwrap().get(name).cloned()
+}
+
+/// Call deskvm-net's API on its unix socket.
+fn net_api(cfg: &Config, path: &str, body: Option<&str>) -> Result<String, String> {
+    let sock = crate::net_api_socket(cfg);
+    if !sock.exists() {
+        return Err("no deskvm-net".into());
+    }
+    let mut cmd = Command::new("curl");
+    cmd.args(["-s", "-m", "3", "--unix-socket"]).arg(&sock);
+    if let Some(b) = body {
+        cmd.args(["-X", "POST", "--data-binary", b]);
+    }
+    let out = cmd.arg(format!("http://deskvm{path}")).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("deskvm-net API {path} failed"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
+    let Ok(text) = net_api(cfg, "/status.txt", None) else {
+        NET.lock().unwrap().remove(&cfg.name);
+        return;
+    };
+    let mut st = NetStatus::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.to_string();
+        match k {
+            "mode" => st.mode = v,
+            "state" => st.state = v,
+            "name" => st.name = v,
+            "ips" => st.ips = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
+            "auth_url" => st.auth_url = v,
+            "error" => st.error = v,
+            "detail" => st.detail = v,
+            "peers" => st.peers = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if st.mode == "netbird" {
+        // NetBird listens per port; tell it what the guest serves.
+        let list: Vec<String> = ports.iter().map(|p| p.0.to_string()).collect();
+        let _ = net_api(cfg, "/ports", Some(&list.join(",")));
+    }
+    NET.lock().unwrap().insert(cfg.name.clone(), st);
+}
+
 /// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
 static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -222,6 +288,7 @@ pub(crate) fn start_monitor() {
                 info.updated = Some(Instant::now());
                 if cfg.network == "user" {
                     sync_forwards(&cfg, &info.ports);
+                    refresh_net(&cfg, &info.ports);
                 }
                 if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());
