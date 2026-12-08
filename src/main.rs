@@ -410,6 +410,17 @@ write_files:
       [KScreen][$i]
       ScaleFactor=2
       ScreenScaleFactors=Virtual-1=2;
+  - path: /etc/xdg/kcminputrc
+    content: |
+      # Cursor at 2x, like everything else (KDE scale 2).
+      [Mouse]
+      cursorSize=48
+  - path: /etc/xdg/plasma-workspace/env/deskvm-scale.sh
+    content: |
+      # KDE runs at scale 2; make GTK apps (Firefox) and the cursor match.
+      export GDK_SCALE=2
+      export GDK_DPI_SCALE=0.5
+      export XCURSOR_SIZE=48
   - path: /etc/xdg/kcmfonts
     content: |
       [General]
