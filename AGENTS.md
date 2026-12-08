@@ -21,6 +21,9 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/main.rs` | `Config` (`vm.conf` key=value), cloud-init (`cloud_init`), VZ configuration (`build_configuration`), gvproxy relay (`start_gvproxy`), `VmWindow` (one VM: window, display fit, suspend/resume, lifecycle), CLI. |
 | `src/library.rs` | `Manager`: the library window (sidebar, header, tabs: Overview, Hardware, Storage, Network, Sharing, Snapshots, Logs), pending-after-shutdown operations, quit flow, control-socket commands. |
 | `src/ops.rs` | Work that is not UI: SSH (`ssh_run`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
+| `src/apps.rs` | Seamless guest apps, Mac side: vsock listener on port 7100 (`listen`, after start/resume), protocol v1 codec, one `AppView` NSWindow per guest toplevel (frames → layer contents, newest frame only), keyboard (Mac → evdev, ⌘ = Ctrl, ⌃ = Meta), mouse, scroll, resize, close. Control commands `app NAME COMMAND…`, `apps NAME`. Design and wire protocol: `docs/SEAMLESS-APPS.md`. |
+| `guest/deskvm-apps` | Seamless guest apps, guest side: a Smithay Wayland compositor that sends each toplevel to the Mac. |
+| `tools/fake_guest.py` | Stand-in for the guest compositor (Python, vsock): one test window, logs input. Run it in a VM to test the Mac side alone. |
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |

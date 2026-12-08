@@ -1088,7 +1088,7 @@ impl Manager {
         let keep = {
             let p = self.ivars().pane.borrow();
             let focused = |k: &str| {
-                p.fields.get(k).and_then(|f| f.currentEditor()).map(|ed| unsafe { ed.selectedRange() })
+                p.fields.get(k).and_then(|f| f.currentEditor()).map(|ed| ed.selectedRange())
             };
             (self.ivars().tab.get() == 3).then(|| {
                 (
@@ -1142,7 +1142,7 @@ impl Manager {
                 if let Some(r) = sel {
                     self.window().makeFirstResponder(Some(f));
                     if let Some(ed) = f.currentEditor() {
-                        unsafe { ed.setSelectedRange(r) };
+                        ed.setSelectedRange(r);
                     }
                 }
             }
@@ -2345,6 +2345,8 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
+            "apps" => apps::list(&name),
             "start" => self.start_vm(&name) + "\n",
             "suspend" => match self.ivars().running.borrow().get(&name) {
                 Some(w) => match w.suspend_blocker() {

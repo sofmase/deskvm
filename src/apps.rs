@@ -1,0 +1,896 @@
+//! Seamless guest apps: each Wayland toplevel in the guest becomes its own Mac window.
+//!
+//! The guest compositor (`guest/deskvm-apps`) connects to vsock port 7100. This side accepts the
+//! connection, draws the frames it sends into one NSWindow per toplevel, and sends input, resizes
+//! and close requests back. Wire protocol v1 is in docs/SEAMLESS-APPS.md.
+
+use super::*;
+use objc2_app_kit::{NSCursor, NSTrackingArea, NSTrackingAreaOptions};
+use objc2_core_foundation::CFData;
+use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage};
+use std::collections::HashSet;
+use std::io::Read;
+use std::os::fd::FromRawFd;
+
+pub(crate) const PORT: u32 = 7100;
+const VERSION: u32 = 1;
+
+// Host → guest
+const HOST_HELLO: u16 = 100;
+const CONFIGURE: u16 = 101;
+const CLOSE_REQUEST: u16 = 102;
+const FOCUS: u16 = 103;
+const KEY: u16 = 104;
+const POINTER_MOVE: u16 = 105;
+const BUTTON: u16 = 106;
+const SCROLL: u16 = 107;
+const LAUNCH: u16 = 108;
+const POINTER_LEAVE: u16 = 109;
+
+// Guest → host
+const HELLO: u16 = 1;
+const WINDOW_NEW: u16 = 2;
+const WINDOW_TITLE: u16 = 3;
+const FRAME: u16 = 4;
+const WINDOW_CLOSE: u16 = 5;
+const SIZE_HINTS: u16 = 6;
+const CURSOR: u16 = 7;
+
+// ------------------------------------------------------------------ codec
+
+/// One outgoing message: header plus payload.
+pub(crate) struct Out(Vec<u8>);
+
+impl Out {
+    fn new(kind: u16) -> Self {
+        let mut v = Vec::with_capacity(32);
+        v.extend_from_slice(&[0; 4]);
+        v.extend_from_slice(&kind.to_le_bytes());
+        v.extend_from_slice(&0u16.to_le_bytes());
+        Out(v)
+    }
+    fn u32(mut self, x: u32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn i32(mut self, x: i32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn f64(mut self, x: f64) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn str(mut self, s: &str) -> Self {
+        self.0.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        self.0.extend_from_slice(s.as_bytes());
+        self
+    }
+    fn done(mut self) -> Vec<u8> {
+        let len = (self.0.len() - 4) as u32;
+        self.0[..4].copy_from_slice(&len.to_le_bytes());
+        self.0
+    }
+}
+
+/// Reads fields from one incoming payload; running short yields zeros, which the caller ignores.
+struct In<'a>(&'a [u8]);
+
+impl In<'_> {
+    fn u32(&mut self) -> u32 {
+        if self.0.len() < 4 {
+            self.0 = &[];
+            return 0;
+        }
+        let (a, b) = self.0.split_at(4);
+        self.0 = b;
+        u32::from_le_bytes(a.try_into().unwrap())
+    }
+    fn i32(&mut self) -> i32 {
+        self.u32() as i32
+    }
+    fn str(&mut self) -> String {
+        let n = (self.u32() as usize).min(self.0.len());
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        String::from_utf8_lossy(a).into_owned()
+    }
+}
+
+// ------------------------------------------------------------------ messages to the main thread
+
+enum Msg {
+    New { id: u32, w: i32, h: i32, title: String, app_id: String },
+    Title { id: u32, title: String },
+    /// A new frame for this window is waiting in `LATEST`.
+    Image { id: u32 },
+    Close { id: u32 },
+    Hints { id: u32, min: (i32, i32), max: (i32, i32) },
+    Cursor(u32),
+    Gone,
+}
+
+/// A finished frame, made on the reader thread and shown on the main thread.
+struct Image(objc2_core_foundation::CFRetained<CGImage>);
+// SAFETY: a CGImage is immutable once made and CoreGraphics allows using it from any thread.
+unsafe impl Send for Image {}
+
+/// The newest frame per (connection, window). Only the newest is shown, so a busy main thread
+/// skips frames instead of queueing them (each is a full copy of the window's pixels).
+static LATEST: std::sync::LazyLock<Mutex<HashMap<(u64, u32), Image>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The guest's pixels for one window, kept so damage can be applied to the last frame.
+struct Pixels {
+    w: usize,
+    h: usize,
+    buf: Vec<u8>,
+}
+
+fn reader(conn: u64, mut stream: std::fs::File) {
+    let mut pixels: HashMap<u32, Pixels> = HashMap::new();
+    let mut head = [0u8; 8];
+    let mut body = Vec::new();
+    let space = CGColorSpace::new_device_rgb();
+    loop {
+        if stream.read_exact(&mut head).is_err() {
+            break;
+        }
+        let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        let kind = u16::from_le_bytes(head[4..6].try_into().unwrap());
+        if len < 4 || len > 512 << 20 {
+            break;
+        }
+        body.resize(len - 4, 0);
+        if stream.read_exact(&mut body).is_err() {
+            break;
+        }
+        let mut r = In(&body);
+        let msg = match kind {
+            HELLO => continue,
+            WINDOW_NEW => {
+                let id = r.u32();
+                let (w, h) = (r.i32(), r.i32());
+                Msg::New { id, w, h, title: r.str(), app_id: r.str() }
+            }
+            WINDOW_TITLE => Msg::Title { id: r.u32(), title: r.str() },
+            FRAME => {
+                let id = r.u32();
+                let (bw, bh, n) = (r.u32() as usize, r.u32() as usize, r.u32());
+                if bw == 0 || bh == 0 || bw > 16384 || bh > 16384 {
+                    continue;
+                }
+                let p = pixels.entry(id).or_insert(Pixels { w: 0, h: 0, buf: Vec::new() });
+                if p.w != bw || p.h != bh {
+                    *p = Pixels { w: bw, h: bh, buf: vec![0; bw * bh * 4] };
+                }
+                for _ in 0..n {
+                    let (x, y, w, h) = (r.u32() as usize, r.u32() as usize, r.u32() as usize, r.u32() as usize);
+                    let size = w * h * 4;
+                    if r.0.len() < size {
+                        break;
+                    }
+                    let (data, rest) = r.0.split_at(size);
+                    r.0 = rest;
+                    // Clip to the buffer; a rect past the edge would be a guest bug.
+                    let cw = w.min(bw.saturating_sub(x));
+                    for row in 0..h.min(bh.saturating_sub(y)) {
+                        let dst = ((y + row) * bw + x) * 4;
+                        p.buf[dst..dst + cw * 4].copy_from_slice(&data[row * w * 4..row * w * 4 + cw * 4]);
+                    }
+                }
+                let data = CFData::from_bytes(&p.buf);
+                let Some(provider) = CGDataProvider::with_cf_data(Some(&data)) else { continue };
+                // BGRA in memory = 32-bit little-endian ARGB, premultiplied.
+                let info = CGBitmapInfo(2 | (2 << 12));
+                let image = unsafe {
+                    CGImage::new(
+                        bw,
+                        bh,
+                        8,
+                        32,
+                        bw * 4,
+                        space.as_deref(),
+                        info,
+                        Some(&provider),
+                        std::ptr::null(),
+                        false,
+                        CGColorRenderingIntent::RenderingIntentDefault,
+                    )
+                };
+                let Some(image) = image else { continue };
+                if LATEST.lock().unwrap().insert((conn, id), Image(image)).is_some() {
+                    continue; // the main thread has not shown the previous one yet
+                }
+                Msg::Image { id }
+            }
+            WINDOW_CLOSE => {
+                let id = r.u32();
+                pixels.remove(&id);
+                Msg::Close { id }
+            }
+            SIZE_HINTS => {
+                let id = r.u32();
+                let min = (r.i32(), r.i32());
+                Msg::Hints { id, min, max: (r.i32(), r.i32()) }
+            }
+            CURSOR => Msg::Cursor(r.u32()),
+            _ => continue,
+        };
+        DispatchQueue::main().exec_async(move || on_main(conn, msg));
+    }
+    DispatchQueue::main().exec_async(move || on_main(conn, Msg::Gone));
+}
+
+fn writer(mut stream: std::fs::File, rx: mpsc::Receiver<Vec<u8>>) {
+    while let Ok(m) = rx.recv() {
+        if stream.write_all(&m).is_err() {
+            break;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ main-thread state
+
+struct Conn {
+    vm: String,
+    tx: mpsc::Sender<Vec<u8>>,
+    _socket: Retained<VZVirtioSocketConnection>,
+    windows: BTreeMap<u32, Retained<AppView>>,
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    conns: HashMap<u64, Conn>,
+    /// The live connection of each VM (the guest reconnects after a restart).
+    by_vm: HashMap<String, u64>,
+    listeners: HashMap<String, (Retained<VZVirtioSocketListener>, Retained<Listener>)>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn on_main(conn: u64, msg: Msg) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    // Windows are closed after the borrow ends: closing calls back into the window delegate.
+    let mut closing: Vec<Retained<AppView>> = Vec::new();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Msg::Gone = msg {
+            LATEST.lock().unwrap().retain(|k, _| k.0 != conn);
+            if let Some(c) = s.conns.remove(&conn) {
+                if s.by_vm.get(&c.vm) == Some(&conn) {
+                    s.by_vm.remove(&c.vm);
+                }
+                closing.extend(c.windows.into_values());
+            }
+            return;
+        }
+        let Some(c) = s.conns.get_mut(&conn) else { return };
+        match msg {
+            Msg::New { id, w, h, title, app_id } => {
+                let view = AppView::new(&c.vm, id, c.tx.clone(), mtm);
+                view.open(w, h, &title, &app_id, c.windows.len());
+                if let Some(old) = c.windows.insert(id, view) {
+                    closing.push(old);
+                }
+            }
+            Msg::Title { id, title } => {
+                if let Some(v) = c.windows.get(&id) {
+                    v.window().setTitle(&ns(&title));
+                }
+            }
+            Msg::Image { id } => {
+                let image = LATEST.lock().unwrap().remove(&(conn, id));
+                if let (Some(v), Some(image)) = (c.windows.get(&id), image) {
+                    v.show_image(&image.0);
+                }
+            }
+            Msg::Close { id } => closing.extend(c.windows.remove(&id)),
+            Msg::Hints { id, min, max } => {
+                if let Some(v) = c.windows.get(&id) {
+                    let w = v.window();
+                    w.setContentMinSize(NSSize::new(min.0.max(120) as f64, min.1.max(80) as f64));
+                    let big = 100_000.0;
+                    let mw = if max.0 > 0 { max.0 as f64 } else { big };
+                    let mh = if max.1 > 0 { max.1 as f64 } else { big };
+                    w.setContentMaxSize(NSSize::new(mw, mh));
+                }
+            }
+            Msg::Cursor(shape) => {
+                let key = c.windows.values().any(|v| v.window().isKeyWindow());
+                if key {
+                    set_cursor(shape);
+                }
+            }
+            Msg::Gone => unreachable!(),
+        }
+    });
+    closing.into_iter().for_each(dispose);
+}
+
+/// Close a window for good and break the view ↔ window cycle.
+fn dispose(v: Retained<AppView>) {
+    v.ivars().closed.set(true);
+    let w = v.window();
+    w.close();
+    w.setDelegate(None);
+    w.setContentView(None);
+}
+
+fn set_cursor(shape: u32) {
+    let c = match shape {
+        1 => NSCursor::IBeamCursor(),
+        2 => NSCursor::pointingHandCursor(),
+        5 => NSCursor::columnResizeCursor(),
+        6 => NSCursor::rowResizeCursor(),
+        _ => NSCursor::arrowCursor(),
+    };
+    c.set();
+}
+
+/// Listen for the guest's compositor. Called once the VM has started or resumed.
+pub(crate) fn listen(vm: &VZVirtualMachine, name: &str, mtm: MainThreadMarker) {
+    let devices = unsafe { vm.socketDevices() };
+    let Some(dev) = devices.firstObject() else { return };
+    let Ok(dev) = dev.downcast::<VZVirtioSocketDevice>() else { return };
+    let delegate = Listener::new(name, mtm);
+    let listener = unsafe { VZVirtioSocketListener::new() };
+    unsafe {
+        listener.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        dev.setSocketListener_forPort(&listener, PORT);
+    }
+    STATE.with(|s| s.borrow_mut().listeners.insert(name.to_string(), (listener, delegate)));
+}
+
+/// The VM stopped: close its app windows.
+pub(crate) fn vm_stopped(name: &str) {
+    let mut closing = Vec::new();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.listeners.remove(name);
+        if let Some(id) = s.by_vm.remove(name) {
+            if let Some(c) = s.conns.remove(&id) {
+                closing.extend(c.windows.into_values());
+            }
+        }
+    });
+    closing.into_iter().for_each(dispose);
+}
+
+/// `app NAME COMMAND…`: start a program in the guest's seamless compositor.
+pub(crate) fn launch(name: &str, command: &str) -> String {
+    if command.trim().is_empty() {
+        return "usage: app NAME COMMAND…\n".into();
+    }
+    STATE.with(|s| {
+        let s = s.borrow();
+        match s.by_vm.get(name).and_then(|id| s.conns.get(id)) {
+            Some(c) => {
+                let _ = c.tx.send(Out::new(LAUNCH).str(command).done());
+                format!("launched in {name}: {command}\n")
+            }
+            None if s.listeners.contains_key(name) => {
+                format!("{name}: guest apps are not connected yet (deskvm-apps not running in the guest)\n")
+            }
+            None => format!("{name} is not running\n"),
+        }
+    })
+}
+
+/// `apps NAME`: the guest app windows open on the Mac.
+pub(crate) fn list(name: &str) -> String {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(c) = s.by_vm.get(name).and_then(|id| s.conns.get(id)) else {
+            return format!("{name}: not connected\n");
+        };
+        let mut out = format!("{name}: connected, {} window(s)\n", c.windows.len());
+        for (id, v) in &c.windows {
+            let w = v.window();
+            let f = w.contentRectForFrameRect(w.frame());
+            out += &format!(
+                "{id}\t{}x{}\t{}{}\n",
+                f.size.width as i32,
+                f.size.height as i32,
+                w.title(),
+                if w.isKeyWindow() { "\t(key)" } else { "" }
+            );
+        }
+        out
+    })
+}
+
+fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
+    let fd = unsafe { socket.fileDescriptor() };
+    if fd < 0 {
+        return false;
+    }
+    let (r, w) = unsafe { (libc::dup(fd), libc::dup(fd)) };
+    if r < 0 || w < 0 {
+        return false;
+    }
+    let (rf, wf) = unsafe { (std::fs::File::from_raw_fd(r), std::fs::File::from_raw_fd(w)) };
+    let (tx, rx) = mpsc::channel();
+    let scale = NSScreen_main_scale();
+    let _ = tx.send(Out::new(HOST_HELLO).u32(VERSION).u32(scale).done());
+    let mut old = Vec::new();
+    let id = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.next += 1;
+        let id = s.next;
+        // A new connection replaces the VM's old one (the guest restarted its compositor).
+        if let Some(prev) = s.by_vm.insert(vm.clone(), id) {
+            if let Some(c) = s.conns.remove(&prev) {
+                old.extend(c.windows.into_values());
+            }
+        }
+        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new() });
+        id
+    });
+    old.into_iter().for_each(dispose);
+    std::thread::spawn(move || writer(wf, rx));
+    std::thread::spawn(move || reader(id, rf));
+    true
+}
+
+#[allow(non_snake_case)]
+fn NSScreen_main_scale() -> u32 {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.backingScaleFactor().round() as u32).unwrap_or(2).max(1)
+}
+
+// ------------------------------------------------------------------ the vsock listener
+
+pub(crate) struct ListenerIvars {
+    vm: String,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DeskVMAppsListener"]
+    #[ivars = ListenerIvars]
+    pub(crate) struct Listener;
+
+    unsafe impl NSObjectProtocol for Listener {}
+
+    unsafe impl VZVirtioSocketListenerDelegate for Listener {
+        #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
+        fn should_accept(
+            &self,
+            _l: &VZVirtioSocketListener,
+            connection: &VZVirtioSocketConnection,
+            _d: &VZVirtioSocketDevice,
+        ) -> bool {
+            accept(self.ivars().vm.clone(), connection.retain())
+        }
+    }
+);
+
+impl Listener {
+    fn new(vm: &str, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ListenerIvars { vm: vm.to_string() });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+// ------------------------------------------------------------------ one app window
+
+pub(crate) struct AppIvars {
+    vm: String,
+    id: u32,
+    tx: mpsc::Sender<Vec<u8>>,
+    window: OnceCell<Retained<NSWindow>>,
+    /// Keys we sent as pressed (evdev codes), released again when focus leaves.
+    pressed: RefCell<HashSet<u32>>,
+    /// Device-dependent modifier bits last seen, to tell which modifier changed.
+    mods: Cell<usize>,
+    /// The guest closed this window (or the connection went): don't ask it again.
+    closed: Cell<bool>,
+    /// Last size sent in a Configure, to skip repeats.
+    size: Cell<(i32, i32)>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DeskVMAppView"]
+    #[ivars = AppIvars]
+    pub(crate) struct AppView;
+
+    unsafe impl NSObjectProtocol for AppView {}
+
+    unsafe impl NSWindowDelegate for AppView {
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _w: &NSWindow) -> objc2::runtime::Bool {
+            if self.ivars().closed.get() {
+                return objc2::runtime::Bool::YES;
+            }
+            // The app decides (it may ask to save); the window goes when the guest says so.
+            self.send(Out::new(CLOSE_REQUEST).u32(self.ivars().id));
+            objc2::runtime::Bool::NO
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, _n: &NSNotification) {
+            self.configure();
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn did_become_key(&self, _n: &NSNotification) {
+            self.mods_reset();
+            self.send(Out::new(FOCUS).u32(self.ivars().id).u32(1));
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn did_resign_key(&self, _n: &NSNotification) {
+            self.release_all();
+            self.send(Out::new(FOCUS).u32(self.ivars().id).u32(0));
+        }
+    }
+
+    impl AppView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            self.key(e, true);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, e: &NSEvent) {
+            self.key(e, false);
+        }
+
+        /// ⌘ and ⌃ combinations arrive here before the menu sees them; they go to the guest.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, e: &NSEvent) -> objc2::runtime::Bool {
+            let me = self as *const Self as *const u8;
+            let key = self.window().isKeyWindow()
+                && self.window().firstResponder().is_some_and(|r| Retained::as_ptr(&r) as *const u8 == me);
+            // ⌘` cycles Mac windows.
+            if !key || e.keyCode() == 0x32 {
+                return objc2::runtime::Bool::NO;
+            }
+            self.key(e, true);
+            objc2::runtime::Bool::YES
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, e: &NSEvent) {
+            self.modifiers(e.modifierFlags().0);
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            self.pointer(e);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) {
+            self.pointer(e);
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, e: &NSEvent) {
+            self.pointer(e);
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, e: &NSEvent) {
+            self.pointer(e);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.send(Out::new(POINTER_LEAVE).u32(self.ivars().id));
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            self.button(e, 0x110, true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) {
+            self.button(e, 0x110, false);
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, e: &NSEvent) {
+            self.button(e, 0x111, true);
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, e: &NSEvent) {
+            self.button(e, 0x111, false);
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, e: &NSEvent) {
+            self.button(e, 0x112, true);
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, e: &NSEvent) {
+            self.button(e, 0x112, false);
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            self.pointer(e);
+            let (mut dx, mut dy) = (e.scrollingDeltaX(), e.scrollingDeltaY());
+            if !e.hasPreciseScrollingDeltas() {
+                // A mouse wheel reports lines.
+                dx *= 10.0;
+                dy *= 10.0;
+            }
+            if dx != 0.0 || dy != 0.0 {
+                // Mac deltas are positive when content moves down/right; the wire is the opposite.
+                self.send(Out::new(SCROLL).u32(self.ivars().id).f64(-dx).f64(-dy));
+            }
+        }
+    }
+);
+
+impl AppView {
+    fn new(vm: &str, id: u32, tx: mpsc::Sender<Vec<u8>>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(AppIvars {
+            vm: vm.to_string(),
+            id,
+            tx,
+            window: OnceCell::new(),
+            pressed: RefCell::new(HashSet::new()),
+            mods: Cell::new(0),
+            closed: Cell::new(false),
+            size: Cell::new((0, 0)),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn window(&self) -> &NSWindow {
+        self.ivars().window.get().expect("window")
+    }
+
+    fn send(&self, m: Out) {
+        let _ = self.ivars().tx.send(m.done());
+    }
+
+    fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize) {
+        let mtm = self.mtm();
+        let (w, h) = (w.clamp(200, 4000) as f64, h.clamp(150, 3000) as f64);
+        let style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable;
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let label = if title.is_empty() { app_id } else { title };
+        window.setTitle(&ns(label));
+        window.setContentView(Some(self));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        window.setAcceptsMouseMovedEvents(true);
+        window.center();
+        if nth > 0 {
+            let f = window.frame();
+            window.setFrameTopLeftPoint(NSPoint::new(f.origin.x + 28.0 * nth as f64, f.origin.y + f.size.height - 28.0 * nth as f64));
+        }
+        self.setWantsLayer(true);
+        unsafe {
+            let layer: *mut AnyObject = msg_send![self, layer];
+            if let Some(layer) = layer.as_ref() {
+                let gravity = ns("topLeft");
+                let _: () = msg_send![layer, setContentsGravity: &*gravity];
+                let _: () = msg_send![layer, setContentsScale: window.backingScaleFactor()];
+            }
+        }
+        let opts = NSTrackingAreaOptions::from_bits_retain(0x01 | 0x02 | 0x80 | 0x200);
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                opts,
+                Some(self),
+                None,
+            )
+        };
+        self.addTrackingArea(&area);
+        let _ = self.ivars().window.set(window.clone());
+        self.ivars().size.set((w as i32, h as i32));
+        window.makeKeyAndOrderFront(None);
+        window.makeFirstResponder(Some(self));
+        NSApplication::sharedApplication(mtm).activate();
+        vm_log_name(&self.ivars().vm, &format!("app window {}: {label}", self.ivars().id));
+    }
+
+    fn show_image(&self, image: &CGImage) {
+        unsafe {
+            let layer: *mut AnyObject = msg_send![self, layer];
+            if let Some(layer) = layer.as_ref() {
+                let _: () = msg_send![layer, setContentsScale: self.window().backingScaleFactor()];
+                let _: () = msg_send![layer, setContents: image as *const CGImage as *const AnyObject];
+            }
+        }
+    }
+
+    /// Tell the guest the content size after a Mac resize.
+    fn configure(&self) {
+        let Some(w) = self.ivars().window.get() else { return };
+        let r = w.contentRectForFrameRect(w.frame());
+        let size = (r.size.width.round() as i32, r.size.height.round() as i32);
+        if size != self.ivars().size.replace(size) {
+            self.send(Out::new(CONFIGURE).u32(self.ivars().id).i32(size.0).i32(size.1));
+        }
+    }
+
+    fn pointer(&self, e: &NSEvent) {
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        self.send(Out::new(POINTER_MOVE).u32(self.ivars().id).f64(p.x).f64(p.y));
+    }
+
+    fn button(&self, e: &NSEvent, code: u32, pressed: bool) {
+        self.pointer(e);
+        self.send(Out::new(BUTTON).u32(self.ivars().id).u32(code).u32(pressed as u32));
+    }
+
+    fn send_key(&self, code: u32, pressed: bool) {
+        self.send(Out::new(KEY).u32(self.ivars().id).u32(code).u32(pressed as u32));
+    }
+
+    fn key(&self, e: &NSEvent, down: bool) {
+        let Some(code) = evdev_key(e.keyCode()) else { return };
+        if down {
+            // The guest repeats keys itself.
+            if e.isARepeat() {
+                return;
+            }
+            self.send_key(code, true);
+            // macOS sends no key-up for a key pressed while ⌘ is held: release it right away.
+            if e.modifierFlags().contains(NSEventModifierFlags::Command) {
+                self.send_key(code, false);
+            } else {
+                self.ivars().pressed.borrow_mut().insert(code);
+            }
+        } else if self.ivars().pressed.borrow_mut().remove(&code) {
+            self.send_key(code, false);
+        }
+    }
+
+    /// Modifier keys, from the device-dependent bits so left and right are told apart.
+    /// ⌘ is Ctrl in the guest and ⌃ is Meta (Super).
+    fn modifiers(&self, flags: usize) {
+        const MAP: [(usize, u32); 8] = [
+            (0x02, 42),   // left shift
+            (0x04, 54),   // right shift
+            (0x01, 125),  // left control → left meta
+            (0x2000, 126), // right control → right meta
+            (0x20, 56),   // left option → left alt
+            (0x40, 100),  // right option → right alt (AltGr)
+            (0x08, 29),   // left command → left ctrl
+            (0x10, 97),   // right command → right ctrl
+        ];
+        let old = self.ivars().mods.replace(flags);
+        for (bit, code) in MAP {
+            let (was, is) = (old & bit != 0, flags & bit != 0);
+            if was != is {
+                self.send_key(code, is);
+            }
+        }
+        // Caps Lock reports its state, not the key: tap it when the state changes.
+        let caps = 1 << 16;
+        if (old ^ flags) & caps != 0 {
+            self.send_key(58, true);
+            self.send_key(58, false);
+        }
+    }
+
+    /// When this window gains focus, press the modifiers already held (they went down elsewhere,
+    /// e.g. ⌘ during ⌘-Tab), so the guest's state matches the keyboard.
+    fn mods_reset(&self) {
+        let now = NSEvent::modifierFlags_class().0;
+        self.ivars().mods.set(now & (1 << 16));
+        self.modifiers(now);
+    }
+
+    fn release_all(&self) {
+        let keys: Vec<u32> = self.ivars().pressed.borrow_mut().drain().collect();
+        for k in keys {
+            self.send_key(k, false);
+        }
+        let mods = self.ivars().mods.get();
+        self.modifiers(mods & (1 << 16));
+    }
+}
+
+fn vm_log_name(vm: &str, msg: &str) {
+    if let Ok(cfg) = Config::load(vm) {
+        vm_log(&cfg, msg);
+    }
+}
+
+/// Mac virtual key code → Linux evdev key code. ⌘/⌃ are mapped in `modifiers`, not here.
+fn evdev_key(kc: u16) -> Option<u32> {
+    Some(match kc {
+        0x00 => 30, 0x01 => 31, 0x02 => 32, 0x03 => 33, 0x04 => 35, 0x05 => 34, 0x06 => 44,
+        0x07 => 45, 0x08 => 46, 0x09 => 47, 0x0A => 86, 0x0B => 48, 0x0C => 16, 0x0D => 17,
+        0x0E => 18, 0x0F => 19, 0x10 => 21, 0x11 => 20, 0x12 => 2, 0x13 => 3, 0x14 => 4,
+        0x15 => 5, 0x16 => 7, 0x17 => 6, 0x18 => 13, 0x19 => 10, 0x1A => 8, 0x1B => 12,
+        0x1C => 9, 0x1D => 11, 0x1E => 27, 0x1F => 24, 0x20 => 22, 0x21 => 26, 0x22 => 23,
+        0x23 => 25, 0x24 => 28, 0x25 => 38, 0x26 => 36, 0x27 => 40, 0x28 => 37, 0x29 => 39,
+        0x2A => 43, 0x2B => 51, 0x2C => 53, 0x2D => 49, 0x2E => 50, 0x2F => 52, 0x30 => 15,
+        0x31 => 57, 0x32 => 41, 0x33 => 14, 0x35 => 1,
+        0x40 => 187, 0x41 => 83, 0x43 => 55, 0x45 => 78, 0x47 => 69, 0x48 => 115, 0x49 => 114,
+        0x4A => 113, 0x4B => 98, 0x4C => 96, 0x4E => 74, 0x4F => 188, 0x50 => 189, 0x51 => 117,
+        0x52 => 82, 0x53 => 79, 0x54 => 80, 0x55 => 81, 0x56 => 75, 0x57 => 76, 0x58 => 77,
+        0x59 => 71, 0x5A => 190, 0x5B => 72, 0x5C => 73, 0x5D => 124, 0x5E => 89, 0x5F => 121,
+        0x60 => 63, 0x61 => 64, 0x62 => 65, 0x63 => 61, 0x64 => 66, 0x65 => 67, 0x66 => 94,
+        0x67 => 87, 0x68 => 92, 0x69 => 183, 0x6A => 186, 0x6B => 184, 0x6D => 68, 0x6E => 127,
+        0x6F => 88, 0x71 => 185, 0x72 => 110, 0x73 => 102, 0x74 => 104, 0x75 => 111, 0x76 => 62,
+        0x77 => 107, 0x78 => 60, 0x79 => 109, 0x7A => 59, 0x7B => 105, 0x7C => 106, 0x7D => 108,
+        0x7E => 103,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_frames_length_and_type() {
+        let m = Out::new(CONFIGURE).u32(7).i32(800).i32(-1).done();
+        assert_eq!(u32::from_le_bytes(m[..4].try_into().unwrap()), 16);
+        assert_eq!(u16::from_le_bytes(m[4..6].try_into().unwrap()), CONFIGURE);
+        assert_eq!(&m[8..12], &7u32.to_le_bytes());
+        assert_eq!(&m[16..20], &(-1i32).to_le_bytes());
+        let l = Out::new(LAUNCH).str("firefox").done();
+        assert_eq!(u32::from_le_bytes(l[..4].try_into().unwrap()) as usize, l.len() - 4);
+        assert_eq!(&l[12..], b"firefox");
+    }
+
+    #[test]
+    fn in_reads_strings_and_runs_short_safely() {
+        let mut b = Vec::new();
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&5u32.to_le_bytes());
+        b.extend_from_slice(b"hello");
+        let mut r = In(&b);
+        assert_eq!(r.u32(), 3);
+        assert_eq!(r.str(), "hello");
+        assert_eq!(r.u32(), 0);
+        assert_eq!(r.str(), "");
+    }
+
+    #[test]
+    fn letters_and_arrows_map() {
+        assert_eq!(evdev_key(0x00), Some(30)); // A
+        assert_eq!(evdev_key(0x08), Some(46)); // C
+        assert_eq!(evdev_key(0x24), Some(28)); // Return
+        assert_eq!(evdev_key(0x7E), Some(103)); // Up
+        assert_eq!(evdev_key(0x37), None); // ⌘ goes through modifiers
+    }
+}

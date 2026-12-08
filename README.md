@@ -46,6 +46,8 @@ deskvm suspend NAME
 deskvm display NAME sharp|fast
 deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
 deskvm network NAME pause|resume  turn the private network off or on, at once
+deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)
+deskvm apps NAME                  list the guest app windows open on the Mac
 deskvm quit
 ```
 

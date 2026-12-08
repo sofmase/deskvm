@@ -10,6 +10,7 @@
 //! In a VM window, Control-Command-F toggles full screen; in full screen the guest gets
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
+mod apps;
 mod ops;
 mod qcow2;
 
@@ -951,6 +952,11 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         let console_ref: &VZConsoleDeviceConfiguration = &console;
         conf.setConsoleDevices(&NSArray::from_slice(&[console_ref]));
 
+        // vsock, for seamless guest apps (src/apps.rs).
+        let vsock = VZVirtioSocketDeviceConfiguration::new();
+        let vsock_ref: &VZSocketDeviceConfiguration = &vsock;
+        conf.setSocketDevices(&NSArray::from_slice(&[vsock_ref]));
+
         // Rosetta, so x86_64 Linux programs run too.
         let mut shares: Vec<Retained<VZDirectorySharingDeviceConfiguration>> = Vec::new();
         if VZLinuxRosettaDirectoryShare::availability() == VZLinuxRosettaAvailability::Installed {
@@ -1676,10 +1682,11 @@ impl VmWindow {
     }
 
     fn cold_start(&self) {
-        let cfg = self.ivars().cfg.clone();
+        let this = self.retain();
         let handler = RcBlock::new(move |err: *mut NSError| {
-            if let Some(err) = unsafe { err.as_ref() } {
-                vm_log(&cfg, &format!("start failed: {}", err.localizedDescription()));
+            match unsafe { err.as_ref() } {
+                Some(err) => vm_log(&this.ivars().cfg, &format!("start failed: {}", err.localizedDescription())),
+                None => apps::listen(this.vm(), &this.ivars().cfg.name, this.mtm()),
             }
         });
         unsafe { self.vm().startWithCompletionHandler(&handler) };
@@ -1689,6 +1696,7 @@ impl VmWindow {
     fn after_resume(&self) {
         let cfg = self.ivars().cfg.clone();
         vm_log(&cfg, "resumed from suspend");
+        apps::listen(self.vm(), &cfg.name, self.mtm());
         std::thread::spawn(move || {
             for _ in 0..20 {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -1822,6 +1830,7 @@ impl VmWindow {
 
     fn after_stop(&self) {
         self.stop_network();
+        apps::vm_stopped(&self.ivars().cfg.name);
         if self.ivars().close_when_stopped.replace(false) {
             if self.ivars().fullscreen.get() {
                 self.ivars().quiet_fs.set(true);
@@ -2215,7 +2224,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {
@@ -2266,7 +2275,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME"
             );
             exit(2)
         }
