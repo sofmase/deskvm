@@ -29,6 +29,7 @@ type wireguardOverlay struct {
 	mu      sync.Mutex
 	st      Status
 	started bool
+	bind    conn.Bind // nil: the default UDP bind
 }
 
 type wgConfig struct {
@@ -162,7 +163,11 @@ func (w *wireguardOverlay) Start(ctx context.Context) error {
 	if err != nil {
 		return w.fail(err)
 	}
-	dev := device.NewDevice(tdev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "wireguard: "))
+	bind := w.bind
+	if bind == nil {
+		bind = conn.NewDefaultBind()
+	}
+	dev := device.NewDevice(tdev, bind, device.NewLogger(device.LogLevelError, "wireguard: "))
 	var uapi strings.Builder
 	pk, err := b64hex(w.cfg.privateKey)
 	if err != nil {

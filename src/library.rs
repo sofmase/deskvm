@@ -413,17 +413,18 @@ fn dump_view(v: &NSView, depth: usize, out: &mut String) {
 }
 
 /// Private networks deskvm-net can join: (vm.conf value, menu title).
-const OVERLAYS: [(&str, &str); 4] = [
+const OVERLAYS: [(&str, &str); 5] = [
     ("", "Off"),
     ("tailscale", "Tailscale"),
     ("netbird", "NetBird"),
+    ("cloudflare", "Cloudflare One (WARP)"),
     ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
 ];
 
 /// Save the private-network choice; the key goes to a 0600 file, never into vm.conf.
 pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&str>) -> Result<(), String> {
     if !OVERLAYS.iter().any(|(k, _)| *k == mode) {
-        return Err(format!("unknown private network {mode:?} (use tailscale, netbird, wireguard or off)"));
+        return Err(format!("unknown private network {mode:?} (use tailscale, netbird, cloudflare, wireguard or off)"));
     }
     if let Some(k) = key {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1432,6 +1433,10 @@ impl Manager {
         let (url_hint, key_hint) = match mode {
             "tailscale" => ("Empty for tailscale.com, or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
             "netbird" => ("Empty for app.netbird.io, or your own server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
+            "cloudflare" => (
+                "Team name (acme for acme.cloudflareaccess.com); empty for free WARP",
+                "After Sign in…: the “Open Cloudflare WARP” link",
+            ),
             "wireguard" => ("Not used: the .conf has the server", if has_conf { "Not used: .conf imported" } else { "Not used: import your provider's .conf" }),
             _ => ("", ""),
         };
@@ -1447,10 +1452,10 @@ impl Manager {
             }
         };
         if let Some(f) = p.fields.get("ov_url") {
-            f.setEnabled(mode == "tailscale" || mode == "netbird");
+            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "cloudflare"));
         }
         if let Some(f) = p.fields.get("ov_key") {
-            f.setEnabled(mode == "tailscale" || mode == "netbird");
+            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "cloudflare"));
         }
         on("ov_conf", mode == "wireguard");
         let st = ops::net_status(&cfg.name);

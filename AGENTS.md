@@ -69,6 +69,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   no internet and no DNS by design (no leak). DNS goes to the `.conf`'s `DNS =` through the tunnel.
 - **Corporate TLS inspection**: HTTPS from the guest fails certificate checks on a Mac behind
   TLS inspection (Zscaler); that is the network, not deskvm-net (gvproxy behaves the same).
+- **Org policy on the owner's Mac** blocks: `screencapture`, reading the keychain (`security
+  find-certificate`), `pbcopy`, reading `/proc/*/environ`, force push. Don't retry or work around.
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
@@ -87,10 +89,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   CLI `deskvm network NAME [off|tailscale|netbird|wireguard] [--url U] [--key K] [--conf FILE]`.
 - `todo` Verify end to end with real accounts: Tailscale sign-in (got the login URL, not signed
   in), a NetBird setup key, a real WireGuard provider `.conf` (Surfshark). Needs the owner.
-- `todo` **Trust the Mac's root certificates in the guest** (one checkbox): export the Mac's
-  System keychain roots into the guest's CA store, so HTTPS works behind TLS inspection.
-- `todo` **Cloudflare Zero Trust (WARP)** as a fourth private network (free up to 50 users):
-  enroll with the team name, then WireGuard or MASQUE to Cloudflare.
+- `todo` **Trusted certificates for the guest**: pick a `.crt`/`.pem` (e.g. the corporate TLS
+  inspection root) and install it in the guest's CA store and Firefox policy, so HTTPS works
+  behind TLS inspection. Reading the Mac's keychain is blocked by policy on the owner's Mac, so
+  take a file, not the keychain.
+- `in progress (2026-12-08)` **Cloudflare One / WARP** (`net/cloudflare.go`, mode `cloudflare`):
+  registers with the WARP client API (`api.cloudflareclient.com`, shape from MIT-licensed usque
+  and wgcf), team enrollment with the token from `https://<team>.cloudflareaccess.com/warp`
+  (paste the “Open Cloudflare WARP” link as the key; the token is single-use and is deleted after
+  enrollment), then WireGuard on port 2408 with `client_id` in the 3 reserved header bytes.
+  Registration is kept in `overlay-state/cloudflare.json`. Unit tests pass (`go test ./...` in
+  `net/`: team parsing, token parsing, config from a sample reply, reserved-byte bind).
+  **Not run live**: registering a device from the owner's work Mac was denied by the permission
+  classifier; needs the owner's go-ahead (free WARP) or a team to test with.
 - `todo` deskvm side: `vm.conf` keys `overlay`, `overlay_url`, key in `overlay.key` (0600);
   launch `deskvm-net` instead of gvproxy; Network tab section (mode, server URL, key, status,
   Sign in…, address); CLI `deskvm network NAME tailscale|netbird|wireguard|cloudflare|off`;
@@ -128,6 +139,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   with a dummy `.conf`: handshakes sent, guest had no internet or DNS (no leak); bad `.conf`
   rejected by the CLI. Network tab checked with `dump`. Not verified: a signed-in Tailscale,
   NetBird, a real WireGuard server.
+- Cloudflare One / WARP mode (code + unit tests; not run live, see Backlog).
 - Control command `dump` (text view of the library window) and `.snap-pane.png`.
 - Display quality per VM: Sharp (2×) or Fast (1×). The guest applies the scale at boot from a
   read-only virtiofs share (`deskvm-meta`, `~/vms/<name>/guest/`) via `deskvm-settings.service`;

@@ -249,6 +249,8 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 		return newNetBird(o, guest)
 	case "wireguard":
 		return newWireGuard(o)
+	case "cloudflare":
+		return newCloudflare(o), nil
 	}
 	return nil, fmt.Errorf("unknown private network %q", o.mode)
 }
