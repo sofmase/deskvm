@@ -10,6 +10,7 @@
 //! In a VM window, Control-Command-F toggles full screen; in full screen the guest gets
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
+mod ops;
 mod qcow2;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -87,6 +88,21 @@ struct Config {
     width: isize,
     height: isize,
     ssh_user: String,
+    /// "kde" or "gnome" (informational).
+    desktop: String,
+    /// Forward the guest's listening TCP ports to the same port on 127.0.0.1.
+    autoforward: bool,
+    /// Mac folders shown in the guest at /mnt/mac/<name>.
+    shares: Vec<Share>,
+    /// Hostname to set in the guest once it is reachable (after a clone).
+    pending_hostname: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct Share {
+    name: String,
+    path: PathBuf,
+    read_only: bool,
 }
 
 impl Config {
@@ -119,27 +135,47 @@ impl Config {
             width: get("width", "1920").parse().unwrap_or(1920),
             height: get("height", "1200").parse().unwrap_or(1200),
             ssh_user: get("ssh_user", &std::env::var("USER").unwrap_or_default()),
+            desktop: get("desktop", "kde"),
+            autoforward: get("autoforward", "1") == "1",
+            shares: get("shares", "")
+                .split(';')
+                .filter_map(|e| {
+                    let mut f = e.splitn(3, '|');
+                    let (n, ro, p) = (f.next()?, f.next()?, f.next()?);
+                    (!n.is_empty()).then(|| Share { name: n.into(), read_only: ro == "ro", path: p.into() })
+                })
+                .collect(),
+            pending_hostname: get("pending_hostname", ""),
             dir,
         })
     }
 
     fn save(&self) -> std::io::Result<()> {
-        std::fs::write(
-            self.dir.join("vm.conf"),
-            format!(
-                "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\n",
-                name = self.name,
-                cpus = self.cpus,
-                mem = self.memory_gib,
-                mac = self.mac,
-                ip = self.ip,
-                net = self.network,
-                port = self.ssh_port,
-                w = self.width,
-                h = self.height,
-                user = self.ssh_user
-            ),
-        )
+        let shares: Vec<String> = self
+            .shares
+            .iter()
+            .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
+            .collect();
+        let text = format!(
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\n",
+            name = self.name,
+            cpus = self.cpus,
+            mem = self.memory_gib,
+            mac = self.mac,
+            ip = self.ip,
+            net = self.network,
+            port = self.ssh_port,
+            w = self.width,
+            h = self.height,
+            user = self.ssh_user,
+            desktop = self.desktop,
+            af = if self.autoforward { 1 } else { 0 },
+            shares = shares.join(";"),
+            ph = self.pending_hostname,
+        );
+        let tmp = self.dir.join("vm.conf.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, self.dir.join("vm.conf"))
     }
 
     /// Bytes the disk image really occupies on the Mac (it is sparse).
@@ -325,6 +361,7 @@ packages:
   - openssh-server
 mounts:
   - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
+  - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
 write_files:
 {login_file}  - path: /usr/local/bin/deskvm-autoresize
     permissions: "0755"
@@ -373,12 +410,13 @@ write_files:
     content: |
       #!/bin/sh
       # Report to the serial console (console.log on the host) whenever the gateway stops answering.
-      down=0
+      # Quiet until the network has worked once (boot is not an outage).
+      down=0; seen=0
       while :; do
         if ping -c1 -W3 {gw} >/dev/null 2>&1; then
           [ $down = 1 ] && echo "deskvm-netwatch: $(date +%T) network back" > /dev/hvc0
-          down=0
-        else
+          down=0; seen=1
+        elif [ $seen = 1 ]; then
           if [ $down = 0 ]; then
             {{ echo "deskvm-netwatch: $(date +%T) gateway {gw} not answering"; ip -br link; ip -br addr; ip route; networkctl list --no-pager; nmcli -t device 2>/dev/null; }} > /dev/hvc0 2>&1
           fi
@@ -472,6 +510,10 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             width: 1920,
             height: 1200,
             ssh_user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
+            desktop: desktop.to_string(),
+            autoforward: true,
+            shares: Vec::new(),
+            pending_hostname: String::new(),
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -653,6 +695,13 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
                 shares.push(Retained::into_super(fs));
             }
         }
+        // Mac folders: one device, tag "deskvm", each folder a subdirectory of /mnt/mac.
+        let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+            VZVirtioFileSystemDeviceConfiguration::alloc(),
+            &ns("deskvm"),
+        );
+        fs.setShare(Some(&mac_folders_share(&cfg.shares)));
+        shares.push(Retained::into_super(fs));
         conf.setDirectorySharingDevices(&NSArray::from_retained_slice(&shares));
 
         let ent = VZVirtioEntropyDeviceConfiguration::new();
@@ -665,6 +714,23 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         conf.validateWithError().map_err(|e| err("configuration", e))?;
         Ok(conf)
     }
+}
+
+/// The Mac folders a VM sees, as one virtiofs share (missing folders are left out).
+fn mac_folders_share(shares: &[Share]) -> Retained<VZDirectoryShare> {
+    let mut keys: Vec<Retained<NSString>> = Vec::new();
+    let mut dirs: Vec<Retained<VZSharedDirectory>> = Vec::new();
+    for s in shares.iter().filter(|s| s.path.is_dir()) {
+        keys.push(ns(&s.name));
+        dirs.push(unsafe {
+            VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &file_url(&s.path), s.read_only)
+        });
+    }
+    let k: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+    let d: Vec<&VZSharedDirectory> = dirs.iter().map(|d| &**d).collect();
+    let dict = objc2_foundation::NSDictionary::from_slices(&k, &d);
+    let share = unsafe { VZMultipleDirectoryShare::initWithDirectories(VZMultipleDirectoryShare::alloc(), &dict) };
+    Retained::into_super(share)
 }
 
 /// Start this VM's gvproxy and return (child, datagram fd for VZ).
@@ -687,11 +753,14 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     }
     let _ = std::fs::remove_file(&gv_sock);
     let _ = std::fs::remove_file(cfg.dir.join("vm-net.sock"));
+    let _ = std::fs::remove_file(cfg.dir.join("gvapi.sock"));
     let mut child = Command::new(gv)
         .arg("-listen-qemu")
         .arg(format!("unix://{}", gv_sock.display()))
         .arg("-ssh-port")
         .arg(cfg.ssh_port.to_string())
+        .arg("-services")
+        .arg(format!("unix://{}", cfg.dir.join("gvapi.sock").display()))
         .arg("-pid-file")
         .arg(&pid_file)
         .arg("-log-file")
@@ -1145,6 +1214,18 @@ impl VmWindow {
         }
     }
 
+    /// Swap the Mac folders a running VM sees (virtiofs shares can change live).
+    fn update_mac_folders(&self, shares: &[Share]) {
+        let devices = unsafe { self.vm().directorySharingDevices() };
+        for d in devices.iter() {
+            if let Some(fs) = d.downcast_ref::<VZVirtioFileSystemDevice>() {
+                if unsafe { fs.tag() }.to_string() == "deskvm" {
+                    unsafe { fs.setShare(Some(&mac_folders_share(shares))) };
+                }
+            }
+        }
+    }
+
     fn stop_network(&self) {
         if let Some(mut c) = self.ivars().gvproxy.borrow_mut().take() {
             let _ = c.kill();
@@ -1244,784 +1325,8 @@ fn make_button<T: objc2::Message>(title: &str, action: Sel, target: &T, mtm: Mai
     unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) }
 }
 
-// ================================================================ manager window
-
-struct Card {
-    dot: Retained<NSTextField>,
-    state: Retained<NSTextField>,
-    info: Retained<NSTextField>,
-    disk_bar: Retained<NSProgressIndicator>,
-    disk_text: Retained<NSTextField>,
-    open: Retained<NSButton>,
-    stop: Retained<NSButton>,
-    kill: Retained<NSButton>,
-    settings: Retained<NSButton>,
-    delete: Retained<NSButton>,
-}
-
-struct ManagerIvars {
-    window: OnceCell<Retained<NSWindow>>,
-    scroll: OnceCell<Retained<NSScrollView>>,
-    list: OnceCell<Retained<FlippedView>>,
-    subtitle: OnceCell<Retained<NSTextField>>,
-    names: RefCell<Vec<String>>,
-    cards: RefCell<Vec<Card>>,
-    running: RefCell<HashMap<String, Retained<VmWindow>>>,
-    shown_list: RefCell<Vec<String>>,
-    quitting: Cell<bool>,
-    quit_deadline: Cell<u32>,
-}
-
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "DeskVMManager"]
-    #[ivars = ManagerIvars]
-    struct Manager;
-
-    unsafe impl NSObjectProtocol for Manager {}
-
-    unsafe impl NSWindowDelegate for Manager {
-        #[unsafe(method(windowDidResize:))]
-        fn did_resize(&self, _n: &NSNotification) {
-            self.fit_list();
-        }
-    }
-
-    unsafe impl NSApplicationDelegate for Manager {
-        #[unsafe(method(applicationShouldTerminate:))]
-        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            if self.live_vms().is_empty() {
-                return NSApplicationTerminateReply::TerminateNow;
-            }
-            self.ivars().quitting.set(true);
-            self.ivars().quit_deadline.set(60);
-            for w in self.live_vms() {
-                w.request_stop();
-            }
-            NSApplicationTerminateReply::TerminateLater
-        }
-
-        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
-        fn reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
-            self.ivars().window.get().unwrap().makeKeyAndOrderFront(None);
-            true
-        }
-    }
-
-    impl Manager {
-        #[unsafe(method(rowStart:))]
-        fn row_start(&self, sender: Option<&AnyObject>) {
-            if let Some(name) = self.row_name(sender) {
-                self.start_vm(&name);
-            }
-        }
-
-        #[unsafe(method(rowStop:))]
-        fn row_stop(&self, sender: Option<&AnyObject>) {
-            if let Some(name) = self.row_name(sender) {
-                if let Some(w) = self.ivars().running.borrow().get(&name) {
-                    w.request_stop();
-                }
-            }
-        }
-
-        #[unsafe(method(rowKill:))]
-        fn row_kill(&self, sender: Option<&AnyObject>) {
-            if let Some(name) = self.row_name(sender) {
-                if let Some(w) = self.ivars().running.borrow().get(&name) {
-                    w.force_stop();
-                }
-            }
-        }
-
-        #[unsafe(method(rowSettings:))]
-        fn row_settings(&self, sender: Option<&AnyObject>) {
-            if let Some(name) = self.row_name(sender) {
-                self.settings_dialog(&name);
-            }
-        }
-
-        #[unsafe(method(rowDelete:))]
-        fn row_delete(&self, sender: Option<&AnyObject>) {
-            if let Some(name) = self.row_name(sender) {
-                self.delete_dialog(&name);
-            }
-        }
-
-        #[unsafe(method(newVM:))]
-        fn new_vm(&self, _sender: Option<&AnyObject>) {
-            self.new_vm_dialog();
-        }
-    }
-);
-
-impl Manager {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ManagerIvars {
-            window: OnceCell::new(),
-            scroll: OnceCell::new(),
-            list: OnceCell::new(),
-            subtitle: OnceCell::new(),
-            names: RefCell::new(Vec::new()),
-            cards: RefCell::new(Vec::new()),
-            running: RefCell::new(HashMap::new()),
-            shown_list: RefCell::new(Vec::new()),
-            quitting: Cell::new(false),
-            quit_deadline: Cell::new(0),
-        });
-        unsafe { msg_send![super(this), init] }
-    }
-
-    fn mtm(&self) -> MainThreadMarker {
-        MainThreadMarker::from(self)
-    }
-
-    fn live_vms(&self) -> Vec<Retained<VmWindow>> {
-        self.ivars()
-            .running
-            .borrow()
-            .values()
-            .filter(|w| !is_down(w.raw_state()))
-            .cloned()
-            .collect()
-    }
-
-    fn row_name(&self, sender: Option<&AnyObject>) -> Option<String> {
-        let tag = sender?.downcast_ref::<NSControl>()?.tag();
-        self.ivars().names.borrow().get(tag as usize).cloned()
-    }
-
-    fn alert(&self, title: &str, text: &str) {
-        let a = NSAlert::new(self.mtm());
-        a.setMessageText(&ns(title));
-        a.setInformativeText(&ns(text));
-        a.runModal();
-    }
-
-    fn start_vm(&self, name: &str) -> String {
-        let existing = self.ivars().running.borrow().get(name).cloned();
-        if let Some(w) = existing {
-            if !is_down(w.raw_state()) {
-                w.show();
-                return "already running".into();
-            }
-            // Stopped: build it again so settings and networking start fresh.
-            w.stop_network();
-            w.window().close();
-            self.ivars().running.borrow_mut().remove(name);
-        }
-        let cfg = match Config::load(name) {
-            Ok(c) => c,
-            Err(e) => return e,
-        };
-        match VmWindow::new(cfg, self.mtm()) {
-            Ok(w) => {
-                w.start();
-                self.ivars().running.borrow_mut().insert(name.to_string(), w);
-                "starting".into()
-            }
-            Err(e) => {
-                self.alert(&format!("Cannot start {name}"), &e);
-                e
-            }
-        }
-    }
-
-    fn vm_state(&self, name: &str) -> String {
-        if let Some(p) = PREPARING.lock().unwrap().get(name) {
-            return p.clone();
-        }
-        match self.ivars().running.borrow().get(name) {
-            Some(w) => w.status_text(),
-            None => "stopped".into(),
-        }
-    }
-
-    fn summary(name: &str) -> String {
-        match Config::load(name) {
-            Ok(c) => format!(
-                "{} CPUs · {} GB memory · {} GB disk ({} used) · {}",
-                c.cpus,
-                c.memory_gib,
-                c.disk_gib,
-                gib(c.disk_used()),
-                if c.ssh_port > 0 {
-                    format!("ssh port {}", c.ssh_port)
-                } else if c.ip.is_empty() {
-                    "no fixed address".to_string()
-                } else {
-                    c.ip.clone()
-                }
-            ),
-            Err(_) => "being created".into(),
-        }
-    }
-
-    fn build_window(&self) {
-        let mtm = self.mtm();
-        let (w, h) = (920.0, 560.0);
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
-        unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&ns("deskvm"));
-        window.setContentMinSize(NSSize::new(760.0, 360.0));
-        window.setDelegate(Some(ProtocolObject::from_ref(self)));
-
-        let content = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
-        let top = NSAutoresizingMaskOptions::ViewMinYMargin;
-        let title = label("Virtual machines", 22.0, true, false, mtm);
-        title.setFrame(NSRect::new(NSPoint::new(20.0, h - 46.0), NSSize::new(400.0, 28.0)));
-        title.setAutoresizingMask(top);
-        content.addSubview(&title);
-        let subtitle = label("", 12.0, false, true, mtm);
-        subtitle.setFrame(NSRect::new(NSPoint::new(21.0, h - 66.0), NSSize::new(500.0, 16.0)));
-        subtitle.setAutoresizingMask(top);
-        content.addSubview(&subtitle);
-        let new_btn = make_button("New VM…", sel!(newVM:), self, mtm);
-        new_btn.setKeyEquivalent(&ns("n"));
-        new_btn.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
-        new_btn.setBezelColor(Some(&NSColor::controlAccentColor()));
-        new_btn.setFrame(NSRect::new(NSPoint::new(w - 140.0, h - 54.0), NSSize::new(120.0, 32.0)));
-        new_btn.setAutoresizingMask(top | NSAutoresizingMaskOptions::ViewMinXMargin);
-        content.addSubview(&new_btn);
-        let line = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::new(NSPoint::new(0.0, h - 80.0), NSSize::new(w, 1.0)));
-        line.setBoxType(NSBoxType::Separator);
-        line.setAutoresizingMask(top | NSAutoresizingMaskOptions::ViewWidthSizable);
-        content.addSubview(&line);
-
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 30.0), NSSize::new(w, h - 81.0 - 30.0)),
-        );
-        scroll.setHasVerticalScroller(true);
-        scroll.setAutohidesScrollers(true);
-        scroll.setDrawsBackground(false);
-        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        let list: Retained<FlippedView> = unsafe {
-            msg_send![FlippedView::alloc(mtm), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, 100.0))]
-        };
-        list.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        scroll.setDocumentView(Some(&list));
-        content.addSubview(&scroll);
-
-        let hint = label(
-            "Open a VM to use it. ⌃⌘F switches its window to full screen and back. Settings change while a VM is stopped.",
-            11.0,
-            false,
-            true,
-            mtm,
-        );
-        hint.setFrame(NSRect::new(NSPoint::new(20.0, 8.0), NSSize::new(w - 40.0, 16.0)));
-        hint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        content.addSubview(&hint);
-
-        window.setContentView(Some(&content));
-        let _ = self.ivars().subtitle.set(subtitle);
-        let _ = self.ivars().scroll.set(scroll);
-        let _ = self.ivars().list.set(list);
-        let _ = self.ivars().window.set(window);
-        let w = self.ivars().window.get().unwrap();
-        let autosave = ns("deskvm-manager");
-        if !w.setFrameUsingName(&autosave) {
-            w.center();
-        }
-        let _ = w.setFrameAutosaveName(&autosave);
-        self.rebuild();
-        w.makeKeyAndOrderFront(None);
-    }
-
-    const CARD_H: f64 = 104.0;
-    const GAP: f64 = 12.0;
-    const PAD: f64 = 16.0;
-
-    /// Keep the list as wide as the window and at least as tall as the visible area.
-    fn fit_list(&self) {
-        let (Some(scroll), Some(list)) = (self.ivars().scroll.get(), self.ivars().list.get()) else { return };
-        let visible = scroll.contentSize();
-        let n = self.ivars().names.borrow().len().max(1) as f64;
-        let needed = Self::PAD * 2.0 + n * (Self::CARD_H + Self::GAP);
-        list.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(visible.width, needed.max(visible.height))));
-    }
-
-    /// Lay the cards out again (when the set of VMs changes).
-    fn rebuild(&self) {
-        let mtm = self.mtm();
-        let mut names = list_vms();
-        for n in PREPARING.lock().unwrap().keys() {
-            if !names.contains(n) {
-                names.push(n.clone());
-            }
-        }
-        names.sort();
-        let list = self.ivars().list.get().unwrap();
-        for v in list.subviews().to_vec() {
-            v.removeFromSuperview();
-        }
-        *self.ivars().names.borrow_mut() = names.clone();
-        self.fit_list();
-        let width = list.frame().size.width;
-        let cw = width - 2.0 * Self::PAD;
-        let ch = Self::CARD_H;
-
-        if names.is_empty() {
-            let l = label("No virtual machines yet. Click “New VM…” to create one.", 14.0, false, true, mtm);
-            l.setFrame(NSRect::new(NSPoint::new(Self::PAD + 4.0, 40.0), NSSize::new(cw, 20.0)));
-            l.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-            list.addSubview(&l);
-        }
-
-        let mut cards = Vec::new();
-        for (i, name) in names.iter().enumerate() {
-            let y = Self::PAD + i as f64 * (ch + Self::GAP);
-            let card = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::new(NSPoint::new(Self::PAD, y), NSSize::new(cw, ch)));
-            card.setBoxType(NSBoxType::Custom);
-            card.setTitlePosition(NSTitlePosition::NoTitle);
-            card.setCornerRadius(10.0);
-            card.setBorderWidth(1.0);
-            card.setBorderColor(&NSColor::separatorColor());
-            card.setFillColor(&NSColor::controlBackgroundColor());
-            card.setContentViewMargins(NSSize::new(0.0, 0.0));
-            card.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-            list.addSubview(&card);
-            let Some(cv) = card.contentView() else { continue };
-            let right = NSAutoresizingMaskOptions::ViewMinXMargin;
-
-            let dot = label("●", 15.0, false, false, mtm);
-            dot.setFrame(NSRect::new(NSPoint::new(16.0, ch - 36.0), NSSize::new(18.0, 22.0)));
-            cv.addSubview(&dot);
-            let title = label(name, 16.0, true, false, mtm);
-            title.setFrame(NSRect::new(NSPoint::new(36.0, ch - 36.0), NSSize::new(200.0, 22.0)));
-            cv.addSubview(&title);
-            title.sizeToFit();
-            let name_end = 36.0 + title.frame().size.width.min(320.0);
-            title.setFrame(NSRect::new(NSPoint::new(36.0, ch - 36.0), NSSize::new(name_end - 36.0, 22.0)));
-            let state = label("", 12.0, false, true, mtm);
-            state.setFrame(NSRect::new(NSPoint::new(name_end + 10.0, ch - 33.0), NSSize::new(260.0, 16.0)));
-            cv.addSubview(&state);
-
-            // Buttons, right-aligned and vertically centred.
-            let specs = [
-                ("Start", sel!(rowStart:), 84.0),
-                ("Shut down", sel!(rowStop:), 96.0),
-                ("Force stop", sel!(rowKill:), 96.0),
-                ("Settings…", sel!(rowSettings:), 92.0),
-                ("Delete", sel!(rowDelete:), 76.0),
-            ];
-            let total: f64 = specs.iter().map(|s| s.2 + 6.0).sum();
-            let mut x = cw - 16.0 - total + 6.0;
-            let mut btns = Vec::new();
-            for (t, a, bw) in specs {
-                let b = make_button(t, a, self, mtm);
-                b.setTag(i as isize);
-                b.setFrame(NSRect::new(NSPoint::new(x, ch - 44.0), NSSize::new(bw, 30.0)));
-                b.setAutoresizingMask(right);
-                cv.addSubview(&b);
-                btns.push(b);
-                x += bw + 6.0;
-            }
-            let text_w = cw - 52.0;
-            let info = label("", 12.0, false, true, mtm);
-            info.setFrame(NSRect::new(NSPoint::new(36.0, ch - 58.0), NSSize::new(text_w, 16.0)));
-            info.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-            cv.addSubview(&info);
-            let disk_bar = NSProgressIndicator::initWithFrame(
-                NSProgressIndicator::alloc(mtm),
-                NSRect::new(NSPoint::new(36.0, 20.0), NSSize::new(180.0, 12.0)),
-            );
-            disk_bar.setStyle(NSProgressIndicatorStyle::Bar);
-            disk_bar.setIndeterminate(false);
-            disk_bar.setMinValue(0.0);
-            disk_bar.setMaxValue(1.0);
-            cv.addSubview(&disk_bar);
-            let disk_text = label("", 11.0, false, true, mtm);
-            disk_text.setFrame(NSRect::new(NSPoint::new(224.0, 18.0), NSSize::new(240.0, 16.0)));
-            cv.addSubview(&disk_text);
-            let mut it = btns.into_iter();
-            cards.push(Card {
-                dot,
-                state,
-                info,
-                disk_bar,
-                disk_text,
-                open: it.next().unwrap(),
-                stop: it.next().unwrap(),
-                kill: it.next().unwrap(),
-                settings: it.next().unwrap(),
-                delete: it.next().unwrap(),
-            });
-        }
-        *self.ivars().cards.borrow_mut() = cards;
-        *self.ivars().shown_list.borrow_mut() = names;
-        self.refresh_labels();
-    }
-
-    fn refresh_labels(&self) {
-        let names = self.ivars().names.borrow().clone();
-        let mut running_count = 0;
-        for (name, card) in names.iter().zip(self.ivars().cards.borrow().iter()) {
-            let preparing = PREPARING.lock().unwrap().get(name).cloned();
-            let win = self.ivars().running.borrow().get(name).cloned();
-            let vz_state = win.as_ref().map(|w| w.raw_state()).unwrap_or(VZVirtualMachineState::Stopped);
-            let up = !is_down(vz_state);
-            if up {
-                running_count += 1;
-            }
-            let (state_text, color) = match &preparing {
-                Some(p) => (format!("Creating: {p}"), NSColor::systemOrangeColor()),
-                None => {
-                    let mut t = self.vm_state(name);
-                    if let Some(c) = t.get_mut(0..1) {
-                        c.make_ascii_uppercase();
-                    }
-                    (t, state_color(vz_state))
-                }
-            };
-            card.state.setStringValue(&ns(&state_text));
-            card.dot.setTextColor(Some(&color));
-            match Config::load(name) {
-                Ok(c) => {
-                    let access = if c.ssh_port > 0 {
-                        format!("SSH 127.0.0.1:{}", c.ssh_port)
-                    } else if c.ip.is_empty() {
-                        "no fixed address".into()
-                    } else {
-                        c.ip.clone()
-                    };
-                    card.info.setStringValue(&ns(&format!(
-                        "{} CPUs  ·  {} GB memory  ·  {}  ·  user {}",
-                        c.cpus, c.memory_gib, access, c.ssh_user
-                    )));
-                    let used = c.disk_used();
-                    let total = (c.disk_gib << 30).max(1);
-                    card.disk_bar.setDoubleValue(used as f64 / total as f64);
-                    card.disk_text.setStringValue(&ns(&format!("Disk: {} of {} GB used", gib(used), c.disk_gib)));
-                }
-                Err(_) => {
-                    card.info.setStringValue(&ns("being created"));
-                    card.disk_text.setStringValue(&ns(""));
-                }
-            }
-            let busy = preparing.is_some();
-            card.open.setTitle(&ns(if up { "Show" } else { "Start" }));
-            card.open.setEnabled(!busy);
-            card.stop.setEnabled(up);
-            card.kill.setEnabled(up);
-            card.settings.setEnabled(!up && !busy);
-            card.delete.setEnabled(!up && !busy);
-        }
-        if let Some(sub) = self.ivars().subtitle.get() {
-            let n = names.len();
-            sub.setStringValue(&ns(&format!(
-                "{n} machine{} · {running_count} running",
-                if n == 1 { "" } else { "s" }
-            )));
-        }
-    }
-
-    fn tick(&self) {
-        // Drop VMs whose window is closed and that are stopped, so new settings apply next start.
-        self.ivars().running.borrow_mut().retain(|_, w| {
-            w.tick();
-            let gone = is_down(w.raw_state()) && !w.window().isVisible();
-            if gone {
-                w.stop_network();
-            }
-            !gone
-        });
-        let mut current = list_vms();
-        for n in PREPARING.lock().unwrap().keys() {
-            if !current.contains(n) {
-                current.push(n.clone());
-            }
-        }
-        current.sort();
-        if current != *self.ivars().shown_list.borrow() {
-            self.rebuild();
-        } else {
-            self.refresh_labels();
-        }
-        if self.ivars().quitting.get() {
-            let live = self.live_vms();
-            let left = self.ivars().quit_deadline.get().saturating_sub(1);
-            self.ivars().quit_deadline.set(left);
-            if left == 0 {
-                live.iter().for_each(|w| w.force_stop());
-            }
-            if live.is_empty() {
-                self.ivars().quitting.set(false);
-                NSApplication::sharedApplication(self.mtm()).replyToApplicationShouldTerminate(true);
-            }
-        }
-    }
-
-    /// A small form inside an alert. Returns the field values, or None on Cancel.
-    fn form(&self, title: &str, text: &str, ok: &str, fields: &[(&str, String)]) -> Option<Vec<String>> {
-        let mtm = self.mtm();
-        let a = NSAlert::new(mtm);
-        a.setMessageText(&ns(title));
-        a.setInformativeText(&ns(text));
-        a.addButtonWithTitle(&ns(ok));
-        a.addButtonWithTitle(&ns("Cancel"));
-        let h = 30.0 * fields.len() as f64;
-        let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, h)));
-        let mut inputs = Vec::new();
-        for (i, (label, value)) in fields.iter().enumerate() {
-            let y = h - 30.0 * (i as f64 + 1.0);
-            let l = NSTextField::labelWithString(&ns(label), mtm);
-            l.setFrame(NSRect::new(NSPoint::new(0.0, y + 4.0), NSSize::new(130.0, 20.0)));
-            view.addSubview(&l);
-            let f = NSTextField::textFieldWithString(&ns(value), mtm);
-            f.setFrame(NSRect::new(NSPoint::new(135.0, y + 2.0), NSSize::new(180.0, 24.0)));
-            view.addSubview(&f);
-            inputs.push(f);
-        }
-        a.setAccessoryView(Some(&view));
-        if let Some(first) = inputs.first() {
-            a.window().setInitialFirstResponder(Some(first));
-        }
-        if a.runModal() != 1000 {
-            return None;
-        }
-        Some(inputs.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect())
-    }
-
-    fn new_vm_dialog(&self) {
-        let mut n = 1;
-        let existing = list_vms();
-        let mut default = "ubuntu".to_string();
-        while existing.contains(&default) {
-            n += 1;
-            default = format!("ubuntu-{n}");
-        }
-        let Some(v) = self.form(
-            "New Ubuntu 24.04 VM",
-            "First boot installs the desktop (about 10 minutes) and then restarts by itself. You are signed in automatically; the password is \"linux\".",
-            "Create",
-            &[
-                ("Name", default),
-                ("CPUs", "4".into()),
-                ("Memory (GB)", "8".into()),
-                ("Disk (GB)", "40".into()),
-                ("Desktop (kde/gnome)", "kde".into()),
-            ],
-        ) else {
-            return;
-        };
-        let name = v[0].clone();
-        let desktop = v[4].to_lowercase();
-        if desktop != "kde" && desktop != "gnome" {
-            self.alert("Invalid desktop", "Type kde or gnome.");
-            return;
-        }
-        let (Ok(cpus), Ok(mem), Ok(disk)) = (v[1].parse::<usize>(), v[2].parse::<u64>(), v[3].parse::<u64>()) else {
-            self.alert("Invalid values", "CPUs, memory and disk must be whole numbers.");
-            return;
-        };
-        if let Err(e) = check_limits(cpus, mem, disk) {
-            self.alert("Invalid values", &e);
-            return;
-        }
-        if !valid_name(&name) || vm_path(&name).exists() {
-            self.alert("Invalid name", "Use a new name made of letters, digits, - or _.");
-            return;
-        }
-        set_progress(&name, "preparing");
-        self.rebuild();
-        std::thread::spawn(move || {
-            let ok = create_vm(&name, cpus, mem, disk, &desktop).is_ok();
-            if ok {
-                DispatchQueue::main().exec_async(move || {
-                    MANAGER.with(|m| {
-                        if let Some(m) = m.get() {
-                            m.rebuild();
-                            m.start_vm(&name);
-                        }
-                    })
-                });
-            }
-        });
-    }
-
-    fn settings_dialog(&self, name: &str) {
-        if let Some(w) = self.ivars().running.borrow().get(name) {
-            if !is_down(w.raw_state()) {
-                self.alert("Shut the VM down first", "CPU, memory and disk can only change while the VM is off.");
-                return;
-            }
-        }
-        let Ok(mut cfg) = Config::load(name) else { return };
-        let max_cpus = unsafe { VZVirtualMachineConfiguration::maximumAllowedCPUCount() };
-        let host_mem = unsafe { VZVirtualMachineConfiguration::maximumAllowedMemorySize() } >> 30;
-        let Some(v) = self.form(
-            &format!("Settings for {name}"),
-            &format!(
-                "Up to {max_cpus} CPUs and {host_mem} GB memory. The disk can only grow; it uses {} on your Mac now.",
-                gib(cfg.disk_used())
-            ),
-            "Save",
-            &[
-                ("CPUs", cfg.cpus.to_string()),
-                ("Memory (GB)", cfg.memory_gib.to_string()),
-                ("Disk (GB)", cfg.disk_gib.to_string()),
-                ("Screen width", cfg.width.to_string()),
-                ("Screen height", cfg.height.to_string()),
-            ],
-        ) else {
-            return;
-        };
-        let parsed = (
-            v[0].parse::<usize>(),
-            v[1].parse::<u64>(),
-            v[2].parse::<u64>(),
-            v[3].parse::<isize>(),
-            v[4].parse::<isize>(),
-        );
-        let (Ok(cpus), Ok(mem), Ok(disk), Ok(width), Ok(height)) = parsed else {
-            self.alert("Invalid values", "All fields must be whole numbers.");
-            return;
-        };
-        if let Err(e) = check_limits(cpus, mem, disk) {
-            self.alert("Invalid values", &e);
-            return;
-        }
-        if disk < cfg.disk_gib {
-            self.alert("Disk can only grow", &format!("It is {} GB now.", cfg.disk_gib));
-            return;
-        }
-        if disk > cfg.disk_gib {
-            if let Err(e) = std::fs::OpenOptions::new()
-                .write(true)
-                .open(cfg.dir.join("disk"))
-                .and_then(|f| f.set_len(disk << 30))
-            {
-                self.alert("Could not grow the disk", &e.to_string());
-                return;
-            }
-        }
-        cfg.cpus = cpus;
-        cfg.memory_gib = mem;
-        cfg.width = width.clamp(640, 7680);
-        cfg.height = height.clamp(480, 4320);
-        if let Err(e) = cfg.save() {
-            self.alert("Could not save", &e.to_string());
-        }
-        self.ivars().running.borrow_mut().remove(name);
-        self.refresh_labels();
-    }
-
-    fn delete_dialog(&self, name: &str) {
-        if let Some(w) = self.ivars().running.borrow().get(name) {
-            if !is_down(w.raw_state()) {
-                self.alert("Shut the VM down first", "A running VM cannot be deleted.");
-                return;
-            }
-        }
-        let a = NSAlert::new(self.mtm());
-        a.setAlertStyle(NSAlertStyle::Warning);
-        a.setMessageText(&ns(&format!("Delete {name}?")));
-        a.setInformativeText(&ns("Its disk and everything in it is removed for good."));
-        a.addButtonWithTitle(&ns("Delete"));
-        a.addButtonWithTitle(&ns("Cancel"));
-        if a.runModal() != 1000 {
-            return;
-        }
-        if let Some(w) = self.ivars().running.borrow_mut().remove(name) {
-            w.window().close();
-        }
-        PREPARING.lock().unwrap().remove(name);
-        if let Err(e) = std::fs::remove_dir_all(vm_path(name)) {
-            self.alert("Could not delete", &e.to_string());
-        }
-        self.rebuild();
-    }
-
-    fn handle(&self, line: &str) -> String {
-        let mut parts = line.split_whitespace();
-        let cmd = parts.next().unwrap_or("");
-        let name = parts.next().unwrap_or("").to_string();
-        match cmd {
-            "list" => {
-                let mut out = String::new();
-                for n in list_vms() {
-                    out += &format!("{n}\t{}\t{}\n", self.vm_state(&n), Self::summary(&n));
-                }
-                out
-            }
-            "status" => self.vm_state(&name) + "\n",
-            "start" => self.start_vm(&name) + "\n",
-            "stop" | "kill" => match self.ivars().running.borrow().get(&name) {
-                Some(w) if cmd == "stop" => {
-                    w.request_stop();
-                    "stop requested\n".into()
-                }
-                Some(w) => {
-                    w.force_stop();
-                    "force stopped\n".into()
-                }
-                None => "not running\n".into(),
-            },
-            "rebuild" => {
-                self.rebuild();
-                "ok\n".into()
-            }
-            "snap" => {
-                // Picture of the manager window, for checking the layout without screen access.
-                let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
-                if let Some(v) = self.ivars().window.get().and_then(|w| w.contentView()) {
-                    shots.push((vms_root().join(".snap-manager.png"), v));
-                }
-                for (n, w) in self.ivars().running.borrow().iter() {
-                    if let Some(v) = w.window().contentView() {
-                        shots.push((vms_root().join(format!(".snap-vm-{n}.png")), v));
-                    }
-                }
-                let mut out = String::new();
-                for (path, view) in shots {
-                    out += &snap_view(&view, &path);
-                }
-                out
-            }
-            "snap-old" => {
-                let path = vms_root().join(".snap-manager.png");
-                let Some(view) = self.ivars().window.get().and_then(|w| w.contentView()) else {
-                    return "no window\n".into();
-                };
-                let rect = view.bounds();
-                match view.bitmapImageRepForCachingDisplayInRect(rect) {
-                    Some(rep) => {
-                        view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
-                        let props = objc2_foundation::NSDictionary::new();
-                        let data = unsafe { rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &props) };
-                        match data {
-                            Some(d) if d.writeToFile_atomically(&ns(&path.to_string_lossy()), true) => format!("{}\n", path.display()),
-                            _ => "could not write the picture\n".into(),
-                        }
-                    }
-                    None => "could not draw the window\n".into(),
-                }
-            }
-            "quit" => {
-                // Not from inside this main-queue block: terminate's wait-for-VMs loop needs
-                // the main queue free, or the 60 s force-stop never fires.
-                let app = NSApplication::sharedApplication(self.mtm());
-                let _: () = unsafe { msg_send![&*app, performSelector: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64] };
-                "quitting\n".into()
-            }
-            _ => format!("unknown command: {line}\n"),
-        }
-    }
-}
+mod library;
+use library::Manager;
 
 fn check_limits(cpus: usize, mem: u64, disk: u64) -> Result<(), String> {
     let max_cpus = unsafe { VZVirtualMachineConfiguration::maximumAllowedCPUCount() };
@@ -2135,6 +1440,7 @@ fn run_gui(start: Option<String>) {
         let _ = m.set(manager.clone());
     });
     manager.build_window();
+    ops::start_monitor();
     serve_control_socket();
     install_full_screen_hotkey();
     let ticker = manager.clone();
@@ -2298,7 +1604,19 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" => print!("{}", send("snap").unwrap_or_else(|| "not running\n".into())),
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" => {
+            print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
+        }
+        "share" => {
+            // Resolve the folder here, relative to the caller's directory.
+            let mut a = args.clone();
+            if let Some(p) = a.iter_mut().skip(2).find(|x| *x != "--ro") {
+                if let Ok(abs) = std::fs::canonicalize(&*p) {
+                    *p = abs.display().to_string();
+                }
+            }
+            print!("{}", send(&a.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
+        }
         "ip" | "ssh" => {
             let name = need_name(&args);
             let cfg = Config::load(&name).unwrap_or_else(|e| {
@@ -2337,7 +1655,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome] | start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE"
             );
             exit(2)
         }

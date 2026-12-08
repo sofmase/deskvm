@@ -1,0 +1,454 @@
+//! VM operations that do not need the UI: talking to the guest over SSH, guest stats,
+//! automatic port forwarding through gvproxy, snapshots, clones and growing the disk.
+
+use super::*;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ------------------------------------------------------------------ SSH
+
+/// Arguments for a non-interactive ssh into the guest.
+pub(crate) fn ssh_args(cfg: &Config) -> Vec<String> {
+    let (host, port) = if cfg.ssh_port > 0 {
+        ("127.0.0.1".to_string(), cfg.ssh_port.to_string())
+    } else {
+        (cfg.ip.clone(), "22".to_string())
+    };
+    vec![
+        "-i".into(),
+        cfg.dir.join("ssh_key").display().to_string(),
+        "-o".into(),
+        "StrictHostKeyChecking=no".into(),
+        "-o".into(),
+        "UserKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "LogLevel=ERROR".into(),
+        "-o".into(),
+        "IdentitiesOnly=yes".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "ConnectTimeout=3".into(),
+        "-p".into(),
+        port,
+        format!("{}@{host}", cfg.ssh_user),
+    ]
+}
+
+/// Run a shell script in the guest; gives up after `timeout`.
+pub(crate) fn ssh_run(cfg: &Config, script: &str, timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new("ssh")
+        .args(ssh_args(cfg))
+        .arg("bash -s")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes());
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the guest did not answer".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { format!("exit {}", out.status) } else { err })
+    }
+}
+
+/// A .command file that opens Terminal with an ssh session into the guest.
+pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
+    let path = cfg.dir.join("Terminal.command");
+    let mut args = ssh_args(cfg);
+    if let Some(i) = args.iter().position(|a| a == "BatchMode=yes") {
+        args.drain(i - 1..=i);
+    }
+    let cleaned: Vec<String> = args.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    run(Command::new("open").arg(&path)).map(|_| ())
+}
+
+pub(crate) fn ssh_command_line(cfg: &Config) -> String {
+    format!("deskvm ssh {}", cfg.name)
+}
+
+// ------------------------------------------------------------------ guest stats
+
+#[derive(Clone, Default)]
+pub(crate) struct GuestInfo {
+    pub(crate) os: String,
+    pub(crate) kernel: String,
+    pub(crate) uptime: String,
+    pub(crate) cpus: u32,
+    pub(crate) load1: f64,
+    pub(crate) mem_total: u64,
+    pub(crate) mem_used: u64,
+    pub(crate) disk_total: u64,
+    pub(crate) disk_used: u64,
+    /// Listening TCP ports reachable from outside the guest, with the process name.
+    pub(crate) ports: Vec<(u16, String)>,
+    pub(crate) updated: Option<Instant>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum Forward {
+    Active,
+    HostBusy,
+    Failed(String),
+}
+
+static GUEST: Mutex<BTreeMap<String, GuestInfo>> = Mutex::new(BTreeMap::new());
+static WATCH: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static FORWARDS: Mutex<BTreeMap<String, BTreeMap<u16, Forward>>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn guest_info(name: &str) -> Option<GuestInfo> {
+    GUEST.lock().unwrap().get(name).cloned()
+}
+
+pub(crate) fn forwards(name: &str) -> BTreeMap<u16, Forward> {
+    FORWARDS.lock().unwrap().get(name).cloned().unwrap_or_default()
+}
+
+/// Which VMs the monitor should poll (the running ones).
+pub(crate) fn set_watched(names: BTreeSet<String>) {
+    let mut w = WATCH.lock().unwrap();
+    for gone in w.difference(&names) {
+        GUEST.lock().unwrap().remove(gone);
+        FORWARDS.lock().unwrap().remove(gone);
+    }
+    *w = names;
+}
+
+const STATS_SCRIPT: &str = r#"
+. /etc/os-release 2>/dev/null; echo "os=$PRETTY_NAME"
+echo "kernel=$(uname -r)"
+echo "uptime=$(uptime -p 2>/dev/null | sed 's/^up //')"
+echo "cpus=$(nproc)"
+echo "load=$(cut -d' ' -f1 /proc/loadavg)"
+free -b | awk '/^Mem:/ {print "mem=" $2 " " $3}'
+df -B1 --output=size,used / | awk 'NR==2 {print "disk=" $1 " " $2}'
+sudo -n ss -tlnpH 2>/dev/null | awk '{print "port=" $4 " " $6}'
+"#;
+
+fn parse_stats(text: &str) -> GuestInfo {
+    let mut g = GuestInfo::default();
+    let mut ports = BTreeMap::new();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let mut nums = v.split_whitespace().map(|x| x.parse::<u64>().unwrap_or(0));
+        match k {
+            "os" => g.os = v.to_string(),
+            "kernel" => g.kernel = v.to_string(),
+            "uptime" => g.uptime = v.to_string(),
+            "cpus" => g.cpus = v.trim().parse().unwrap_or(0),
+            "load" => g.load1 = v.trim().parse().unwrap_or(0.0),
+            "mem" => {
+                g.mem_total = nums.next().unwrap_or(0);
+                g.mem_used = nums.next().unwrap_or(0);
+            }
+            "disk" => {
+                g.disk_total = nums.next().unwrap_or(0);
+                g.disk_used = nums.next().unwrap_or(0);
+            }
+            "port" => {
+                // "0.0.0.0:8080 users:(("python3",pid=1,fd=3))"
+                let (addr, procs) = v.split_once(' ').unwrap_or((v, ""));
+                let Some((host, port)) = addr.rsplit_once(':') else { continue };
+                let Ok(port) = port.parse::<u16>() else { continue };
+                let reachable = matches!(host, "0.0.0.0" | "*" | "[::]" | "192.168.127.2");
+                if !reachable || port == 22 {
+                    continue;
+                }
+                let proc_name = procs.split('"').nth(1).unwrap_or("").to_string();
+                ports.insert(port, proc_name);
+            }
+            _ => {}
+        }
+    }
+    g.ports = ports.into_iter().collect();
+    g
+}
+
+/// Background thread: every few seconds, read each running guest's stats, keep port
+/// forwards in step with what it listens on, and apply a pending hostname.
+pub(crate) fn start_monitor() {
+    std::thread::spawn(|| loop {
+        let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
+        for name in names {
+            let Ok(mut cfg) = Config::load(&name) else { continue };
+            let mut info = match ssh_run(&cfg, STATS_SCRIPT, Duration::from_secs(8)) {
+                Ok(text) => parse_stats(&text),
+                Err(e) => {
+                    let mut old = guest_info(&name).unwrap_or_default();
+                    old.error = Some(e);
+                    old
+                }
+            };
+            if info.error.is_none() {
+                info.updated = Some(Instant::now());
+                if cfg.network == "user" {
+                    sync_forwards(&cfg, &info.ports);
+                }
+                if !cfg.pending_hostname.is_empty() {
+                    let h = cfg.pending_hostname.clone();
+                    if ssh_run(&cfg, &format!("sudo hostnamectl set-hostname {h} && sudo sed -i 's/^127.0.1.1.*/127.0.1.1 {h}/' /etc/hosts"), Duration::from_secs(10)).is_ok() {
+                        cfg.pending_hostname.clear();
+                        let _ = cfg.save();
+                    }
+                }
+            }
+            if WATCH.lock().unwrap().contains(&name) {
+                GUEST.lock().unwrap().insert(name, info);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(4));
+    });
+}
+
+// ------------------------------------------------------------------ port forwarding (gvproxy API)
+
+fn gv_api(cfg: &Config, path: &str, body: Option<&str>) -> Result<String, String> {
+    let sock = cfg.dir.join("gvapi.sock");
+    if !sock.exists() {
+        return Err("gvproxy API not available".into());
+    }
+    let mut c = Command::new("curl");
+    c.args(["-sS", "-m", "3", "--unix-socket"]).arg(&sock);
+    if let Some(b) = body {
+        c.args(["-X", "POST", "-H", "Content-Type: application/json", "--data-raw", b]);
+    }
+    c.arg(format!("http://gvproxy{path}"));
+    let out = c.output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() && !text.to_lowercase().contains("error") {
+        Ok(text)
+    } else {
+        Err(format!("{} {}", text.trim(), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+fn host_port_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn sync_forwards(cfg: &Config, ports: &[(u16, String)]) {
+    let wanted: BTreeSet<u16> = if cfg.autoforward { ports.iter().map(|p| p.0).collect() } else { BTreeSet::new() };
+    let mut all = FORWARDS.lock().unwrap();
+    let current = all.entry(cfg.name.clone()).or_default();
+    // Remove forwards for ports the guest closed.
+    let stale: Vec<u16> = current.keys().filter(|p| !wanted.contains(p)).cloned().collect();
+    for p in stale {
+        if current.get(&p) == Some(&Forward::Active) {
+            let _ = gv_api(cfg, "/services/forwarder/unexpose", Some(&format!(r#"{{"local":"127.0.0.1:{p}","protocol":"tcp"}}"#)));
+        }
+        current.remove(&p);
+    }
+    for p in wanted {
+        if current.get(&p) == Some(&Forward::Active) {
+            continue;
+        }
+        let state = if !host_port_free(p) {
+            Forward::HostBusy
+        } else {
+            match gv_api(
+                cfg,
+                "/services/forwarder/expose",
+                Some(&format!(r#"{{"local":"127.0.0.1:{p}","remote":"{}:{p}","protocol":"tcp"}}"#, USER_NET_IP)),
+            ) {
+                Ok(_) => Forward::Active,
+                Err(e) => Forward::Failed(e),
+            }
+        };
+        current.insert(p, state);
+    }
+}
+
+// ------------------------------------------------------------------ snapshots
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) created: u64,
+}
+
+fn snapshots_dir(cfg: &Config) -> PathBuf {
+    cfg.dir.join("snapshots")
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub(crate) fn when(secs: u64) -> String {
+    run(Command::new("date").args(["-r", &secs.to_string(), "+%d %b %Y, %H:%M"])).unwrap_or_default().trim().to_string()
+}
+
+/// APFS clone (copy-on-write): instant, and shares blocks until either side changes.
+fn clone_file(src: &Path, dst: &Path) -> Result<(), String> {
+    run(Command::new("cp").arg("-c").arg(src).arg(dst)).map(|_| ())
+}
+
+pub(crate) fn list_snapshots(cfg: &Config) -> Vec<Snapshot> {
+    let mut out: Vec<Snapshot> = std::fs::read_dir(snapshots_dir(cfg))
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let id = e.file_name().into_string().ok()?;
+                    let meta = std::fs::read_to_string(e.path().join("snapshot.info")).ok()?;
+                    let mut label = String::new();
+                    let mut created = 0;
+                    for l in meta.lines() {
+                        if let Some(v) = l.strip_prefix("label=") {
+                            label = v.to_string();
+                        } else if let Some(v) = l.strip_prefix("created=") {
+                            created = v.parse().unwrap_or(0);
+                        }
+                    }
+                    Some(Snapshot { id, label, created })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|s| std::cmp::Reverse(s.created));
+    out
+}
+
+const SNAPSHOT_FILES: [&str; 3] = ["disk", "efi-vars", "vm.conf"];
+
+pub(crate) fn take_snapshot(cfg: &Config, label: &str) -> Result<(), String> {
+    let created = now_secs();
+    let id = format!("{created}");
+    let dir = snapshots_dir(cfg).join(&id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for f in SNAPSHOT_FILES {
+        if let Err(e) = clone_file(&cfg.dir.join(f), &dir.join(f)) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    }
+    let label = if label.trim().is_empty() { when(created) } else { label.trim().replace('\n', " ") };
+    std::fs::write(dir.join("snapshot.info"), format!("label={label}\ncreated={created}\n")).map_err(|e| e.to_string())
+}
+
+/// Put the VM back to a snapshot. The current state is snapshotted first, so this can be undone.
+pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
+    let dir = snapshots_dir(cfg).join(id);
+    if !dir.join("disk").exists() {
+        return Err("that snapshot is gone".into());
+    }
+    take_snapshot(cfg, &format!("Before restoring, {}", when(now_secs())))?;
+    for f in SNAPSHOT_FILES {
+        let tmp = cfg.dir.join(format!("{f}.restore"));
+        let _ = std::fs::remove_file(&tmp);
+        clone_file(&dir.join(f), &tmp)?;
+        std::fs::rename(&tmp, cfg.dir.join(f)).map_err(|e| e.to_string())?;
+    }
+    // Keep this VM's own identity fields that a snapshot's vm.conf might predate.
+    if let Ok(mut restored) = Config::load(&cfg.name) {
+        restored.ssh_port = cfg.ssh_port;
+        restored.shares = cfg.shares.clone();
+        restored.autoforward = cfg.autoforward;
+        let _ = restored.save();
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
+    if id.is_empty() || id.contains('/') {
+        return Err("bad snapshot id".into());
+    }
+    std::fs::remove_dir_all(snapshots_dir(cfg).join(id)).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ clone, grow
+
+/// A new VM from a stopped one: same disk (APFS clone), new MAC, SSH port, machine id and hostname.
+pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
+    if !valid_name(new_name) {
+        return Err("use letters, digits, - or _ for the name".into());
+    }
+    let dir = vm_path(new_name);
+    if dir.exists() {
+        return Err(format!("{new_name} already exists"));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        for f in ["disk", "efi-vars", "ssh_key", "ssh_key.pub"] {
+            clone_file(&src.dir.join(f), &dir.join(f))?;
+        }
+        let mut cfg = src.clone();
+        cfg.name = new_name.to_string();
+        cfg.dir = dir.clone();
+        cfg.mac = random_mac();
+        cfg.ssh_port = if cfg.network == "user" { next_free_ssh_port() } else { 0 };
+        if cfg.network != "user" {
+            cfg.ip = next_free_ip();
+        }
+        cfg.pending_hostname = new_name.to_string();
+        cfg.save().map_err(|e| e.to_string())?;
+        let id = unsafe { VZGenericMachineIdentifier::new() };
+        let data = unsafe { id.dataRepresentation() };
+        std::fs::write(dir.join("machine-id"), data.to_vec()).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+/// Grow the disk image (the VM must be stopped). The guest grows its partition and
+/// filesystem by itself on the next boot (cloud-init growpart + resizefs).
+pub(crate) fn grow_disk(cfg: &Config, new_gib: u64) -> Result<(), String> {
+    if new_gib <= cfg.disk_gib {
+        return Err(format!("The disk is already {} GB; it can only grow.", cfg.disk_gib));
+    }
+    if !(10..=2048).contains(&new_gib) {
+        return Err("Disk must be between 10 and 2048 GB.".into());
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(cfg.dir.join("disk"))
+        .and_then(|f| f.set_len(new_gib << 30))
+        .map_err(|e| e.to_string())
+}
+
+/// Free space on the Mac volume that holds the VMs.
+pub(crate) fn host_free_bytes() -> u64 {
+    let path = std::ffi::CString::new(vms_root().to_string_lossy().as_bytes()).unwrap_or_default();
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut st) } == 0 {
+        st.f_bavail * st.f_bsize as u64
+    } else {
+        0
+    }
+}
+
+/// Make sure an older guest mounts the Mac folders share at /mnt/mac.
+pub(crate) fn ensure_guest_mount(cfg: &Config) -> Result<(), String> {
+    ssh_run(
+        cfg,
+        "grep -q ' /mnt/mac ' /etc/fstab || echo 'deskvm /mnt/mac virtiofs defaults,nofail 0 0' | sudo tee -a /etc/fstab >/dev/null\n\
+         sudo mkdir -p /mnt/mac\n\
+         mountpoint -q /mnt/mac || sudo mount /mnt/mac",
+        Duration::from_secs(15),
+    )
+    .map(|_| ())
+}

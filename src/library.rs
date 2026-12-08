@@ -1,0 +1,1987 @@
+//! The library window: a sidebar of VMs and, for the selected one, tabs for Overview,
+//! Hardware, Storage, Network, Sharing, Snapshots and Logs. Everything updates live.
+
+use super::ops::{self, Forward};
+use super::*;
+use objc2_app_kit::{
+    NSStandardKeyBindingResponding, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSSlider, NSTextView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectView, NSWorkspace,
+};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+const SIDEBAR_W: f64 = 248.0;
+const ROW_H: f64 = 54.0;
+const TABS: [&str; 7] = ["Overview", "Hardware", "Storage", "Network", "Sharing", "Snapshots", "Logs"];
+const LABEL_W: f64 = 170.0;
+
+/// Work to do once a VM has shut down (then it is started again where that makes sense).
+#[derive(Clone)]
+enum Pending {
+    Grow(u64),
+    Snapshot(String),
+    Restore(String),
+    Restart,
+}
+
+struct Row {
+    bg: Retained<NSBox>,
+    dot: Retained<NSTextField>,
+    sub: Retained<NSTextField>,
+}
+
+#[derive(Default)]
+struct Pane {
+    labels: HashMap<&'static str, Retained<NSTextField>>,
+    bars: HashMap<&'static str, Retained<NSProgressIndicator>>,
+    fields: HashMap<&'static str, Retained<NSTextField>>,
+    sliders: HashMap<&'static str, Retained<NSSlider>>,
+    buttons: HashMap<&'static str, Retained<NSButton>>,
+    text: Option<Retained<NSTextView>>,
+    /// Shape of list content; when it changes the pane is rebuilt.
+    signature: String,
+}
+
+pub(crate) struct ManagerIvars {
+    window: OnceCell<Retained<NSWindow>>,
+    sidebar: OnceCell<Retained<FlippedView>>,
+    detail: OnceCell<Retained<FlippedView>>,
+    pane_scroll: OnceCell<Retained<NSScrollView>>,
+    pane_view: OnceCell<Retained<FlippedView>>,
+    header_title: OnceCell<Retained<NSTextField>>,
+    header_dot: OnceCell<Retained<NSTextField>>,
+    header_state: OnceCell<Retained<NSTextField>>,
+    primary: OnceCell<Retained<NSButton>>,
+    stop: OnceCell<Retained<NSButton>>,
+    more: OnceCell<Retained<NSPopUpButton>>,
+    tabs: OnceCell<Retained<NSSegmentedControl>>,
+    empty: OnceCell<Retained<FlippedView>>,
+    rows: RefCell<Vec<Row>>,
+    names: RefCell<Vec<String>>,
+    selected: RefCell<Option<String>>,
+    tab: Cell<usize>,
+    pane: RefCell<Pane>,
+    pending: RefCell<HashMap<String, Pending>>,
+    pub(crate) running: RefCell<HashMap<String, Retained<VmWindow>>>,
+    quitting: Cell<bool>,
+    quit_deadline: Cell<u32>,
+    ticks: Cell<u64>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DeskVMLibrary"]
+    #[ivars = ManagerIvars]
+    pub(crate) struct Manager;
+
+    unsafe impl NSObjectProtocol for Manager {}
+
+    unsafe impl NSWindowDelegate for Manager {
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, _n: &NSNotification) {
+            self.fit_pane();
+        }
+    }
+
+    unsafe impl NSApplicationDelegate for Manager {
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if self.live_vms().is_empty() {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            self.ivars().quitting.set(true);
+            self.ivars().quit_deadline.set(60);
+            for w in self.live_vms() {
+                w.request_stop();
+            }
+            NSApplicationTerminateReply::TerminateLater
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            self.window().makeKeyAndOrderFront(None);
+            true
+        }
+    }
+
+    impl Manager {
+        #[unsafe(method(selectRow:))]
+        fn select_row(&self, sender: Option<&AnyObject>) {
+            let Some(tag) = tag_of(sender) else { return };
+            let name = self.ivars().names.borrow().get(tag).cloned();
+            if let Some(name) = name {
+                self.select(Some(name));
+            }
+        }
+
+        #[unsafe(method(tabChanged:))]
+        fn tab_changed(&self, _sender: Option<&AnyObject>) {
+            let t = self.ivars().tabs.get().map(|t| t.selectedSegment()).unwrap_or(0).max(0) as usize;
+            self.ivars().tab.set(t);
+            self.build_pane();
+        }
+
+        #[unsafe(method(newVM:))]
+        fn new_vm_action(&self, _sender: Option<&AnyObject>) {
+            self.new_vm_dialog();
+        }
+
+        #[unsafe(method(primaryAction:))]
+        fn primary_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(name) = self.sel() {
+                self.start_vm(&name);
+            }
+        }
+
+        #[unsafe(method(stopAction:))]
+        fn stop_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(w) = self.sel_window() {
+                w.request_stop();
+            }
+        }
+
+        #[unsafe(method(forceStop:))]
+        fn force_stop_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(w) = self.sel_window() {
+                w.force_stop();
+            }
+        }
+
+        #[unsafe(method(restartAction:))]
+        fn restart_action(&self, _sender: Option<&AnyObject>) {
+            if let (Some(name), Some(w)) = (self.sel(), self.sel_window()) {
+                self.ivars().pending.borrow_mut().insert(name, Pending::Restart);
+                w.request_stop();
+            }
+        }
+
+        #[unsafe(method(cloneAction:))]
+        fn clone_action(&self, _sender: Option<&AnyObject>) {
+            self.clone_dialog();
+        }
+
+        #[unsafe(method(deleteAction:))]
+        fn delete_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(name) = self.sel() {
+                self.delete_dialog(&name);
+            }
+        }
+
+        #[unsafe(method(finderAction:))]
+        fn finder_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(cfg) = self.sel_cfg() {
+                reveal(&cfg.dir.join("vm.conf"));
+            }
+        }
+
+        #[unsafe(method(terminalAction:))]
+        fn terminal_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(cfg) = self.sel_cfg() {
+                if let Err(e) = ops::open_terminal(&cfg) {
+                    self.alert("Could not open Terminal", &e);
+                }
+            }
+        }
+
+        #[unsafe(method(copySSH:))]
+        fn copy_ssh(&self, _sender: Option<&AnyObject>) {
+            if let Some(cfg) = self.sel_cfg() {
+                copy_text(&ops::ssh_command_line(&cfg));
+                self.flash("ssh_note", "Copied");
+            }
+        }
+
+        #[unsafe(method(sliderMoved:))]
+        fn slider_moved(&self, _sender: Option<&AnyObject>) {
+            self.hardware_changed();
+        }
+
+        #[unsafe(method(applyHardware:))]
+        fn apply_hardware(&self, _sender: Option<&AnyObject>) {
+            self.save_hardware();
+        }
+
+        #[unsafe(method(growDisk:))]
+        fn grow_disk_action(&self, _sender: Option<&AnyObject>) {
+            self.grow_disk();
+        }
+
+        #[unsafe(method(toggleForward:))]
+        fn toggle_forward(&self, sender: Option<&AnyObject>) {
+            let on = sender
+                .and_then(|s| s.downcast_ref::<NSButton>())
+                .map(|b| b.state() == objc2_app_kit::NSControlStateValueOn)
+                .unwrap_or(true);
+            if let Some(mut cfg) = self.sel_cfg() {
+                cfg.autoforward = on;
+                let _ = cfg.save();
+            }
+        }
+
+        #[unsafe(method(openPort:))]
+        fn open_port(&self, sender: Option<&AnyObject>) {
+            if let Some(port) = tag_of(sender) {
+                let url = NSURL::URLWithString(&ns(&format!("http://localhost:{port}/")));
+                if let Some(url) = url {
+                    NSWorkspace::sharedWorkspace().openURL(&url);
+                }
+            }
+        }
+
+        #[unsafe(method(addShare:))]
+        fn add_share(&self, _sender: Option<&AnyObject>) {
+            self.add_share_dialog();
+        }
+
+        #[unsafe(method(removeShare:))]
+        fn remove_share(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            self.edit_shares(|shares| {
+                if i < shares.len() {
+                    shares.remove(i);
+                }
+            });
+        }
+
+        #[unsafe(method(toggleShareRO:))]
+        fn toggle_share_ro(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            self.edit_shares(|shares| {
+                if let Some(s) = shares.get_mut(i) {
+                    s.read_only = !s.read_only;
+                }
+            });
+        }
+
+        #[unsafe(method(revealShare:))]
+        fn reveal_share(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            if let Some(s) = self.sel_cfg().and_then(|c| c.shares.get(i).cloned()) {
+                reveal(&s.path);
+            }
+        }
+
+        #[unsafe(method(takeSnapshot:))]
+        fn take_snapshot_action(&self, _sender: Option<&AnyObject>) {
+            self.take_snapshot();
+        }
+
+        #[unsafe(method(restoreSnapshot:))]
+        fn restore_snapshot_action(&self, sender: Option<&AnyObject>) {
+            if let Some(i) = tag_of(sender) {
+                self.restore_snapshot(i);
+            }
+        }
+
+        #[unsafe(method(deleteSnapshot:))]
+        fn delete_snapshot_action(&self, sender: Option<&AnyObject>) {
+            if let Some(i) = tag_of(sender) {
+                self.delete_snapshot(i);
+            }
+        }
+
+        #[unsafe(method(refreshLogs:))]
+        fn refresh_logs(&self, _sender: Option<&AnyObject>) {
+            self.fill_logs();
+        }
+    }
+);
+
+fn tag_of(sender: Option<&AnyObject>) -> Option<usize> {
+    let tag = sender?.downcast_ref::<NSControl>()?.tag();
+    (tag >= 0).then_some(tag as usize)
+}
+
+fn reveal(path: &Path) {
+    let url = file_url(path);
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
+}
+
+fn copy_text(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    pb.setString_forType(&ns(text), unsafe { NSPasteboardTypeString });
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+fn flipped(mtm: MainThreadMarker, frame: NSRect) -> Retained<FlippedView> {
+    unsafe { msg_send![FlippedView::alloc(mtm), initWithFrame: frame] }
+}
+
+fn bar(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSProgressIndicator> {
+    let b = NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), frame);
+    b.setStyle(NSProgressIndicatorStyle::Bar);
+    b.setIndeterminate(false);
+    b.setMinValue(0.0);
+    b.setMaxValue(1.0);
+    b
+}
+
+fn pct(used: u64, total: u64) -> f64 {
+    if total == 0 { 0.0 } else { used as f64 / total as f64 }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Builds a pane top-down: sections, label/value rows and controls.
+struct Form<'a> {
+    m: &'a Manager,
+    view: Retained<FlippedView>,
+    y: f64,
+    width: f64,
+    mtm: MainThreadMarker,
+}
+
+impl<'a> Form<'a> {
+    const X: f64 = 28.0;
+
+    fn section(&mut self, title: &str) {
+        self.y += if self.y > 20.0 { 22.0 } else { 6.0 };
+        let l = label(title, 13.0, true, false, self.mtm);
+        l.setFrame(rect(Self::X, self.y, self.width - 2.0 * Self::X, 18.0));
+        self.view.addSubview(&l);
+        self.y += 24.0;
+        let line = NSBox::initWithFrame(NSBox::alloc(self.mtm), rect(Self::X, self.y, self.width - 2.0 * Self::X, 1.0));
+        line.setBoxType(NSBoxType::Separator);
+        line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        self.view.addSubview(&line);
+        self.y += 10.0;
+    }
+
+    fn key(&mut self, text: &str) {
+        let k = label(text, 12.0, false, true, self.mtm);
+        k.setFrame(rect(Self::X, self.y + 2.0, LABEL_W - 8.0, 16.0));
+        self.view.addSubview(&k);
+    }
+
+    /// "Key      value" row; returns the value label for live updates.
+    fn text(&mut self, key: &str, value: &str) -> Retained<NSTextField> {
+        self.key(key);
+        let v = label(value, 12.0, false, false, self.mtm);
+        v.setFrame(rect(Self::X + LABEL_W, self.y + 2.0, self.width - LABEL_W - 2.0 * Self::X, 16.0));
+        v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        v.setSelectable(true);
+        self.view.addSubview(&v);
+        self.y += 26.0;
+        v
+    }
+
+    /// "Key   [=====    ]  caption" row.
+    fn meter(&mut self, key: &str) -> (Retained<NSProgressIndicator>, Retained<NSTextField>) {
+        self.key(key);
+        let b = bar(self.mtm, rect(Self::X + LABEL_W, self.y + 4.0, 220.0, 12.0));
+        self.view.addSubview(&b);
+        let c = label("", 12.0, false, true, self.mtm);
+        c.setFrame(rect(Self::X + LABEL_W + 232.0, self.y + 2.0, self.width - LABEL_W - 260.0 - 2.0 * Self::X, 16.0));
+        c.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        self.view.addSubview(&c);
+        self.y += 26.0;
+        (b, c)
+    }
+
+    fn note(&mut self, text: &str) -> Retained<NSTextField> {
+        let n = NSTextField::wrappingLabelWithString(&ns(text), self.mtm);
+        n.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        n.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let w = self.width - 2.0 * Self::X;
+        n.setFrame(rect(Self::X, self.y, w, 16.0));
+        let h = n.sizeThatFits(NSSize::new(w, 1000.0)).height.max(16.0);
+        n.setFrame(rect(Self::X, self.y, w, h));
+        n.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        self.view.addSubview(&n);
+        self.y += h + 8.0;
+        n
+    }
+
+    /// A row of buttons starting at `x`; returns them in order.
+    fn buttons(&mut self, x: f64, specs: &[(&str, Sel, isize)]) -> Vec<Retained<NSButton>> {
+        let mut out = Vec::new();
+        let mut cx = x;
+        for (title, action, tag) in specs {
+            let b = make_button(title, *action, self.m, self.mtm);
+            b.setTag(*tag);
+            let w = b.fittingSize().width.max(70.0) + 8.0;
+            b.setFrame(rect(cx, self.y - 3.0, w, 28.0));
+            self.view.addSubview(&b);
+            cx += w + 6.0;
+            out.push(b);
+        }
+        self.y += 32.0;
+        out
+    }
+
+    fn done(self) -> f64 {
+        self.y + 24.0
+    }
+}
+
+impl Manager {
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ManagerIvars {
+            window: OnceCell::new(),
+            sidebar: OnceCell::new(),
+            detail: OnceCell::new(),
+            pane_scroll: OnceCell::new(),
+            pane_view: OnceCell::new(),
+            header_title: OnceCell::new(),
+            header_dot: OnceCell::new(),
+            header_state: OnceCell::new(),
+            primary: OnceCell::new(),
+            stop: OnceCell::new(),
+            more: OnceCell::new(),
+            tabs: OnceCell::new(),
+            empty: OnceCell::new(),
+            rows: RefCell::new(Vec::new()),
+            names: RefCell::new(Vec::new()),
+            selected: RefCell::new(None),
+            tab: Cell::new(0),
+            pane: RefCell::new(Pane::default()),
+            pending: RefCell::new(HashMap::new()),
+            running: RefCell::new(HashMap::new()),
+            quitting: Cell::new(false),
+            quit_deadline: Cell::new(0),
+            ticks: Cell::new(0),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(crate) fn mtm(&self) -> MainThreadMarker {
+        MainThreadMarker::from(self)
+    }
+
+    fn window(&self) -> &NSWindow {
+        self.ivars().window.get().unwrap()
+    }
+
+    fn sel(&self) -> Option<String> {
+        self.ivars().selected.borrow().clone()
+    }
+
+    fn sel_cfg(&self) -> Option<Config> {
+        self.sel().and_then(|n| Config::load(&n).ok())
+    }
+
+    fn sel_window(&self) -> Option<Retained<VmWindow>> {
+        let name = self.sel()?;
+        self.ivars().running.borrow().get(&name).cloned()
+    }
+
+    fn is_up(&self, name: &str) -> bool {
+        self.ivars().running.borrow().get(name).map(|w| !is_down(w.raw_state())).unwrap_or(false)
+    }
+
+    fn vz_state(&self, name: &str) -> VZVirtualMachineState {
+        self.ivars()
+            .running
+            .borrow()
+            .get(name)
+            .map(|w| w.raw_state())
+            .unwrap_or(VZVirtualMachineState::Stopped)
+    }
+
+    pub(crate) fn live_vms(&self) -> Vec<Retained<VmWindow>> {
+        self.ivars().running.borrow().values().filter(|w| !is_down(w.raw_state())).cloned().collect()
+    }
+
+    fn alert(&self, title: &str, text: &str) {
+        let a = NSAlert::new(self.mtm());
+        a.setMessageText(&ns(title));
+        a.setInformativeText(&ns(text));
+        a.runModal();
+    }
+
+    fn confirm(&self, title: &str, text: &str, ok: &str, destructive: bool) -> bool {
+        let a = NSAlert::new(self.mtm());
+        if destructive {
+            a.setAlertStyle(NSAlertStyle::Warning);
+        }
+        a.setMessageText(&ns(title));
+        a.setInformativeText(&ns(text));
+        a.addButtonWithTitle(&ns(ok));
+        a.addButtonWithTitle(&ns("Cancel"));
+        a.runModal() == 1000
+    }
+
+    /// Ask for one line of text.
+    fn ask(&self, title: &str, text: &str, ok: &str, value: &str) -> Option<String> {
+        let mtm = self.mtm();
+        let a = NSAlert::new(mtm);
+        a.setMessageText(&ns(title));
+        a.setInformativeText(&ns(text));
+        a.addButtonWithTitle(&ns(ok));
+        a.addButtonWithTitle(&ns("Cancel"));
+        let f = NSTextField::textFieldWithString(&ns(value), mtm);
+        f.setFrame(rect(0.0, 0.0, 280.0, 24.0));
+        a.setAccessoryView(Some(&f));
+        a.window().setInitialFirstResponder(Some(&f));
+        (a.runModal() == 1000).then(|| f.stringValue().to_string().trim().to_string())
+    }
+
+    // ------------------------------------------------------------------ window
+
+    pub(crate) fn build_window(&self) {
+        let mtm = self.mtm();
+        let (w, h) = (1120.0, 720.0);
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect(0.0, 0.0, w, h),
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable
+                    | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&ns("deskvm"));
+        window.setContentMinSize(NSSize::new(920.0, 560.0));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+
+        let content = flipped(mtm, rect(0.0, 0.0, w, h));
+        let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+
+        // Sidebar
+        let side_bg = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, SIDEBAR_W, h));
+        side_bg.setMaterial(NSVisualEffectMaterial::Sidebar);
+        side_bg.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        side_bg.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&side_bg);
+        let sidebar = flipped(mtm, rect(0.0, 0.0, SIDEBAR_W, h));
+        sidebar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&sidebar);
+        let edge = NSBox::initWithFrame(NSBox::alloc(mtm), rect(SIDEBAR_W, 0.0, 1.0, h));
+        edge.setBoxType(NSBoxType::Separator);
+        edge.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&edge);
+
+        // Detail
+        let detail = flipped(mtm, rect(SIDEBAR_W + 1.0, 0.0, w - SIDEBAR_W - 1.0, h));
+        detail.setAutoresizingMask(fill);
+        content.addSubview(&detail);
+        let dw = w - SIDEBAR_W - 1.0;
+        let top = NSAutoresizingMaskOptions::ViewMaxYMargin;
+        let right = NSAutoresizingMaskOptions::ViewMinXMargin | top;
+
+        let title = label("", 24.0, true, false, mtm);
+        title.setFrame(rect(28.0, 22.0, dw - 420.0, 30.0));
+        title.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | top);
+        detail.addSubview(&title);
+        let dot = label("●", 13.0, false, false, mtm);
+        dot.setFrame(rect(28.0, 58.0, 16.0, 18.0));
+        detail.addSubview(&dot);
+        let state = label("", 12.0, false, true, mtm);
+        state.setFrame(rect(44.0, 59.0, dw - 470.0, 16.0));
+        state.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | top);
+        detail.addSubview(&state);
+
+        let more = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(dw - 78.0, 26.0, 52.0, 30.0), true);
+        more.addItemWithTitle(&ns("⋯"));
+        for (t, a) in [
+            ("Restart", sel!(restartAction:)),
+            ("Force stop", sel!(forceStop:)),
+            ("Clone…", sel!(cloneAction:)),
+            ("Open in Terminal", sel!(terminalAction:)),
+            ("Show in Finder", sel!(finderAction:)),
+            ("Delete…", sel!(deleteAction:)),
+        ] {
+            more.addItemWithTitle(&ns(t));
+            if let Some(item) = more.lastItem() {
+                unsafe {
+                    item.setTarget(Some(self));
+                    item.setAction(Some(a));
+                }
+            }
+        }
+        more.setAutoresizingMask(right);
+        detail.addSubview(&more);
+        let stop = make_button("Shut down", sel!(stopAction:), self, mtm);
+        stop.setFrame(rect(dw - 190.0, 26.0, 106.0, 30.0));
+        stop.setAutoresizingMask(right);
+        detail.addSubview(&stop);
+        let primary = make_button("Start", sel!(primaryAction:), self, mtm);
+        primary.setFrame(rect(dw - 302.0, 26.0, 106.0, 30.0));
+        primary.setAutoresizingMask(right);
+        primary.setKeyEquivalent(&ns("\r"));
+        detail.addSubview(&primary);
+
+        let labels: Vec<Retained<NSString>> = TABS.iter().map(|t| ns(t)).collect();
+        let tabs = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &NSArray::from_retained_slice(&labels),
+                NSSegmentSwitchTracking::SelectOne,
+                Some(self),
+                Some(sel!(tabChanged:)),
+                mtm,
+            )
+        };
+        tabs.setSelectedSegment(0);
+        tabs.setFrame(rect(28.0, 92.0, tabs.fittingSize().width, 26.0));
+        detail.addSubview(&tabs);
+
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 128.0, dw, h - 128.0));
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setDrawsBackground(false);
+        scroll.setAutoresizingMask(fill);
+        let pane = flipped(mtm, rect(0.0, 0.0, dw, 200.0));
+        scroll.setDocumentView(Some(&pane));
+        detail.addSubview(&scroll);
+        let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, 127.0, dw, 1.0));
+        line.setBoxType(NSBoxType::Separator);
+        line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | top);
+        detail.addSubview(&line);
+
+        // Shown instead of the detail when there are no VMs.
+        let empty = flipped(mtm, rect(SIDEBAR_W + 1.0, 0.0, dw, h));
+        empty.setAutoresizingMask(fill);
+        let e1 = label("No virtual machines yet", 22.0, true, false, mtm);
+        e1.setFrame(rect(40.0, 200.0, dw - 80.0, 30.0));
+        empty.addSubview(&e1);
+        let e2 = NSTextField::wrappingLabelWithString(
+            &ns("Create one with “New VM”. deskvm downloads Ubuntu 24.04, installs a desktop (about 10 minutes) and signs you in."),
+            mtm,
+        );
+        e2.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        e2.setFrame(rect(40.0, 240.0, 480.0, 40.0));
+        empty.addSubview(&e2);
+        let e3 = make_button("New VM…", sel!(newVM:), self, mtm);
+        e3.setFrame(rect(36.0, 292.0, 120.0, 32.0));
+        empty.addSubview(&e3);
+        empty.setHidden(true);
+        content.addSubview(&empty);
+
+        window.setContentView(Some(&content));
+        let _ = self.ivars().sidebar.set(sidebar);
+        let _ = self.ivars().detail.set(detail);
+        let _ = self.ivars().pane_scroll.set(scroll);
+        let _ = self.ivars().pane_view.set(pane);
+        let _ = self.ivars().header_title.set(title);
+        let _ = self.ivars().header_dot.set(dot);
+        let _ = self.ivars().header_state.set(state);
+        let _ = self.ivars().primary.set(primary);
+        let _ = self.ivars().stop.set(stop);
+        let _ = self.ivars().more.set(more);
+        let _ = self.ivars().tabs.set(tabs);
+        let _ = self.ivars().empty.set(empty);
+        let _ = self.ivars().window.set(window);
+        let autosave = ns("deskvm-library");
+        if !self.window().setFrameUsingName(&autosave) {
+            self.window().center();
+        }
+        let _ = self.window().setFrameAutosaveName(&autosave);
+        self.rebuild();
+        self.window().makeKeyAndOrderFront(None);
+    }
+
+    // ------------------------------------------------------------------ sidebar
+
+    fn all_names() -> Vec<String> {
+        let mut names = list_vms();
+        for n in PREPARING.lock().unwrap().keys() {
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// Rebuild the sidebar rows (when the set of VMs changes).
+    pub(crate) fn rebuild(&self) {
+        let mtm = self.mtm();
+        let names = Self::all_names();
+        let sidebar = self.ivars().sidebar.get().unwrap();
+        for v in sidebar.subviews().to_vec() {
+            v.removeFromSuperview();
+        }
+        let head = label("VIRTUAL MACHINES", 11.0, true, true, mtm);
+        head.setFrame(rect(18.0, 16.0, SIDEBAR_W - 36.0, 14.0));
+        sidebar.addSubview(&head);
+        let mut rows = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let y = 38.0 + i as f64 * ROW_H;
+            let bg = NSBox::initWithFrame(NSBox::alloc(mtm), rect(8.0, y, SIDEBAR_W - 16.0, ROW_H - 4.0));
+            bg.setBoxType(NSBoxType::Custom);
+            bg.setTitlePosition(NSTitlePosition::NoTitle);
+            bg.setCornerRadius(7.0);
+            bg.setBorderWidth(0.0);
+            bg.setFillColor(&NSColor::clearColor());
+            sidebar.addSubview(&bg);
+            let dot = label("●", 12.0, false, false, mtm);
+            dot.setFrame(rect(18.0, y + 9.0, 14.0, 16.0));
+            sidebar.addSubview(&dot);
+            let t = label(name, 13.0, true, false, mtm);
+            t.setFrame(rect(36.0, y + 8.0, SIDEBAR_W - 56.0, 18.0));
+            sidebar.addSubview(&t);
+            let sub = label("", 11.0, false, true, mtm);
+            sub.setFrame(rect(36.0, y + 27.0, SIDEBAR_W - 56.0, 15.0));
+            sidebar.addSubview(&sub);
+            // Clicking anywhere on the row selects it.
+            let hit = make_button("", sel!(selectRow:), self, mtm);
+            hit.setTransparent(true);
+            hit.setTag(i as isize);
+            hit.setFrame(rect(8.0, y, SIDEBAR_W - 16.0, ROW_H - 4.0));
+            sidebar.addSubview(&hit);
+            rows.push(Row { bg, dot, sub });
+        }
+        let add = make_button("＋  New VM", sel!(newVM:), self, mtm);
+        add.setKeyEquivalent(&ns("n"));
+        add.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        let sh = sidebar.frame().size.height;
+        add.setFrame(rect(12.0, sh - 46.0, SIDEBAR_W - 24.0, 32.0));
+        add.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        sidebar.addSubview(&add);
+
+        *self.ivars().rows.borrow_mut() = rows;
+        *self.ivars().names.borrow_mut() = names.clone();
+        let keep = self.sel().filter(|s| names.contains(s));
+        self.select(keep.or_else(|| names.first().cloned()));
+    }
+
+    fn select(&self, name: Option<String>) {
+        let changed = *self.ivars().selected.borrow() != name;
+        *self.ivars().selected.borrow_mut() = name.clone();
+        let none = name.is_none();
+        self.ivars().empty.get().unwrap().setHidden(!none);
+        self.ivars().detail.get().unwrap().setHidden(none);
+        self.refresh_sidebar();
+        self.refresh_header();
+        if changed || self.ivars().pane.borrow().labels.is_empty() {
+            self.build_pane();
+        }
+    }
+
+    fn row_subtitle(&self, name: &str) -> String {
+        if let Some(p) = PREPARING.lock().unwrap().get(name) {
+            return format!("Creating · {p}");
+        }
+        let state = capitalize(state_name(self.vz_state(name)));
+        match Config::load(name) {
+            Ok(c) => format!("{state} · {} CPUs · {} GB", c.cpus, c.memory_gib),
+            Err(_) => state,
+        }
+    }
+
+    fn state_color_for(&self, name: &str) -> Retained<NSColor> {
+        if PREPARING.lock().unwrap().contains_key(name) {
+            NSColor::systemOrangeColor()
+        } else {
+            state_color(self.vz_state(name))
+        }
+    }
+
+    fn refresh_sidebar(&self) {
+        let names = self.ivars().names.borrow().clone();
+        let sel = self.sel();
+        for (name, row) in names.iter().zip(self.ivars().rows.borrow().iter()) {
+            row.dot.setTextColor(Some(&self.state_color_for(name)));
+            row.sub.setStringValue(&ns(&self.row_subtitle(name)));
+            let fill = if Some(name) == sel.as_ref() {
+                NSColor::unemphasizedSelectedContentBackgroundColor()
+            } else {
+                NSColor::clearColor()
+            };
+            row.bg.setFillColor(&fill);
+        }
+    }
+
+    // ------------------------------------------------------------------ header
+
+    fn refresh_header(&self) {
+        let Some(name) = self.sel() else { return };
+        let iv = self.ivars();
+        iv.header_title.get().unwrap().setStringValue(&ns(&name));
+        iv.header_dot.get().unwrap().setTextColor(Some(&self.state_color_for(&name)));
+        let preparing = PREPARING.lock().unwrap().get(&name).cloned();
+        let up = self.is_up(&name);
+        let mut parts = Vec::new();
+        match &preparing {
+            Some(p) => parts.push(format!("Creating: {p}")),
+            None => parts.push(capitalize(&self.ivars().running.borrow().get(&name).map(|w| w.status_text()).unwrap_or_else(|| "stopped".into()))),
+        }
+        if let Some(p) = iv.pending.borrow().get(&name) {
+            parts.push(
+                match p {
+                    Pending::Grow(g) => format!("growing the disk to {g} GB after shutdown"),
+                    Pending::Snapshot(_) => "taking a snapshot after shutdown".into(),
+                    Pending::Restore(_) => "restoring a snapshot after shutdown".into(),
+                    Pending::Restart => "restarting".into(),
+                },
+            );
+        }
+        if let Ok(c) = Config::load(&name) {
+            let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| "Ubuntu 24.04".into());
+            parts.push(format!("{os} · {}", if c.desktop == "gnome" { "GNOME" } else { "KDE Plasma" }));
+        }
+        iv.header_state.get().unwrap().setStringValue(&ns(&parts.join("  ·  ")));
+        let busy = preparing.is_some();
+        let primary = iv.primary.get().unwrap();
+        primary.setTitle(&ns(if up { "Open" } else { "Start" }));
+        primary.setEnabled(!busy && !iv.pending.borrow().contains_key(&name));
+        iv.stop.get().unwrap().setEnabled(up);
+        let more = iv.more.get().unwrap();
+        // Items: 0 title, 1 Restart, 2 Force stop, 3 Clone, 4 Terminal, 5 Finder, 6 Delete
+        more.setAutoenablesItems(false);
+        let enable = |i: isize, on: bool| {
+            if let Some(it) = more.itemAtIndex(i) {
+                it.setEnabled(on);
+            }
+        };
+        enable(1, up);
+        enable(2, up);
+        enable(3, !up && !busy);
+        enable(4, up);
+        enable(5, !busy);
+        enable(6, !up && !busy);
+    }
+
+    // ------------------------------------------------------------------ panes
+
+    fn fit_pane(&self) {
+        let (Some(scroll), Some(pane)) = (self.ivars().pane_scroll.get(), self.ivars().pane_view.get()) else { return };
+        let visible = scroll.contentSize();
+        let h = pane.frame().size.height.max(visible.height);
+        pane.setFrame(rect(0.0, 0.0, visible.width, h));
+        if let Some(t) = &self.ivars().pane.borrow().text {
+            if let Some(sv) = t.enclosingScrollView() {
+                let f = sv.frame();
+                sv.setFrame(rect(f.origin.x, f.origin.y, visible.width - 2.0 * Form::X, (visible.height - f.origin.y - 20.0).max(200.0)));
+            }
+        }
+    }
+
+    fn build_pane(&self) {
+        let mtm = self.mtm();
+        let pane_view = self.ivars().pane_view.get().unwrap();
+        for v in pane_view.subviews().to_vec() {
+            v.removeFromSuperview();
+        }
+        *self.ivars().pane.borrow_mut() = Pane::default();
+        let Some(cfg) = self.sel_cfg() else {
+            if let Some(name) = self.sel() {
+                let l = label(&format!("{name} is being created: {}", self.row_subtitle(&name)), 13.0, false, true, mtm);
+                l.setFrame(rect(28.0, 24.0, 600.0, 18.0));
+                pane_view.addSubview(&l);
+            }
+            return;
+        };
+        let width = self.ivars().pane_scroll.get().unwrap().contentSize().width;
+        let mut f = Form { m: self, view: pane_view.clone(), y: 8.0, width, mtm };
+        let mut pane = Pane::default();
+        match self.ivars().tab.get() {
+            0 => self.pane_overview(&mut f, &mut pane, &cfg),
+            1 => self.pane_hardware(&mut f, &mut pane, &cfg),
+            2 => self.pane_storage(&mut f, &mut pane, &cfg),
+            3 => self.pane_network(&mut f, &mut pane, &cfg),
+            4 => self.pane_sharing(&mut f, &mut pane, &cfg),
+            5 => self.pane_snapshots(&mut f, &mut pane, &cfg),
+            _ => self.pane_logs(&mut f, &mut pane, &cfg),
+        }
+        pane.signature = self.pane_signature(&cfg);
+        let height = f.done();
+        pane_view.setFrame(rect(0.0, 0.0, width, height));
+        *self.ivars().pane.borrow_mut() = pane;
+        self.fit_pane();
+        self.refresh_pane();
+        if self.ivars().tab.get() == 6 {
+            self.fill_logs();
+        }
+    }
+
+    /// What, when it changes, means the current pane must be laid out again.
+    fn pane_signature(&self, cfg: &Config) -> String {
+        let up = self.is_up(&cfg.name);
+        match self.ivars().tab.get() {
+            3 => format!(
+                "{up}{:?}",
+                ops::guest_info(&cfg.name).map(|g| g.ports.iter().map(|p| p.0).collect::<Vec<_>>())
+            ),
+            4 => format!("{up}{}", cfg.shares.iter().map(|s| format!("{}{}{}", s.name, s.read_only, s.path.display())).collect::<String>()),
+            5 => format!("{up}{}", ops::list_snapshots(cfg).iter().map(|s| s.id.clone()).collect::<String>()),
+            _ => format!("{up}"),
+        }
+    }
+
+    fn pane_overview(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        let up = self.is_up(&cfg.name);
+        f.section("Machine");
+        p.labels.insert("state", f.text("State", ""));
+        p.labels.insert("os", f.text("System", ""));
+        p.labels.insert("uptime", f.text("Up for", ""));
+        f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        f.section("Usage");
+        let (b, c) = f.meter("CPU");
+        p.bars.insert("cpu", b);
+        p.labels.insert("cpu", c);
+        let (b, c) = f.meter("Memory");
+        p.bars.insert("mem", b);
+        p.labels.insert("mem", c);
+        let (b, c) = f.meter("Disk (in the VM)");
+        p.bars.insert("disk", b);
+        p.labels.insert("disk", c);
+        p.labels.insert("host", f.text("On your Mac", ""));
+        if !up {
+            f.note("Start the VM to see live usage.");
+        }
+        f.section("Connect");
+        let access = if cfg.ssh_port > 0 { format!("127.0.0.1 port {}", cfg.ssh_port) } else { cfg.ip.clone() };
+        f.text("SSH", &access);
+        f.key("Command");
+        let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
+        cmd.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
+        cmd.setSelectable(true);
+        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, 220.0, 16.0));
+        f.view.addSubview(&cmd);
+        let copy = make_button("Copy", sel!(copySSH:), self, f.mtm);
+        copy.setFrame(rect(Form::X + LABEL_W + 226.0, f.y - 4.0, 70.0, 28.0));
+        f.view.addSubview(&copy);
+        let note = label("", 11.0, false, true, f.mtm);
+        note.setFrame(rect(Form::X + LABEL_W + 302.0, f.y + 3.0, 100.0, 16.0));
+        f.view.addSubview(&note);
+        p.labels.insert("ssh_note", note);
+        f.y += 34.0;
+        let b = f.buttons(
+            Form::X + LABEL_W,
+            &[
+                ("Open window", sel!(primaryAction:), 0),
+                ("Open in Terminal", sel!(terminalAction:), 0),
+                ("Show in Finder", sel!(finderAction:), 0),
+            ],
+        );
+        b[0].setTitle(&ns(if up { "Open window" } else { "Start" }));
+        b[1].setEnabled(up);
+    }
+
+    fn pane_hardware(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        let max_cpus = unsafe { VZVirtualMachineConfiguration::maximumAllowedCPUCount() } as f64;
+        let max_mem = (unsafe { VZVirtualMachineConfiguration::maximumAllowedMemorySize() } >> 30) as f64;
+        let host_cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8) as f64;
+        let host_mem = (run(Command::new("sysctl").args(["-n", "hw.memsize"])).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(16 << 30) >> 30) as f64;
+        f.section("Processor and memory");
+        for (key, title, value, min, max, host) in [
+            ("cpus", "CPUs", cfg.cpus as f64, 1.0, max_cpus.min(host_cpus), host_cpus),
+            ("mem", "Memory", cfg.memory_gib as f64, 2.0, max_mem.min(host_mem), host_mem),
+        ] {
+            f.key(title);
+            let s = unsafe {
+                NSSlider::sliderWithValue_minValue_maxValue_target_action(value, min, max, Some(self), Some(sel!(sliderMoved:)), f.mtm)
+            };
+            s.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 280.0, 24.0));
+            let steps = (max - min) as isize + 1;
+            if steps <= 64 {
+                s.setNumberOfTickMarks(steps);
+                s.setAllowsTickMarkValuesOnly(true);
+            }
+            f.view.addSubview(&s);
+            let v = label("", 12.0, false, false, f.mtm);
+            v.setFrame(rect(Form::X + LABEL_W + 292.0, f.y + 2.0, 260.0, 16.0));
+            f.view.addSubview(&v);
+            p.sliders.insert(key, s);
+            p.labels.insert(key, v);
+            f.y += 22.0;
+            let hint = label(
+                &if key == "cpus" { format!("Your Mac has {host} cores") } else { format!("Your Mac has {host} GB") },
+                11.0,
+                false,
+                true,
+                f.mtm,
+            );
+            hint.setFrame(rect(Form::X + LABEL_W, f.y, 280.0, 14.0));
+            f.view.addSubview(&hint);
+            f.y += 28.0;
+        }
+        f.section("Display");
+        f.text("Size", "Follows the window. Drag the VM window, or use full screen (⌃⌘F).");
+        f.key("Starting size");
+        let wf = NSTextField::textFieldWithString(&ns(&cfg.width.to_string()), f.mtm);
+        wf.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 70.0, 22.0));
+        f.view.addSubview(&wf);
+        let x = label("×", 12.0, false, true, f.mtm);
+        x.setFrame(rect(Form::X + LABEL_W + 76.0, f.y + 1.0, 14.0, 16.0));
+        f.view.addSubview(&x);
+        let hf = NSTextField::textFieldWithString(&ns(&cfg.height.to_string()), f.mtm);
+        hf.setFrame(rect(Form::X + LABEL_W + 92.0, f.y - 2.0, 70.0, 22.0));
+        f.view.addSubview(&hf);
+        p.fields.insert("width", wf);
+        p.fields.insert("height", hf);
+        f.y += 34.0;
+        f.y += 8.0;
+        let b = f.buttons(Form::X + LABEL_W, &[("Save", sel!(applyHardware:), 0)]);
+        let status = label("", 12.0, false, true, f.mtm);
+        status.setFrame(rect(Form::X + LABEL_W + 100.0, f.y - 30.0, 420.0, 16.0));
+        f.view.addSubview(&status);
+        p.buttons.insert("save", b[0].clone());
+        p.labels.insert("hw_status", status);
+        f.note("Changes take effect the next time the VM starts. Use ⋯ → Restart to apply them now.");
+    }
+
+    fn hardware_changed(&self) {
+        let p = self.ivars().pane.borrow();
+        let Some(cfg) = self.sel_cfg() else { return };
+        let cpus = p.sliders.get("cpus").map(|s| s.doubleValue().round() as usize).unwrap_or(cfg.cpus);
+        let mem = p.sliders.get("mem").map(|s| s.doubleValue().round() as u64).unwrap_or(cfg.memory_gib);
+        if let Some(l) = p.labels.get("cpus") {
+            l.setStringValue(&ns(&format!("{cpus} CPU{}", if cpus == 1 { "" } else { "s" })));
+        }
+        if let Some(l) = p.labels.get("mem") {
+            l.setStringValue(&ns(&format!("{mem} GB")));
+        }
+        let dirty = cpus != cfg.cpus || mem != cfg.memory_gib;
+        if let Some(l) = p.labels.get("hw_status") {
+            if dirty {
+                l.setStringValue(&ns("Not saved yet"));
+            }
+        }
+    }
+
+    fn save_hardware(&self) {
+        let Some(mut cfg) = self.sel_cfg() else { return };
+        let (cpus, mem, w, h) = {
+            let p = self.ivars().pane.borrow();
+            (
+                p.sliders.get("cpus").map(|s| s.doubleValue().round() as usize).unwrap_or(cfg.cpus),
+                p.sliders.get("mem").map(|s| s.doubleValue().round() as u64).unwrap_or(cfg.memory_gib),
+                p.fields.get("width").and_then(|f| f.stringValue().to_string().trim().parse::<isize>().ok()).unwrap_or(cfg.width),
+                p.fields.get("height").and_then(|f| f.stringValue().to_string().trim().parse::<isize>().ok()).unwrap_or(cfg.height),
+            )
+        };
+        if let Err(e) = check_limits(cpus, mem, cfg.disk_gib.max(10)) {
+            self.alert("Invalid values", &e);
+            return;
+        }
+        cfg.cpus = cpus;
+        cfg.memory_gib = mem;
+        cfg.width = w.clamp(640, 7680);
+        cfg.height = h.clamp(480, 4320);
+        if let Err(e) = cfg.save() {
+            self.alert("Could not save", &e.to_string());
+            return;
+        }
+        let msg = if self.is_up(&cfg.name) { "Saved. Restart the VM to apply." } else { "Saved." };
+        if let Some(l) = self.ivars().pane.borrow().labels.get("hw_status") {
+            l.setStringValue(&ns(msg));
+        }
+        self.refresh_sidebar();
+    }
+
+    fn pane_storage(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        f.section("Disk");
+        p.labels.insert("size", f.text("Size", &format!("{} GB", cfg.disk_gib)));
+        let (b, c) = f.meter("Used in the VM");
+        p.bars.insert("disk", b);
+        p.labels.insert("disk", c);
+        p.labels.insert("host", f.text("Space on your Mac", ""));
+        p.labels.insert("free", f.text("Free on your Mac", ""));
+        f.section("Grow the disk");
+        f.key("New size");
+        let field = NSTextField::textFieldWithString(&ns(&(cfg.disk_gib + 20).to_string()), f.mtm);
+        field.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, 70.0, 22.0));
+        f.view.addSubview(&field);
+        let gb = label("GB", 12.0, false, true, f.mtm);
+        gb.setFrame(rect(Form::X + LABEL_W + 76.0, f.y + 1.0, 30.0, 16.0));
+        f.view.addSubview(&gb);
+        let b = make_button("Grow", sel!(growDisk:), self, f.mtm);
+        b.setFrame(rect(Form::X + LABEL_W + 110.0, f.y - 5.0, 80.0, 28.0));
+        f.view.addSubview(&b);
+        p.fields.insert("grow", field);
+        f.y += 36.0;
+        f.note(
+            "Disks only grow. The file on your Mac is sparse, so it takes only the space the VM really uses. \
+             The VM grows its partition and filesystem by itself when it starts. If it is running, deskvm shuts it \
+             down, grows the disk and starts it again.",
+        );
+    }
+
+    fn grow_disk(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let Some(gib) = self
+            .ivars()
+            .pane
+            .borrow()
+            .fields
+            .get("grow")
+            .and_then(|f| f.stringValue().to_string().trim().parse::<u64>().ok())
+        else {
+            self.alert("Invalid size", "Type the new size in GB, for example 80.");
+            return;
+        };
+        if gib <= cfg.disk_gib {
+            self.alert("Disks only grow", &format!("It is {} GB now. Type a bigger number.", cfg.disk_gib));
+            return;
+        }
+        if self.is_up(&cfg.name) {
+            if !self.confirm(
+                &format!("Grow {} to {gib} GB?", cfg.name),
+                "deskvm shuts the VM down, grows the disk and starts it again. Save your work in the VM first.",
+                "Shut down and grow",
+                false,
+            ) {
+                return;
+            }
+        }
+        if let Err(e) = self.after_shutdown(&cfg.name, Pending::Grow(gib)) {
+            self.alert("Could not grow the disk", &e);
+        }
+    }
+
+    fn pane_network(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        let up = self.is_up(&cfg.name);
+        f.section("Connection");
+        if cfg.network == "user" {
+            f.text("Internet", "Through your Mac's own connection (works with VPN and Zscaler)");
+            f.text("VM address", USER_NET_IP);
+            f.text("SSH", &format!("127.0.0.1 port {}", cfg.ssh_port));
+        } else {
+            f.text("Internet", "macOS shared network (NAT)");
+            f.text("VM address", &cfg.ip);
+        }
+        f.section("Ports");
+        let check = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns("Make the VM's servers reachable on this Mac at localhost, on the same port"),
+                Some(self),
+                Some(sel!(toggleForward:)),
+                f.mtm,
+            )
+        };
+        check.setState(if cfg.autoforward { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        check.setFrame(rect(Form::X, f.y, f.width - 2.0 * Form::X, 20.0));
+        check.setEnabled(cfg.network == "user");
+        f.view.addSubview(&check);
+        f.y += 32.0;
+        if !up {
+            f.note("Start the VM to see which ports its programs listen on.");
+            return;
+        }
+        let info = ops::guest_info(&cfg.name);
+        let fw = ops::forwards(&cfg.name);
+        match info {
+            None => {
+                f.note("Reading the VM…");
+            }
+            Some(g) if g.ports.is_empty() => {
+                f.note("No program in the VM is listening for connections from outside. Start a server bound to 0.0.0.0 and it appears here.");
+            }
+            Some(g) => {
+                for (port, proc_name) in g.ports {
+                    f.key(&format!("Port {port}"));
+                    let state = match fw.get(&port) {
+                        Some(Forward::Active) => format!("localhost:{port}  ·  {proc_name}"),
+                        Some(Forward::HostBusy) => format!("Not forwarded: port {port} is busy on your Mac  ·  {proc_name}"),
+                        Some(Forward::Failed(e)) => format!("Not forwarded: {e}"),
+                        None if cfg.autoforward => format!("Forwarding…  ·  {proc_name}"),
+                        None => format!("Not forwarded  ·  {proc_name}"),
+                    };
+                    let l = label(&state, 12.0, false, false, f.mtm);
+                    l.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, f.width - LABEL_W - 180.0, 16.0));
+                    f.view.addSubview(&l);
+                    let open = make_button("Open", sel!(openPort:), self, f.mtm);
+                    open.setTag(port as isize);
+                    open.setFrame(rect(f.width - Form::X - 76.0, f.y - 4.0, 76.0, 26.0));
+                    open.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                    open.setEnabled(fw.get(&port) == Some(&Forward::Active));
+                    f.view.addSubview(&open);
+                    f.y += 30.0;
+                }
+            }
+        }
+        let _ = p;
+    }
+
+    fn pane_sharing(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
+        f.section("Mac folders in the VM");
+        if cfg.shares.is_empty() {
+            f.note("No folders shared yet. Shared folders appear in the VM under /mnt/mac.");
+        }
+        for (i, s) in cfg.shares.iter().enumerate() {
+            let missing = !s.path.is_dir();
+            let t = label(&format!("/mnt/mac/{}", s.name), 12.0, true, false, f.mtm);
+            t.setFrame(rect(Form::X, f.y + 2.0, LABEL_W + 60.0, 16.0));
+            f.view.addSubview(&t);
+            let path = label(
+                &format!("{}{}", s.path.display(), if missing { "  (missing)" } else { "" }),
+                12.0,
+                false,
+                true,
+                f.mtm,
+            );
+            path.setFrame(rect(Form::X + LABEL_W + 66.0, f.y + 2.0, f.width - LABEL_W - 420.0, 16.0));
+            path.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            f.view.addSubview(&path);
+            let ro = unsafe {
+                NSButton::checkboxWithTitle_target_action(&ns("Read-only"), Some(self), Some(sel!(toggleShareRO:)), f.mtm)
+            };
+            ro.setState(if s.read_only { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            ro.setTag(i as isize);
+            ro.setFrame(rect(f.width - Form::X - 270.0, f.y, 96.0, 20.0));
+            ro.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&ro);
+            for (title, action, x, w) in [("Show", sel!(revealShare:), 168.0, 76.0), ("Remove", sel!(removeShare:), 86.0, 86.0)] {
+                let b = make_button(title, action, self, f.mtm);
+                b.setTag(i as isize);
+                b.setFrame(rect(f.width - Form::X - x, f.y - 4.0, w, 26.0));
+                b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                f.view.addSubview(&b);
+            }
+            f.y += 32.0;
+        }
+        f.buttons(Form::X, &[("Add folder…", sel!(addShare:), 0)]);
+        f.note("Changes reach a running VM right away. Files are shared live, both ways (unless read-only).");
+        f.section("Also shared");
+        f.text("Clipboard", "Copy and paste between your Mac and the VM");
+        f.text("Rosetta", "Intel (x86-64) Linux programs run in the VM through Rosetta");
+    }
+
+    fn add_share_dialog(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setPrompt(Some(&ns("Share")));
+        panel.setMessage(Some(&ns(&format!("Choose a folder to share with {}", cfg.name))));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        let name = Self::share_name_for(&cfg, &path);
+        self.edit_shares(|shares| shares.push(Share { name, path, read_only: false }));
+    }
+
+    fn edit_shares(&self, change: impl FnOnce(&mut Vec<Share>)) {
+        let Some(name) = self.sel() else { return };
+        if let Err(e) = self.set_shares(&name, change) {
+            self.alert("Could not change shared folders", &e);
+        }
+    }
+
+    fn pane_snapshots(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
+        f.section("Snapshots");
+        f.note(
+            "A snapshot saves the whole VM (disk and settings) so you can go back to it later. \
+             Snapshots are APFS clones: instant, and they only use space for what changes afterwards. \
+             A running VM is shut down for the snapshot and started again.",
+        );
+        f.buttons(Form::X, &[("Take snapshot…", sel!(takeSnapshot:), 0)]);
+        let snaps = ops::list_snapshots(cfg);
+        if snaps.is_empty() {
+            f.note("No snapshots yet.");
+        }
+        for (i, s) in snaps.iter().enumerate() {
+            let t = label(&s.label, 12.0, true, false, f.mtm);
+            t.setFrame(rect(Form::X, f.y + 2.0, f.width - 420.0, 16.0));
+            t.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            f.view.addSubview(&t);
+            let d = label(&ops::when(s.created), 12.0, false, true, f.mtm);
+            d.setFrame(rect(f.width - Form::X - 360.0, f.y + 2.0, 170.0, 16.0));
+            d.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&d);
+            for (title, action, x, w) in [("Restore…", sel!(restoreSnapshot:), 186.0, 96.0), ("Delete", sel!(deleteSnapshot:), 84.0, 84.0)] {
+                let b = make_button(title, action, self, f.mtm);
+                b.setTag(i as isize);
+                b.setFrame(rect(f.width - Form::X - x, f.y - 4.0, w, 26.0));
+                b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                f.view.addSubview(&b);
+            }
+            f.y += 32.0;
+        }
+    }
+
+    fn take_snapshot(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let up = self.is_up(&cfg.name);
+        let Some(label) = self.ask(
+            "Take a snapshot",
+            if up {
+                "Name it (optional). The VM shuts down, is saved, and starts again: save your work in it first."
+            } else {
+                "Name it (optional)."
+            },
+            if up { "Shut down and snapshot" } else { "Take snapshot" },
+            "",
+        ) else {
+            return;
+        };
+        if let Err(e) = self.after_shutdown(&cfg.name, Pending::Snapshot(label)) {
+            self.alert("Could not take the snapshot", &e);
+        }
+    }
+
+    fn restore_snapshot(&self, i: usize) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let Some(s) = ops::list_snapshots(&cfg).get(i).cloned() else { return };
+        let up = self.is_up(&cfg.name);
+        if !self.confirm(
+            &format!("Go back to “{}”?", s.label),
+            &format!(
+                "{}The VM's current state is saved as a snapshot first, so you can undo this.",
+                if up { "The VM shuts down, goes back, and starts again. " } else { "" }
+            ),
+            "Restore",
+            true,
+        ) {
+            return;
+        }
+        if let Err(e) = self.after_shutdown(&cfg.name, Pending::Restore(s.id)) {
+            self.alert("Could not restore", &e);
+        }
+    }
+
+    fn delete_snapshot(&self, i: usize) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let Some(s) = ops::list_snapshots(&cfg).get(i).cloned() else { return };
+        if !self.confirm(&format!("Delete the snapshot “{}”?", s.label), "This cannot be undone.", "Delete", true) {
+            return;
+        }
+        if let Err(e) = ops::delete_snapshot(&cfg, &s.id) {
+            self.alert("Could not delete", &e);
+        }
+        self.build_pane();
+    }
+
+    fn pane_logs(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
+        f.buttons(Form::X, &[("Refresh", sel!(refreshLogs:), 0), ("Show in Finder", sel!(finderAction:), 0)]);
+        let sv = NSTextView::scrollableTextView(f.mtm);
+        sv.setFrame(rect(Form::X, f.y, f.width - 2.0 * Form::X, 420.0));
+        sv.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        sv.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+        f.view.addSubview(&sv);
+        if let Some(tv) = sv.documentView().and_then(|d| d.downcast::<NSTextView>().ok()) {
+            tv.setEditable(false);
+            tv.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
+            p.text = Some(tv);
+        }
+        f.y += 430.0;
+        let _ = cfg;
+    }
+
+    fn fill_logs(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let tail = |file: &str, n: usize| -> String {
+            let text = std::fs::read(cfg.dir.join(file)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let clean: String = strip_ansi(&text);
+            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
+            lines[lines.len().saturating_sub(n)..].join("\n")
+        };
+        let text = format!(
+            "── deskvm ({}) ──\n{}\n\n── VM console ──\n{}\n",
+            cfg.dir.join("deskvm.log").display(),
+            tail("deskvm.log", 60),
+            tail("console.log", 400)
+        );
+        if let Some(tv) = &self.ivars().pane.borrow().text {
+            tv.setString(&ns(&text));
+            unsafe { tv.scrollToEndOfDocument(None) };
+        }
+    }
+
+    fn flash(&self, key: &'static str, text: &str) {
+        if let Some(l) = self.ivars().pane.borrow().labels.get(key) {
+            l.setStringValue(&ns(text));
+        }
+    }
+
+    /// Update the live values of the visible pane.
+    fn refresh_pane(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        let sig = self.pane_signature(&cfg);
+        if sig != self.ivars().pane.borrow().signature {
+            self.build_pane();
+            return;
+        }
+        let up = self.is_up(&cfg.name);
+        let g = if up { ops::guest_info(&cfg.name) } else { None };
+        let p = self.ivars().pane.borrow();
+        let set = |k: &str, v: &str| {
+            if let Some(l) = p.labels.get(k) {
+                l.setStringValue(&ns(v));
+            }
+        };
+        let meter = |k: &str, frac: f64| {
+            if let Some(b) = p.bars.get(k) {
+                b.setDoubleValue(frac.clamp(0.0, 1.0));
+            }
+        };
+        let dash = "—";
+        match self.ivars().tab.get() {
+            0 => {
+                set("state", &capitalize(&self.ivars().running.borrow().get(&cfg.name).map(|w| w.status_text()).unwrap_or_else(|| "stopped".into())));
+                match &g {
+                    Some(g) if g.updated.is_some() => {
+                        set("os", &format!("{}  ·  kernel {}", g.os, g.kernel));
+                        set("uptime", &g.uptime);
+                        let cpus = g.cpus.max(1) as f64;
+                        meter("cpu", g.load1 / cpus);
+                        set("cpu", &format!("load {:.2} on {} CPUs", g.load1, g.cpus));
+                        meter("mem", pct(g.mem_used, g.mem_total));
+                        set("mem", &format!("{} of {}", gib(g.mem_used), gib(g.mem_total)));
+                        meter("disk", pct(g.disk_used, g.disk_total));
+                        set("disk", &format!("{} of {}", gib(g.disk_used), gib(g.disk_total)));
+                    }
+                    _ => {
+                        let waiting = if up { "waiting for the VM…" } else { dash };
+                        set("os", if up { waiting } else { "Ubuntu 24.04" });
+                        set("uptime", if up { waiting } else { "not running" });
+                        for k in ["cpu", "mem", "disk"] {
+                            meter(k, 0.0);
+                            set(k, waiting);
+                        }
+                    }
+                }
+                set("host", &format!("{} for the disk (sparse; up to {} GB)", gib(cfg.disk_used()), cfg.disk_gib));
+            }
+            1 => {
+                drop(p);
+                self.hardware_changed();
+                return;
+            }
+            2 => {
+                set("size", &format!("{} GB", cfg.disk_gib));
+                match &g {
+                    Some(g) if g.updated.is_some() => {
+                        meter("disk", pct(g.disk_used, g.disk_total));
+                        set("disk", &format!("{} of {} (filesystem)", gib(g.disk_used), gib(g.disk_total)));
+                    }
+                    _ => {
+                        meter("disk", 0.0);
+                        set("disk", if up { "waiting for the VM…" } else { "start the VM to see this" });
+                    }
+                }
+                set("host", &format!("{} (snapshots share most of it)", gib(cfg.disk_used())));
+                set("free", &gib(ops::host_free_bytes()));
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ operations (UI and CLI)
+
+    /// Run `p` now if the VM is off, or shut it down and run it after (then start again).
+    fn after_shutdown(&self, name: &str, p: Pending) -> Result<String, String> {
+        if self.is_up(name) {
+            self.ivars().pending.borrow_mut().insert(name.to_string(), p);
+            if let Some(w) = self.ivars().running.borrow().get(name) {
+                w.request_stop();
+            }
+            self.refresh_header();
+            return Ok("shutting down first; it starts again when done".into());
+        }
+        let cfg = Config::load(name)?;
+        match p {
+            Pending::Grow(g) => ops::grow_disk(&cfg, g)?,
+            Pending::Snapshot(l) => ops::take_snapshot(&cfg, &l)?,
+            Pending::Restore(id) => {
+                ops::restore_snapshot(&cfg, &id)?;
+                self.ivars().running.borrow_mut().remove(name);
+            }
+            Pending::Restart => {}
+        }
+        if self.sel().as_deref() == Some(name) {
+            self.build_pane();
+        }
+        Ok("done".into())
+    }
+
+    fn set_shares(&self, name: &str, change: impl FnOnce(&mut Vec<Share>)) -> Result<(), String> {
+        let mut cfg = Config::load(name)?;
+        change(&mut cfg.shares);
+        cfg.save().map_err(|e| e.to_string())?;
+        let w = self.ivars().running.borrow().get(name).cloned();
+        if let Some(w) = w {
+            if !is_down(w.raw_state()) {
+                w.update_mac_folders(&cfg.shares);
+                let c = cfg.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = ops::ensure_guest_mount(&c) {
+                        vm_log(&c, &format!("could not mount /mnt/mac in the VM: {e}"));
+                    }
+                });
+            }
+        }
+        if self.sel().as_deref() == Some(name) {
+            self.build_pane();
+        }
+        Ok(())
+    }
+
+    fn share_name_for(cfg: &Config, path: &Path) -> String {
+        let base: String = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "folder".into())
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+            .collect();
+        let stem = if base.is_empty() { "folder".to_string() } else { base };
+        let taken: BTreeSet<String> = cfg.shares.iter().map(|s| s.name.clone()).collect();
+        let mut name = stem.clone();
+        let mut n = 2;
+        while taken.contains(&name) {
+            name = format!("{stem}-{n}");
+            n += 1;
+        }
+        name
+    }
+
+    // ------------------------------------------------------------------ VMs
+
+    pub(crate) fn start_vm(&self, name: &str) -> String {
+        let existing = self.ivars().running.borrow().get(name).cloned();
+        if let Some(w) = existing {
+            if !is_down(w.raw_state()) {
+                w.show();
+                return "already running".into();
+            }
+            // Stopped: build it again so settings and networking start fresh.
+            w.stop_network();
+            w.window().close();
+            self.ivars().running.borrow_mut().remove(name);
+        }
+        let cfg = match Config::load(name) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        match VmWindow::new(cfg, self.mtm()) {
+            Ok(w) => {
+                w.start();
+                self.ivars().running.borrow_mut().insert(name.to_string(), w);
+                self.refresh_header();
+                "starting".into()
+            }
+            Err(e) => {
+                self.alert(&format!("Cannot start {name}"), &e);
+                e
+            }
+        }
+    }
+
+    pub(crate) fn vm_state(&self, name: &str) -> String {
+        if let Some(p) = PREPARING.lock().unwrap().get(name) {
+            return p.clone();
+        }
+        match self.ivars().running.borrow().get(name) {
+            Some(w) => w.status_text(),
+            None => "stopped".into(),
+        }
+    }
+
+    pub(crate) fn summary(name: &str) -> String {
+        match Config::load(name) {
+            Ok(c) => format!(
+                "{} CPUs · {} GB memory · {} GB disk ({} used) · {}",
+                c.cpus,
+                c.memory_gib,
+                c.disk_gib,
+                gib(c.disk_used()),
+                if c.ssh_port > 0 { format!("ssh port {}", c.ssh_port) } else { c.ip.clone() }
+            ),
+            Err(_) => "being created".into(),
+        }
+    }
+
+    /// Run work queued for after shutdown, then start the VM again.
+    fn run_pending(&self) {
+        let ready: Vec<(String, Pending)> = self
+            .ivars()
+            .pending
+            .borrow()
+            .iter()
+            .filter(|(n, _)| !self.is_up(n))
+            .map(|(n, p)| (n.clone(), p.clone()))
+            .collect();
+        for (name, p) in ready {
+            self.ivars().pending.borrow_mut().remove(&name);
+            let Ok(cfg) = Config::load(&name) else { continue };
+            let result = match &p {
+                Pending::Grow(g) => ops::grow_disk(&cfg, *g),
+                Pending::Snapshot(l) => ops::take_snapshot(&cfg, l),
+                Pending::Restore(id) => ops::restore_snapshot(&cfg, id),
+                Pending::Restart => Ok(()),
+            };
+            if let Err(e) = result {
+                self.alert(&format!("{name}: that did not work"), &e);
+            }
+            // Start again with a fresh configuration.
+            if let Some(w) = self.ivars().running.borrow_mut().remove(&name) {
+                w.stop_network();
+                w.window().close();
+            }
+            self.start_vm(&name);
+            if self.sel().as_deref() == Some(&name) {
+                self.build_pane();
+            }
+        }
+    }
+
+    pub(crate) fn tick(&self) {
+        let t = self.ivars().ticks.get() + 1;
+        self.ivars().ticks.set(t);
+        // Drop VMs whose window is closed and that are stopped, so new settings apply next start.
+        let pending: BTreeSet<String> = self.ivars().pending.borrow().keys().cloned().collect();
+        self.ivars().running.borrow_mut().retain(|n, w| {
+            w.tick();
+            let gone = is_down(w.raw_state()) && !w.window().isVisible() && !pending.contains(n);
+            if gone {
+                w.stop_network();
+            }
+            !gone
+        });
+        self.run_pending();
+        let up: BTreeSet<String> = self
+            .ivars()
+            .running
+            .borrow()
+            .iter()
+            .filter(|(_, w)| w.raw_state() == VZVirtualMachineState::Running)
+            .map(|(n, _)| n.clone())
+            .collect();
+        ops::set_watched(up);
+
+        if Self::all_names() != *self.ivars().names.borrow() {
+            self.rebuild();
+        } else {
+            self.refresh_sidebar();
+            self.refresh_header();
+            if t % 2 == 0 {
+                self.refresh_pane();
+            }
+        }
+        if self.ivars().quitting.get() {
+            let live = self.live_vms();
+            let left = self.ivars().quit_deadline.get().saturating_sub(1);
+            self.ivars().quit_deadline.set(left);
+            if left == 0 {
+                live.iter().for_each(|w| w.force_stop());
+            }
+            if live.is_empty() {
+                self.ivars().quitting.set(false);
+                NSApplication::sharedApplication(self.mtm()).replyToApplicationShouldTerminate(true);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dialogs
+
+    fn new_vm_dialog(&self) {
+        let mtm = self.mtm();
+        let mut n = 1;
+        let existing = list_vms();
+        let mut default = "ubuntu".to_string();
+        while existing.contains(&default) {
+            n += 1;
+            default = format!("ubuntu-{n}");
+        }
+        let a = NSAlert::new(mtm);
+        a.setMessageText(&ns("New Ubuntu 24.04 VM"));
+        a.setInformativeText(&ns(
+            "The first start installs the desktop (about 10 minutes) and restarts by itself. You are signed in automatically; the password is \"linux\".",
+        ));
+        a.addButtonWithTitle(&ns("Create"));
+        a.addButtonWithTitle(&ns("Cancel"));
+        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 340.0, 150.0));
+        let mut fields = Vec::new();
+        for (i, (k, v)) in [("Name", default), ("CPUs", "4".into()), ("Memory (GB)", "8".into()), ("Disk (GB)", "40".into())]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 150.0 - 30.0 * (i as f64 + 1.0);
+            let l = NSTextField::labelWithString(&ns(k), mtm);
+            l.setFrame(rect(0.0, y + 4.0, 120.0, 18.0));
+            view.addSubview(&l);
+            let f = NSTextField::textFieldWithString(&ns(&v), mtm);
+            f.setFrame(rect(125.0, y + 2.0, 210.0, 24.0));
+            view.addSubview(&f);
+            fields.push(f);
+        }
+        let l = NSTextField::labelWithString(&ns("Desktop"), mtm);
+        l.setFrame(rect(0.0, 4.0, 120.0, 18.0));
+        view.addSubview(&l);
+        let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(122.0, 0.0, 216.0, 26.0), false);
+        popup.addItemWithTitle(&ns("KDE Plasma"));
+        popup.addItemWithTitle(&ns("GNOME"));
+        view.addSubview(&popup);
+        a.setAccessoryView(Some(&view));
+        a.window().setInitialFirstResponder(Some(&fields[0]));
+        if a.runModal() != 1000 {
+            return;
+        }
+        let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
+        let desktop = if popup.indexOfSelectedItem() == 1 { "gnome" } else { "kde" }.to_string();
+        let name = v[0].clone();
+        let (Ok(cpus), Ok(mem), Ok(disk)) = (v[1].parse::<usize>(), v[2].parse::<u64>(), v[3].parse::<u64>()) else {
+            self.alert("Invalid values", "CPUs, memory and disk must be whole numbers.");
+            return;
+        };
+        if let Err(e) = check_limits(cpus, mem, disk) {
+            self.alert("Invalid values", &e);
+            return;
+        }
+        if !valid_name(&name) || vm_path(&name).exists() {
+            self.alert("Invalid name", "Use a new name made of letters, digits, - or _.");
+            return;
+        }
+        set_progress(&name, "preparing");
+        *self.ivars().selected.borrow_mut() = Some(name.clone());
+        self.rebuild();
+        std::thread::spawn(move || {
+            let result = create_vm(&name, cpus, mem, disk, &desktop);
+            DispatchQueue::main().exec_async(move || {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        match result {
+                            Ok(()) => {
+                                m.rebuild();
+                                m.start_vm(&name);
+                            }
+                            Err(e) => {
+                                m.rebuild();
+                                m.alert("Could not create the VM", &e);
+                            }
+                        }
+                    }
+                })
+            });
+        });
+    }
+
+    fn clone_dialog(&self) {
+        let Some(cfg) = self.sel_cfg() else { return };
+        if self.is_up(&cfg.name) {
+            self.alert("Shut the VM down first", "A running VM cannot be cloned.");
+            return;
+        }
+        let mut n = 2;
+        let mut default = format!("{}-copy", cfg.name);
+        while vm_path(&default).exists() {
+            default = format!("{}-copy-{n}", cfg.name);
+            n += 1;
+        }
+        let Some(name) = self.ask(
+            &format!("Clone {}", cfg.name),
+            "The copy is instant and shares disk space until either VM changes. It gets its own network address, SSH port and hostname.",
+            "Clone",
+            &default,
+        ) else {
+            return;
+        };
+        match ops::clone_vm(&cfg, &name) {
+            Ok(()) => {
+                *self.ivars().selected.borrow_mut() = Some(name);
+                self.rebuild();
+            }
+            Err(e) => self.alert("Could not clone", &e),
+        }
+    }
+
+    fn delete_dialog(&self, name: &str) {
+        if self.is_up(name) {
+            self.alert("Shut the VM down first", "A running VM cannot be deleted.");
+            return;
+        }
+        let snaps = Config::load(name).map(|c| ops::list_snapshots(&c).len()).unwrap_or(0);
+        if !self.confirm(
+            &format!("Delete {name}?"),
+            &format!(
+                "Its disk{} and everything in it is removed for good.",
+                if snaps > 0 { format!(" and {snaps} snapshot(s)") } else { String::new() }
+            ),
+            "Delete",
+            true,
+        ) {
+            return;
+        }
+        if let Some(w) = self.ivars().running.borrow_mut().remove(name) {
+            w.window().close();
+        }
+        PREPARING.lock().unwrap().remove(name);
+        if let Err(e) = std::fs::remove_dir_all(vm_path(name)) {
+            self.alert("Could not delete", &e.to_string());
+        }
+        *self.ivars().selected.borrow_mut() = None;
+        self.rebuild();
+    }
+
+    // ------------------------------------------------------------------ control socket
+
+    pub(crate) fn handle(&self, line: &str) -> String {
+        let mut parts = line.split_whitespace();
+        let cmd = parts.next().unwrap_or("");
+        let name = parts.next().unwrap_or("").to_string();
+        match cmd {
+            "list" => {
+                let mut out = String::new();
+                for n in list_vms() {
+                    out += &format!("{n}\t{}\t{}\n", self.vm_state(&n), Self::summary(&n));
+                }
+                out
+            }
+            "status" => self.vm_state(&name) + "\n",
+            "start" => self.start_vm(&name) + "\n",
+            "stop" | "kill" => match self.ivars().running.borrow().get(&name) {
+                Some(w) if cmd == "stop" => {
+                    w.request_stop();
+                    "stop requested\n".into()
+                }
+                Some(w) => {
+                    w.force_stop();
+                    "force stopped\n".into()
+                }
+                None => "not running\n".into(),
+            },
+            "rebuild" => {
+                self.rebuild();
+                "ok\n".into()
+            }
+            "grow" => {
+                let gib = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                match self.after_shutdown(&name, Pending::Grow(gib)) {
+                    Ok(m) => format!("{m}\n"),
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            "snapshot" => {
+                let label: Vec<&str> = parts.collect();
+                match self.after_shutdown(&name, Pending::Snapshot(label.join(" "))) {
+                    Ok(m) => format!("{m}\n"),
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            "snapshots" => match Config::load(&name) {
+                Ok(c) => ops::list_snapshots(&c).iter().map(|s| format!("{}\t{}\t{}\n", s.id, ops::when(s.created), s.label)).collect(),
+                Err(e) => format!("error: {e}\n"),
+            },
+            "restore" => {
+                let id = parts.next().unwrap_or("").to_string();
+                match self.after_shutdown(&name, Pending::Restore(id)) {
+                    Ok(m) => format!("{m}\n"),
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            "clone" => {
+                let new = parts.next().unwrap_or("").to_string();
+                if self.is_up(&name) {
+                    return "error: shut the VM down first\n".into();
+                }
+                match Config::load(&name).and_then(|c| ops::clone_vm(&c, &new)) {
+                    Ok(()) => {
+                        self.rebuild();
+                        format!("cloned {name} to {new}\n")
+                    }
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            "share" => {
+                let rest: Vec<&str> = parts.collect();
+                let ro = rest.contains(&"--ro");
+                let path_str = rest.iter().filter(|a| **a != "--ro").cloned().collect::<Vec<_>>().join(" ");
+                let path = PathBuf::from(path_str);
+                if !path.is_dir() {
+                    return format!("error: {} is not a folder\n", path.display());
+                }
+                let Ok(cfg) = Config::load(&name) else { return format!("error: no VM named {name}\n") };
+                let share = Self::share_name_for(&cfg, &path);
+                let s2 = share.clone();
+                match self.set_shares(&name, move |v| v.push(Share { name: s2, path, read_only: ro })) {
+                    Ok(()) => format!("shared as /mnt/mac/{share}\n"),
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            "unshare" => {
+                let share = parts.next().unwrap_or("").to_string();
+                match self.set_shares(&name, |v| v.retain(|s| s.name != share)) {
+                    Ok(()) => "ok\n".into(),
+                    Err(e) => format!("error: {e}\n"),
+                }
+            }
+            // UI automation for checking the app without screen access.
+            "select" => {
+                self.select(Some(name));
+                "ok\n".into()
+            }
+            "tab" => {
+                let t = name.parse::<usize>().unwrap_or(0).min(TABS.len() - 1);
+                self.ivars().tab.set(t);
+                if let Some(s) = self.ivars().tabs.get() {
+                    s.setSelectedSegment(t as isize);
+                }
+                self.build_pane();
+                "ok\n".into()
+            }
+            "resize" => {
+                let w: f64 = name.parse().unwrap_or(1120.0);
+                let h: f64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(720.0);
+                let win = self.window();
+                let mut frame = win.frame();
+                let content = win.frameRectForContentRect(rect(0.0, 0.0, w, h));
+                frame.size = content.size;
+                win.setFrame_display(frame, true);
+                "ok\n".into()
+            }
+            "snap" => {
+                let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
+                if let Some(v) = self.window().contentView() {
+                    shots.push((vms_root().join(".snap-manager.png"), v));
+                }
+                for (n, w) in self.ivars().running.borrow().iter() {
+                    if let Some(v) = w.window().contentView() {
+                        shots.push((vms_root().join(format!(".snap-vm-{n}.png")), v));
+                    }
+                }
+                let mut out = String::new();
+                for (path, view) in shots {
+                    out += &snap_view(&view, &path);
+                }
+                out
+            }
+            "quit" => {
+                // Not from inside this main-queue block: terminate's wait-for-VMs loop needs
+                // the main queue free, or the 60 s force-stop never fires.
+                let app = NSApplication::sharedApplication(self.mtm());
+                let _: () = unsafe {
+                    msg_send![&*app, performSelector: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64]
+                };
+                "quitting\n".into()
+            }
+            _ => format!("unknown command: {line}\n"),
+        }
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\r' || (c.is_control() && c != '\n' && c != '\t') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn _unused(_: Duration) {}
