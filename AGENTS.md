@@ -143,10 +143,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
-- `todo` **Craterline multiplayer**: play against people on other machines. Ideas to weigh:
-  lockstep turns over TCP (the game is turn-based, so only aim/power/weapon per shot and a
-  shared random seed need to travel), host/join by address or a short code; works across VMs on
-  the same Mac, over Tailscale/NetBird, or the internet. Keep hot-seat play as it is.
+- `todo` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
+  deskvm, on any network, no player is the server.
+  - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
+    Cloudflare account; he runs `wrangler login` once). Players dial out over WebSocket
+    (`wss://…/game/CODE`), so any NAT/firewall works. The relay only forwards messages, keeps
+    no game state, caps message size and players per game, drops idle games.
+  - **Lobby:** "Host online" shows a 6-letter code; "Join online" takes one. Seats sorted by
+    player id. Relay URL baked into the game, overridable by `CRATERLINE_RELAY`.
+  - **Sync:** the shooter decides. Whoever's turn it is simulates the shot locally and sends the
+    result (terrain/craters, HP, positions, money, next turn); others replay the animation and
+    snap to it. No determinism needed (physics uses a frame-dependent `dt`, app.py:179).
+    Later: lockstep (send only weapon/angle/power) with a fixed step and per-turn state hash.
+  - A player who drops is taken over by `ai.py`. Hot-seat and Tailscale direct play stay.
 - `done (2026-12-08)` **Fedora 43** (`distro=fedora`, New VM menu, `--distro fedora`):
   `cloud_init_fedora` (wheel group, dnf, NetworkManager, KDE Plasma on Wayland, sddm autologin,
   `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
