@@ -831,6 +831,10 @@ impl AppView {
     }
 
     fn pointer(&self, e: &NSEvent) {
+        // Mouse and scroll events carry the true modifiers too (a stuck Ctrl makes scrolling zoom).
+        if self.window().isKeyWindow() {
+            self.sync_mods(e.modifierFlags());
+        }
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
         self.send(Out::new(POINTER_MOVE).u32(self.ivars().id).f64(p.x).f64(p.y));
     }
@@ -914,6 +918,8 @@ impl AppView {
             }
         }
         if m != old {
+            // Should be rare: log it, it points at a missed flagsChanged somewhere.
+            vm_log_name(&self.ivars().vm, &format!("app window {}: modifiers resynced {old:#x} → {m:#x}", self.ivars().id));
             self.modifiers(m);
         }
     }
