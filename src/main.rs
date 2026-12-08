@@ -378,6 +378,9 @@ write_files:
       # Follow the deskvm window: apply the display's preferred mode whenever the host resizes it.
       fit() {{ out=$(xrandr | awk '/ connected/{{print $1; exit}}'); [ -n "$out" ] && xrandr --output "$out" --auto; }}
       fit
+      # Plasma sizes panels in device pixels, so at scale 2 the default panel is half height. Once per user.
+      Q=$(command -v qdbus || echo /usr/lib/qt5/bin/qdbus)
+      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function(p){{p.height=88}})' && touch "$HOME/.config/deskvm-panel-2x" ) &
       udevadm monitor --udev --subsystem-match=drm | while read -r line; do
         case "$line" in *change*) sleep 0.3; fit ;; esac
       done
