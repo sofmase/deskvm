@@ -13,6 +13,7 @@
 mod apps;
 mod certs;
 mod firstboot;
+mod login;
 mod ops;
 mod qcow2;
 
@@ -117,6 +118,8 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
+    /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
+    autostart: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -174,6 +177,7 @@ impl Config {
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",
+            autostart: get("autostart", "0") == "1",
             dir,
         })
     }
@@ -185,7 +189,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nautostart={au}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -207,6 +211,7 @@ impl Config {
             ou = self.overlay_url,
             op = if self.overlay_paused { 1 } else { 0 },
             gm = if self.games { 1 } else { 0 },
+            au = if self.autostart { 1 } else { 0 },
         );
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -787,6 +792,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             overlay_url: String::new(),
             overlay_paused: false,
             games: true,
+            autostart: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
 
@@ -2135,6 +2141,11 @@ fn run_gui(start: Option<String>) {
     if let Some(n) = start {
         manager.start_vm(&n);
     }
+    for n in login::autostart_vms() {
+        if !manager.is_up(&n) {
+            manager.start_vm(&n);
+        }
+    }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
     app.run();
@@ -2255,6 +2266,36 @@ fn main() {
                 Err(e) => {
                     eprintln!("{e}");
                     exit(1)
+                }
+            }
+        }
+        "login" => match args.get(1).map(String::as_str) {
+            Some(v @ ("on" | "off")) => match login::set(v == "on") {
+                Ok(()) => println!("open deskvm at login: {v}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit(1)
+                }
+            },
+            None => println!("open deskvm at login: {}", if login::enabled() { "on" } else { "off" }),
+            _ => {
+                eprintln!("usage: deskvm login [on|off]");
+                exit(2)
+            }
+        },
+        "autostart" => {
+            let name = need_name(&args);
+            match args.get(2).map(String::as_str) {
+                Some(v @ ("on" | "off")) => match login::set_autostart(&name, v == "on") {
+                    Ok(()) => println!("{name} starts when deskvm opens: {v}"),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        exit(1)
+                    }
+                },
+                _ => {
+                    eprintln!("usage: deskvm autostart NAME on|off");
+                    exit(2)
                 }
             }
         }
@@ -2403,7 +2444,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

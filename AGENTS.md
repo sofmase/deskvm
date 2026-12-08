@@ -196,7 +196,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   missing shared folders dropped, new hostname if renamed, disk made sparse again with
   `F_PUNCHHOLE` (rewriting with seeks is not enough: APFS fills small gaps). Verified with fed:
   4.5 GB used → 2.7 GB file in 74 s; import 24 s, 4.3 GB on disk, boots and answers SSH.
-- `todo` Start at login.
+- `done (2026-12-09)` **Start at login**: "Open deskvm at login" (menu-bar menu, CLI `deskvm login
+  on|off`) writes `~/Library/LaunchAgents/io.github.sofmase.deskvm.plist` (`open -a deskvm.app`);
+  per VM "Start when deskvm opens" (`autostart=1` in vm.conf, menu, CLI `deskvm autostart NAME
+  on|off`) starts it when deskvm opens. Verified: CLI toggles vm.conf; menu shows ✓ states. Not
+  verified: an actual login.
 - `todo` Verify suspend/resume end to end (needs ~9 GB free on the Mac for an 8 GB VM).
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 

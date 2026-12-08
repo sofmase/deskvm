@@ -703,7 +703,7 @@ impl Manager {
         self.ivars().running.borrow().get(&name).cloned()
     }
 
-    fn is_up(&self, name: &str) -> bool {
+    pub(crate) fn is_up(&self, name: &str) -> bool {
         self.ivars().running.borrow().get(name).map(|w| !is_down(w.raw_state())).unwrap_or(false)
     }
 

@@ -1101,6 +1101,8 @@ enum Action {
     Stop(String),
     Show(String),
     Library,
+    Login,
+    Autostart(String),
 }
 
 thread_local! {
@@ -1161,6 +1163,18 @@ define_class!(
                             NSApplication::sharedApplication(self.mtm()).activate();
                         }
                     }
+                }
+                Some(Action::Login) => {
+                    if let Err(e) = login::set(!login::enabled()) {
+                        let alert = NSAlert::new(self.mtm());
+                        alert.setMessageText(&ns("Could not change Open at login"));
+                        alert.setInformativeText(&ns(&e));
+                        alert.runModal();
+                    }
+                }
+                Some(Action::Autostart(vm)) => {
+                    let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);
+                    let _ = login::set_autostart(&vm, !on);
                 }
                 Some(Action::Library) => {
                     MANAGER.with(|m| {
@@ -1234,6 +1248,7 @@ impl AppsMenu {
             let Some(&apps_mode) = running.get(vm) else {
                 self.item(menu, &format!("○ {vm} — stopped"), None);
                 self.item(menu, "Start", Some(Action::Start(vm.clone())));
+                self.autostart_item(menu, vm);
                 continue;
             };
             let up = connected(vm);
@@ -1251,6 +1266,7 @@ impl AppsMenu {
                 }
             }
             self.item(menu, "Shut down", Some(Action::Stop(vm.clone())));
+            self.autostart_item(menu, vm);
             if !up {
                 continue;
             }
@@ -1277,7 +1293,15 @@ impl AppsMenu {
             open.setSubmenu(Some(&sub));
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let login_item = self.item(menu, "Open deskvm at login", Some(Action::Login));
+        login_item.setState(if login::enabled() { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
         self.item(menu, "Open deskvm…", Some(Action::Library));
+    }
+
+    fn autostart_item(&self, menu: &NSMenu, vm: &str) {
+        let on = Config::load(vm).map(|c| c.autostart).unwrap_or(false);
+        let item = self.item(menu, "Start when deskvm opens", Some(Action::Autostart(vm.to_string())));
+        item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
     }
 }
 
@@ -1468,7 +1492,10 @@ pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
                 out.push_str(&format!("{}---\n", "  ".repeat(depth)));
                 continue;
             }
-            let state = if item.isEnabled() { "" } else { "  (disabled)" };
+            let mut state = if item.isEnabled() { "" } else { "  (disabled)" }.to_string();
+            if item.state() == objc2_app_kit::NSControlStateValueOn {
+                state.push_str("  ✓");
+            }
             out.push_str(&format!("{}{}{state}\n", "  ".repeat(depth), item.title()));
             if let Some(sub) = item.submenu() {
                 walk(&sub, depth + 1, out);

@@ -846,6 +846,7 @@ mod dump {
                 overlay_url: String::new(),
                 overlay_paused: false,
                 games: true,
+                autostart: false,
             };
             let (user, _, _) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
             std::fs::write(format!("{dir}/{distro}-{desktop}.yaml"), user).unwrap();
