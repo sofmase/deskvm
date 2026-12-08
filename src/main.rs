@@ -410,6 +410,14 @@ write_files:
       [KScreen][$i]
       ScaleFactor=2
       ScreenScaleFactors=Virtual-1=2;
+      # No GPU in the VM: every animation frame is drawn on the CPU (llvmpipe).
+      [KDE]
+      AnimationDurationFactor=0
+  - path: /etc/xdg/kwinrc
+    content: |
+      # No GPU in the VM, so compositing runs on the CPU at Retina size; X draws directly instead.
+      [Compositing]
+      Enabled=false
   - path: /etc/xdg/kcminputrc
     content: |
       # Cursor at 2x, like everything else (KDE scale 2).
