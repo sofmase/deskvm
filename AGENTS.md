@@ -1,0 +1,120 @@
+# AGENTS.md: deskvm backlog and progress
+
+This file is the hand-off between agents (and people) working on deskvm. **Keep it current.**
+
+## Rules for agents
+
+1. Read this whole file before you change anything.
+2. When you start an item, mark it `in progress` in the Backlog with the date.
+3. When you finish or stop, update the Backlog item **and** add an entry to the Progress log
+   (newest first): date, what changed, how you verified it, commit hash, what is left.
+4. Write down anything you learned the hard way under Gotchas, so the next agent does not
+   relearn it.
+5. Verify before you claim: build with `./build.sh`, run it, and check the result (control
+   socket `snap` screenshots, `deskvm list`, SSH into the guest). Say what you did not verify.
+6. Never rebuild the guest's desktop session by restarting `sddm` (see Gotchas).
+
+## Architecture map
+
+| Path | What it is |
+|---|---|
+| `src/main.rs` | `Config` (`vm.conf` key=value), cloud-init (`cloud_init`), VZ configuration (`build_configuration`), gvproxy relay (`start_gvproxy`), `VmWindow` (one VM: window, display fit, suspend/resume, lifecycle), CLI. |
+| `src/library.rs` | `Manager`: the library window (sidebar, header, tabs: Overview, Hardware, Storage, Network, Sharing, Snapshots, Logs), pending-after-shutdown operations, quit flow, control-socket commands. |
+| `src/ops.rs` | Work that is not UI: SSH (`ssh_run`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
+| `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
+| `net/` | **Work in progress**: `deskvm-net`, a Go replacement for gvproxy with private networks (Tailscale, NetBird, WireGuard). Does not build yet, see Backlog. |
+| `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
+| `build.sh` | Build + codesign (Virtualization.framework requires the entitlement). Signs a copy and moves it, so a running deskvm is safe. |
+| `ROADMAP.md` | Feature comparison with Lima, UTM, Tart, OrbStack. |
+
+Runtime layout: `~/vms/<name>/` holds `vm.conf`, `disk` (raw, sparse), `efi-vars`, `machine-id`,
+`seed.iso`, `ssh_key`, `console.log`, `deskvm.log`, `gvproxy.log`, `snapshots/<epoch>/`,
+`guest/` (settings the guest reads at boot), `suspended.vzvmsave` (when suspended).
+The control socket is `~/vms/.deskvm.sock` (`printf 'cmd args\n' | nc -U ~/vms/.deskvm.sock`).
+Hidden commands for testing: `snap` (PNGs of all windows to `~/vms/.snap-*.png`), `select NAME`,
+`tab N`, `resize W H` (library window), `resize-vm NAME W H`.
+Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
+
+## Gotchas (learned the hard way)
+
+- **Disk caching**: VZ's default caching corrupts ext4 on Apple silicon. Use
+  `cachingMode Cached` + `synchronizationMode Fsync`, as Lima does. It looked like "the network
+  dies mid-install" for hours.
+- **Check Lima first** (`pkg/driver/vz/`) for any VZ disk, network, boot or shutdown problem.
+- **Networking**: VZ gets one end of a SOCK_DGRAM socketpair (1 MB send / 4 MB receive
+  buffers); deskvm relays frames to gvproxy's QEMU stream socket and retries on ENOBUFS.
+- **Never `systemctl restart sddm`** in the guest: KWin stayed stopped and windows lost their
+  frames. Reboot the VM, or restart only `plasma-plasmashell.service`.
+- **KDE scaling**: deskvm sets the guest display to window points × scale (2 Sharp, 1 Fast)
+  itself (`setAutomaticallyReconfiguresDisplay(false)`). The guest's KDE scale is locked with
+  `[KScreen][$i]` in `/etc/xdg/kdeglobals`, written at boot by `deskvm-settings`; a user change
+  in KDE's display settings to scale 1 made everything blurry. Plasma panels are sized in device
+  pixels (44 × scale).
+- **No GPU** for Linux guests in Virtualization.framework: everything is drawn by llvmpipe. KWin
+  compositing and animations are off for that reason.
+- **Mac keyboard**: ⌘ arrives in the guest as Meta, so ⌘V opened Klipper instead of pasting.
+  The guest swaps Win and Ctrl (`ctrl:swap_lwin_lctl`).
+- **Sound**: Ubuntu's cloud kernel has no `virtio_snd`; install `linux-image-generic`.
+- **Clones on user networking keep the MAC**: the guest's netplan matches on it.
+- **Suspend** needs free Mac disk space of about memory + 1 GB; deskvm refuses otherwise.
+- **objc2**: callbacks can fire while an object is still being built (`windowDidResize` during
+  `setFrameUsingName`); guard ivars with `get()`, never `unwrap()` there.
+- **This Mac's Go proxy** (corporate Artifactory) blocks very new module versions with 403.
+  Pin older ones (Tailscale v1.104.2, NetBird v0.80.0, `golang.org/x/crypto` v0.59.0 worked).
+- **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
+  and removed).
+
+## Backlog
+
+Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
+
+### Private networks (`net/`)
+- `in progress (2026-12-08)` **deskvm-net**: Go helper replacing gvproxy; Tailscale (tsnet:
+  outbound via `Dial`, inbound on any port via the fallback TCP handler, MagicDNS), NetBird
+  (embed client: setup key, `ListenTCP` per guest port), WireGuard (wg-quick `.conf`, any
+  provider, e.g. Surfshark, Mullvad, Proton; DNS through the tunnel). Code written in
+  `net/*.go`; `go mod tidy` still fails on proxy-blocked versions: pin `gvisor.dev/gvisor`,
+  `github.com/miekg/dns`, `github.com/onsi/ginkgo/v2` to allowed versions (or drop the vendored
+  tests), keep tailscale v1.104.2 and netbird v0.80.0.
+- `todo` **Cloudflare Zero Trust (WARP)** as a fourth private network (free up to 50 users):
+  enroll with the team name, then WireGuard or MASQUE to Cloudflare.
+- `todo` deskvm side: `vm.conf` keys `overlay`, `overlay_url`, key in `overlay.key` (0600);
+  launch `deskvm-net` instead of gvproxy; Network tab section (mode, server URL, key, status,
+  Sign in…, address); CLI `deskvm network NAME tailscale|netbird|wireguard|cloudflare|off`;
+  status on the Overview tab.
+
+### Engines
+- `todo` **GPU engine** without outside apps: embed libkrun-efi (Hypervisor.framework) with
+  virtio-gpu Venus → MoltenVK → Metal; guest desktop on Zink. Start with a feasibility spike:
+  boot the Ubuntu disk with libkrun-efi, then get a Venus context, then a scanout in a deskvm
+  window.
+
+### App
+- `todo` A real `deskvm.app` bundle (Dock, Spotlight, icon) and `deskvm` on PATH.
+- `todo` Menu bar item (start, stop, open).
+- `todo` Templates gallery (other distros).
+- `todo` Import / export, start at login.
+- `todo` Verify suspend/resume end to end (needs ~9 GB free on the Mac for an 8 GB VM).
+- `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
+
+### Guest
+- `in progress (2026-12-08)` An original artillery game installed in the VM (separate agent;
+  source in `~/vms/games/`, not in this repo).
+
+## Progress log (newest first)
+
+### 2026-12-08
+- Display quality per VM: Sharp (2×) or Fast (1×). The guest applies the scale at boot from a
+  read-only virtiofs share (`deskvm-meta`, `~/vms/<name>/guest/`) via `deskvm-settings.service`;
+  older VMs get the hook over SSH. Verified on a throwaway copy: Fast gave 1280×800, KDE scale 1,
+  panel 44; Sharp 2560×1600, scale 2, panel 88. glxgears (software): Fast ~94–140 FPS, Sharp
+  ~66–74 FPS at the same window size. Commit 0db9412.
+- KWin compositing and animations off (no GPU). Commit 0715072.
+- 2× cursor and GTK scale (7daf565); KDE panel at 2× height (b204407).
+- Suspend/resume (⋯ menu, CLI, on quit), display that follows the window at 2× points,
+  remembered window size and full screen, sound (virtio_snd), ⌘ as Ctrl, low-disk warning,
+  clone keeps the MAC on user networking. Commit d48d990.
+- Library window with sidebar and tabs, snapshots, clones, disk growth, automatic port
+  forwarding, shared folders, CLI for all of it. Commit 3c69275.
+- First version: VZ manager with gvproxy relay, Cached+Fsync disks, KDE display fit.
+  Commit d522d91.

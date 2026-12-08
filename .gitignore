@@ -1,1 +1,4 @@
 /target
+/net/deskvm-net
+*.log
+.DS_Store
