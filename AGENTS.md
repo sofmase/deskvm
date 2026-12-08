@@ -154,6 +154,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
 
 ### Guest
+- `todo` Quiet first boot: progress for the first desktop install, no SSH-session spam on the
+  console (subagent on branch `first-install-progress`, 2026-12-09).
 - `todo` **Seamless apps: install deskvm-apps in every VM** (like `ensure_games`): embed the
   crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
   wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
@@ -187,6 +189,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- Apps mode (Parallels Coherence-like), no terminal needed: an **Apps** menu in the menu bar and
+  the same menu behind a menu-bar icon (`macwindow.on.rectangle`) list each running VM with its
+  mode switch and an "Open app" submenu (the guest's `.desktop` programs, read over SSH, cached
+  60 s). The VM window bar has an "Apps ⌃⌘C" button. ⌃⌘C (local key monitor, before the guest)
+  switches the front VM: desktop window → Apps mode (window hidden, VM keeps running; the
+  menu-bar menu pops open when no app window exists), app window → desktop. A VM that stops in
+  Apps mode shows its window again. Control command `mode NAME apps|desktop`. Verified: mode
+  switch via the control command, the app list in fed (11 programs), Konsole and Craterline open
+  as Mac windows. Not checked by eye: the menus, the icon, the hotkey. Programs already open in
+  the KDE desktop stay there (they run under KWin, not deskvm-apps).
 - Seamless apps end to end over vsock in fed: `deskvm apps fed` → connected; `tools/fake_guest.py`
   opened its Mac window; `deskvm app fed firefox` opened Firefox as its own Mac window with the
   Fedora start page and live title. Apps that ask for a tiny size (Firefox ~304×304) get a

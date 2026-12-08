@@ -2347,6 +2347,13 @@ impl Manager {
             "status" => self.vm_state(&name) + "\n",
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
+            "mode" => match line.split_whitespace().nth(2) {
+                Some(m @ ("apps" | "desktop")) => {
+                    apps::set_mode(&name, m == "apps", self.mtm());
+                    format!("{name}: {m} mode\n")
+                }
+                _ => "usage: mode NAME apps|desktop\n".into(),
+            },
             "start" => self.start_vm(&name) + "\n",
             "suspend" => match self.ivars().running.borrow().get(&name) {
                 Some(w) => match w.suspend_blocker() {

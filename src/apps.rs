@@ -5,7 +5,9 @@
 //! and close requests back. Wire protocol v1 is in docs/SEAMLESS-APPS.md.
 
 use super::*;
-use objc2_app_kit::{NSCursor, NSTrackingArea, NSTrackingAreaOptions};
+use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use objc2_core_foundation::CFData;
 use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage};
 use std::collections::HashSet;
@@ -901,5 +903,333 @@ mod tests {
         assert_eq!(evdev_key(0x24), Some(28)); // Return
         assert_eq!(evdev_key(0x7E), Some(103)); // Up
         assert_eq!(evdev_key(0x37), None); // ⌘ goes through modifiers
+    }
+}
+
+// ------------------------------------------------------------------ Apps menu and Apps mode
+
+/// Programs installed in each VM (name, command), read from the guest's .desktop files.
+static INSTALLED: LazyLock<Mutex<HashMap<String, (Instant, Vec<(String, String)>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LOADING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+const LIST_APPS: &str = r#"for f in /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop \
+  /var/lib/flatpak/exports/share/applications/*.desktop "$HOME"/.local/share/applications/*.desktop; do
+  [ -f "$f" ] || continue
+  awk -F= '
+    /^\[/ { main = ($0 == "[Desktop Entry]"); next }
+    !main { next }
+    $1 == "Name" && name == "" { name = substr($0, 6) }
+    $1 == "Exec" && cmd == "" { cmd = substr($0, 6) }
+    $1 == "Type" { type = $2 }
+    ($1 == "NoDisplay" || $1 == "Hidden" || $1 == "Terminal") && $2 == "true" { hide = 1 }
+    END { if (type == "Application" && !hide && name != "" && cmd != "") print name "\t" cmd }' "$f"
+done
+"#;
+
+/// Drop the `%u`-style field codes from a .desktop Exec line.
+fn strip_field_codes(exec: &str) -> String {
+    exec.split_whitespace()
+        .filter(|w| !(w.len() == 2 && w.starts_with('%')))
+        .map(|w| w.replace("%%", "%"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_installed(text: &str) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut apps: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, e)| (n.trim().to_string(), strip_field_codes(e)))
+        .filter(|(n, e)| !n.is_empty() && !e.is_empty() && seen.insert(n.to_lowercase()))
+        .collect();
+    apps.sort_by_key(|(n, _)| n.to_lowercase());
+    apps
+}
+
+/// Read the guest's installed programs in the background (at most every 60 s).
+fn refresh_installed(name: &str) {
+    let fresh = INSTALLED.lock().unwrap().get(name).map(|(t, _)| t.elapsed() < Duration::from_secs(60)).unwrap_or(false);
+    if fresh || !LOADING.lock().unwrap().insert(name.to_string()) {
+        return;
+    }
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        if let Ok(cfg) = Config::load(&name) {
+            if let Ok(out) = ops::ssh_run(&cfg, LIST_APPS, Duration::from_secs(15)) {
+                INSTALLED.lock().unwrap().insert(name.clone(), (Instant::now(), parse_installed(&out)));
+            }
+        }
+        LOADING.lock().unwrap().remove(&name);
+    });
+}
+
+/// The guest's compositor is connected: Apps mode and launching work.
+pub(crate) fn connected(name: &str) -> bool {
+    STATE.with(|s| s.borrow().by_vm.contains_key(name))
+}
+
+fn window_count(name: &str) -> usize {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|id| s.conns.get(id)).map(|c| c.windows.len()).unwrap_or(0)
+    })
+}
+
+/// The VM whose app window is the key window, if any.
+fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
+    let key = NSApplication::sharedApplication(mtm).keyWindow()?;
+    STATE.with(|s| {
+        s.borrow().conns.values().find_map(|c| {
+            c.windows.values().any(|v| std::ptr::eq(v.window(), &*key)).then(|| c.vm.clone())
+        })
+    })
+}
+
+enum Action {
+    Launch(String, String),
+    Mode(String, bool),
+    Refresh(String),
+}
+
+thread_local! {
+    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    static MENUS: RefCell<Option<(Retained<AppsMenu>, Retained<NSStatusItem>)>> = const { RefCell::new(None) };
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DeskVMAppsMenu"]
+    pub(crate) struct AppsMenu;
+
+    unsafe impl NSObjectProtocol for AppsMenu {}
+
+    unsafe impl NSMenuDelegate for AppsMenu {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            self.fill(menu);
+        }
+    }
+
+    impl AppsMenu {
+        #[unsafe(method(appsAction:))]
+        fn apps_action(&self, sender: Option<&AnyObject>) {
+            let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
+            let tag = item.tag();
+            let action = ACTIONS.with(|a| {
+                a.borrow().get(tag as usize).map(|a| match a {
+                    Action::Launch(v, c) => Action::Launch(v.clone(), c.clone()),
+                    Action::Mode(v, on) => Action::Mode(v.clone(), *on),
+                    Action::Refresh(v) => Action::Refresh(v.clone()),
+                })
+            });
+            match action {
+                Some(Action::Launch(vm, cmd)) => {
+                    launch(&vm, &cmd);
+                }
+                Some(Action::Mode(vm, on)) => set_mode(&vm, on, self.mtm()),
+                Some(Action::Refresh(vm)) => {
+                    INSTALLED.lock().unwrap().remove(&vm);
+                    refresh_installed(&vm);
+                }
+                None => {}
+            }
+        }
+    }
+);
+
+impl AppsMenu {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn item(&self, menu: &NSMenu, title: &str, action: Option<Action>) -> Retained<NSMenuItem> {
+        let mtm = self.mtm();
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns(title),
+                action.as_ref().map(|_| sel!(appsAction:)),
+                &ns(""),
+            )
+        };
+        if let Some(a) = action {
+            let tag = ACTIONS.with(|v| {
+                let mut v = v.borrow_mut();
+                v.push(a);
+                v.len() - 1
+            });
+            item.setTag(tag as isize);
+            unsafe { item.setTarget(Some(self)) };
+        } else {
+            item.setEnabled(false);
+        }
+        menu.addItem(&item);
+        item
+    }
+
+    /// Rebuild the menu: per running VM, the mode switch and its installed programs.
+    fn fill(&self, menu: &NSMenu) {
+        let mtm = self.mtm();
+        menu.removeAllItems();
+        menu.setAutoenablesItems(false);
+        ACTIONS.with(|a| a.borrow_mut().clear());
+        let vms: Vec<(String, bool)> = MANAGER.with(|m| {
+            let Some(m) = m.get() else { return Vec::new() };
+            let mut v: Vec<(String, bool)> = m
+                .ivars()
+                .running
+                .borrow()
+                .iter()
+                .filter(|(_, w)| !is_down(w.raw_state()))
+                .map(|(n, w)| (n.clone(), w.apps_mode()))
+                .collect();
+            v.sort();
+            v
+        });
+        if vms.is_empty() {
+            self.item(menu, "No VM is running", None);
+            return;
+        }
+        for (i, (vm, apps_mode)) in vms.iter().enumerate() {
+            if i > 0 {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            let up = connected(vm);
+            self.item(menu, &format!("{vm} — {}", if *apps_mode { "Apps mode" } else { "Desktop mode" }), None);
+            if *apps_mode {
+                self.item(menu, "Show the desktop   ⌃⌘C", Some(Action::Mode(vm.clone(), false)));
+            } else if up {
+                self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
+            } else {
+                self.item(menu, "Apps mode: waiting for the guest helper", None);
+            }
+            if !up {
+                continue;
+            }
+            refresh_installed(vm);
+            let open = self.item(menu, "Open app", None);
+            open.setEnabled(true);
+            let sub = NSMenu::new(mtm);
+            sub.setAutoenablesItems(false);
+            match INSTALLED.lock().unwrap().get(vm).map(|(_, a)| a.clone()) {
+                Some(apps) if !apps.is_empty() => {
+                    for (name, cmd) in apps {
+                        self.item(&sub, &name, Some(Action::Launch(vm.clone(), cmd)));
+                    }
+                }
+                Some(_) => {
+                    self.item(&sub, "No programs found", None);
+                }
+                None => {
+                    self.item(&sub, "Loading…", None);
+                }
+            }
+            sub.addItem(&NSMenuItem::separatorItem(mtm));
+            self.item(&sub, "Refresh the list", Some(Action::Refresh(vm.clone())));
+            open.setSubmenu(Some(&sub));
+        }
+    }
+}
+
+/// The "Apps" menu in the menu bar and the same menu behind a menu-bar icon, so guest programs
+/// can be opened and the mode switched while the desktop window is hidden.
+pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
+    let target = AppsMenu::new(mtm);
+    let top = NSMenuItem::new(mtm);
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("Apps"));
+    menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+    top.setSubmenu(Some(&menu));
+    bar.addItem(&top);
+    let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
+    if let Some(button) = item.button(mtm) {
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &ns("macwindow.on.rectangle"),
+            Some(&ns("deskvm apps")),
+        );
+        match image {
+            Some(img) => button.setImage(Some(&img)),
+            None => button.setTitle(&ns("deskvm")),
+        }
+    }
+    let status_menu = NSMenu::new(mtm);
+    status_menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+    item.setMenu(Some(&status_menu));
+    MENUS.with(|m| *m.borrow_mut() = Some((target, item)));
+}
+
+/// Switch a VM between Desktop mode (its window shown) and Apps mode (window hidden, programs
+/// as their own Mac windows).
+pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
+    let win = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).cloned()));
+    let Some(win) = win else { return };
+    if apps_mode && !connected(vm) {
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&ns("Apps mode is not available yet"));
+        alert.setInformativeText(&ns(&format!(
+            "The deskvm-apps helper is not running in {vm}. Programs will open as Mac windows once it connects."
+        )));
+        alert.runModal();
+        return;
+    }
+    win.set_apps_mode(apps_mode);
+    if apps_mode && window_count(vm) == 0 {
+        // Nothing on screen now: open the menu so the next step is obvious.
+        MENUS.with(|m| {
+            if let Some((_, item)) = m.borrow().as_ref() {
+                if let Some(b) = item.button(mtm) {
+                    // Later, not inside this event or menu action: opening a menu runs a loop.
+                    let _: () = unsafe {
+                        msg_send![&*b, performSelector: sel!(performClick:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.2f64]
+                    };
+                }
+            }
+        });
+    }
+}
+
+/// ⌃⌘C: from the desktop window → Apps mode; from an app window → back to the desktop.
+pub(crate) fn toggle_front(mtm: MainThreadMarker) -> bool {
+    if let Some(vm) = key_app_vm(mtm) {
+        set_mode(&vm, false, mtm);
+        return true;
+    }
+    let key = NSApplication::sharedApplication(mtm).keyWindow();
+    let front = MANAGER.with(|m| {
+        let m = m.get()?;
+        let running = m.ivars().running.borrow();
+        running
+            .iter()
+            .find(|(_, w)| key.as_deref().map(|k| std::ptr::eq(k, w.window())).unwrap_or(false))
+            .map(|(n, w)| (n.clone(), w.apps_mode()))
+    });
+    match front {
+        Some((vm, on)) => {
+            set_mode(&vm, !on, mtm);
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn installed_apps_parse_sort_dedupe_and_drop_field_codes() {
+        let out = "Firefox\tfirefox %u\nfoot\tfoot\nfirefox\tfirefox --new\nKonsole\tkonsole %%x %F\nbad line\n";
+        let apps = parse_installed(out);
+        assert_eq!(
+            apps,
+            vec![
+                ("Firefox".to_string(), "firefox".to_string()),
+                ("foot".to_string(), "foot".to_string()),
+                ("Konsole".to_string(), "konsole %x".to_string()),
+            ]
+        );
     }
 }

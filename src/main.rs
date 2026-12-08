@@ -1313,6 +1313,8 @@ struct VmIvars {
     can_save: Cell<bool>,
     /// Suspend in progress: pausing, saving, then stopping.
     suspending: Cell<bool>,
+    /// Apps mode: the desktop window is hidden and guest programs show as their own Mac windows.
+    apps_mode: Cell<bool>,
 }
 
 define_class!(
@@ -1419,6 +1421,18 @@ define_class!(
         fn full_screen_action(&self, _s: Option<&AnyObject>) {
             self.toggle_full_screen();
         }
+
+        #[unsafe(method(appsMode:))]
+        fn apps_mode_action(&self, _s: Option<&AnyObject>) {
+            apps::set_mode(&self.ivars().cfg.name, true, self.mtm());
+        }
+
+        #[unsafe(method(hideDesktop:))]
+        fn hide_desktop(&self, _s: Option<&AnyObject>) {
+            if self.ivars().apps_mode.get() {
+                self.window().orderOut(None);
+            }
+        }
     }
 );
 
@@ -1455,6 +1469,7 @@ impl VmWindow {
             gvproxy: RefCell::new(gvproxy),
             can_save: Cell::new(false),
             suspending: Cell::new(false),
+            apps_mode: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         match unsafe { conf.validateSaveRestoreSupportWithError() } {
@@ -1534,6 +1549,7 @@ impl VmWindow {
             ("Shut down", sel!(stopVM:), 100.0),
             ("Force stop", sel!(killVM:), 100.0),
             ("Full screen  ⌃⌘F", sel!(fullScreen:), 150.0),
+            ("Apps  ⌃⌘C", sel!(appsMode:), 110.0),
         ] {
             let b = make_button(title, action, self, mtm);
             b.setFrame(NSRect::new(NSPoint::new(x, 6.0), NSSize::new(width, 28.0)));
@@ -1553,7 +1569,7 @@ impl VmWindow {
         content.addSubview(&bar);
 
         window.setContentView(Some(&content));
-        window.setContentMinSize(NSSize::new(720.0, 420.0));
+        window.setContentMinSize(NSSize::new(840.0, 420.0));
         let autosave = ns(&format!("deskvm-vm-{}", cfg.name));
         if !window.setFrameUsingName(&autosave) {
             window.center();
@@ -1641,6 +1657,30 @@ impl VmWindow {
 
     fn toggle_full_screen(&self) {
         self.window().toggleFullScreen(None);
+    }
+
+    pub(crate) fn apps_mode(&self) -> bool {
+        self.ivars().apps_mode.get()
+    }
+
+    /// Apps mode hides the desktop window (the VM keeps running); Desktop mode shows it again.
+    pub(crate) fn set_apps_mode(&self, on: bool) {
+        self.ivars().apps_mode.set(on);
+        vm_log(&self.ivars().cfg, if on { "apps mode" } else { "desktop mode" });
+        if on {
+            if self.ivars().fullscreen.get() {
+                // Leave full screen first; hide once the animation is over.
+                self.toggle_full_screen();
+                let _: () = unsafe {
+                    msg_send![self, performSelector: sel!(hideDesktop:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 1.0f64]
+                };
+            } else {
+                self.window().orderOut(None);
+            }
+        } else {
+            self.window().makeKeyAndOrderFront(None);
+            NSApplication::sharedApplication(self.mtm()).activate();
+        }
     }
 
     fn show(&self) {
@@ -1831,6 +1871,10 @@ impl VmWindow {
     fn after_stop(&self) {
         self.stop_network();
         apps::vm_stopped(&self.ivars().cfg.name);
+        // Stopped while in Apps mode: show the window again so the state is visible.
+        if self.ivars().apps_mode.replace(false) && !self.ivars().close_when_stopped.get() {
+            self.window().makeKeyAndOrderFront(None);
+        }
         if self.ivars().close_when_stopped.replace(false) {
             if self.ivars().fullscreen.get() {
                 self.ivars().quiet_fs.set(true);
@@ -1876,6 +1920,7 @@ impl VmWindow {
             b[1].setEnabled(up && unsafe { self.vm().canRequestStop() });
             b[2].setEnabled(up);
             b[3].setEnabled(up);
+            b[4].setEnabled(up);
         }
     }
 }
@@ -1992,10 +2037,12 @@ fn add_menu(app: &NSApplication, mtm: MainThreadMarker) {
     };
     app_menu.addItem(&quit);
     app_item.setSubmenu(Some(&app_menu));
+    apps::install_menus(&bar, mtm);
     app.setMainMenu(Some(&bar));
 }
 
-/// ⌃⌘F toggles full screen for the VM window in front, before the guest sees the keys.
+/// ⌃⌘F toggles full screen for the VM window in front, ⌃⌘C switches Desktop ↔ Apps mode,
+/// before the guest sees the keys.
 fn install_full_screen_hotkey() {
     let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
         let ev = unsafe { event.as_ref() };
@@ -2005,6 +2052,17 @@ fn install_full_screen_hotkey() {
             .charactersIgnoringModifiers()
             .map(|s| s.to_string().eq_ignore_ascii_case("f"))
             .unwrap_or(false);
+        let is_c = ev
+            .charactersIgnoringModifiers()
+            .map(|s| s.to_string().eq_ignore_ascii_case("c"))
+            .unwrap_or(false);
+        if flags.contains(want) && is_c && !ev.isARepeat() {
+            if let Some(mtm) = MainThreadMarker::new() {
+                if apps::toggle_front(mtm) {
+                    return std::ptr::null_mut();
+                }
+            }
+        }
         if flags.contains(want) && is_f {
             let handled = MANAGER.with(|m| {
                 let Some(m) = m.get() else { return false };
@@ -2224,7 +2282,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {
@@ -2275,7 +2333,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop"
             );
             exit(2)
         }

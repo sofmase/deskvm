@@ -37,6 +37,15 @@ standard Mac window controls, sharp on Retina.
 - Server-side decorations (`xdg-decoration`): apps draw no title bar; the Mac window frame is
   the only frame.
 
+## Apps mode (no terminal)
+
+- **Apps** menu in the menu bar, and the same menu behind a menu-bar icon: per running VM, the
+  mode switch and "Open app" (programs from the guest's `.desktop` files).
+- **⌃⌘C** or the VM window's "Apps" button: hide the desktop window, programs open as Mac
+  windows. ⌃⌘C from an app window shows the desktop again.
+- Programs already open inside the KDE desktop stay there; only programs opened from the Apps
+  menu (or `deskvm app`) become Mac windows.
+
 ## Wire protocol v1
 
 Every message: `u32 len` (bytes after this field), `u16 type`, `u16 reserved (0)`, payload.
