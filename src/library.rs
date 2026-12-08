@@ -39,6 +39,8 @@ struct Pane {
     sliders: HashMap<&'static str, Retained<NSSlider>>,
     buttons: HashMap<&'static str, Retained<NSButton>>,
     popups: HashMap<&'static str, Retained<NSPopUpButton>>,
+    /// The VM this pane shows.
+    vm: String,
     text: Option<Retained<NSTextView>>,
     /// Shape of list content; when it changes the pane is rebuilt.
     signature: String,
@@ -407,7 +409,12 @@ fn dump_view(v: &NSView, depth: usize, out: &mut String) {
     } else if let Some(b) = any.downcast_ref::<NSButton>() {
         text = format!("({}){}", b.title(), if b.isEnabled() { "" } else { " disabled" });
     } else if let Some(t) = any.downcast_ref::<NSTextField>() {
-        text = format!("\"{}\"{}", t.stringValue(), if t.isEnabled() { "" } else { " disabled" });
+        text = format!(
+            "\"{}\"{}{}",
+            t.stringValue(),
+            if t.isEnabled() { "" } else { " disabled" },
+            if t.isEditable() { " editable" } else { "" }
+        );
     }
     let interesting = !text.is_empty() || depth < 3;
     if interesting {
@@ -430,12 +437,11 @@ fn dump_view(v: &NSView, depth: usize, out: &mut String) {
 }
 
 /// Private networks deskvm-net can join: (vm.conf value, menu title).
-const OVERLAYS: [(&str, &str); 6] = [
+const OVERLAYS: [(&str, &str); 5] = [
     ("", "Off"),
-    ("warp", "Cloudflare WARP (free, no account)"),
+    ("warp", "Cloudflare WARP (free, WARP+ or team)"),
     ("tailscale", "Tailscale"),
     ("netbird", "NetBird"),
-    ("cloudflare", "Cloudflare One (team)"),
     ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
 ];
 
@@ -450,8 +456,10 @@ fn overlay_default_url(mode: &str) -> &'static str {
 
 /// Save the private-network choice; the key goes to a 0600 file, never into vm.conf.
 pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&str>) -> Result<(), String> {
+    // "cloudflare" (a team) is WARP with a team name now.
+    let mode = if mode == "cloudflare" { "warp" } else { mode };
     if !OVERLAYS.iter().any(|(k, _)| *k == mode) {
-        return Err(format!("unknown private network {mode:?} (use warp, tailscale, netbird, cloudflare, wireguard or off)"));
+        return Err(format!("unknown private network {mode:?} (use warp, tailscale, netbird, wireguard or off)"));
     }
     if let Some(k) = key {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1047,6 +1055,21 @@ impl Manager {
     fn build_pane(&self) {
         let mtm = self.mtm();
         let pane_view = self.ivars().pane_view.get().unwrap();
+        // What the person was doing in the private-network form: the pane is rebuilt when the
+        // VM's ports change, and that must not undo a half-filled form or steal the cursor.
+        let keep = {
+            let p = self.ivars().pane.borrow();
+            let focused = |k: &str| {
+                p.fields.get(k).and_then(|f| f.currentEditor()).map(|ed| unsafe { ed.selectedRange() })
+            };
+            (self.ivars().tab.get() == 3).then(|| {
+                (
+                    p.vm.clone(),
+                    p.popups.get("overlay").map(|x| x.indexOfSelectedItem()),
+                    ["ov_url", "ov_key"].map(|k| (k, p.fields.get(k).map(|f| f.stringValue().to_string()), focused(k))),
+                )
+            })
+        };
         for v in pane_view.subviews().to_vec() {
             v.removeFromSuperview();
         }
@@ -1074,7 +1097,29 @@ impl Manager {
         pane.signature = self.pane_signature(&cfg);
         let height = f.done();
         pane_view.setFrame(rect(0.0, 0.0, width, height));
+        pane.vm = cfg.name.clone();
         *self.ivars().pane.borrow_mut() = pane;
+        if let Some((vm, pop, fields)) = keep.filter(|k| k.0 == cfg.name && self.ivars().tab.get() == 3) {
+            let _ = vm;
+            let p = self.ivars().pane.borrow();
+            if let (Some(x), Some(i)) = (p.popups.get("overlay"), pop) {
+                x.selectItemAtIndex(i);
+            }
+            for (k, text, sel) in fields {
+                let Some(f) = p.fields.get(k) else { continue };
+                if let Some(t) = text {
+                    f.setStringValue(&ns(&t));
+                }
+                if let Some(r) = sel {
+                    self.window().makeFirstResponder(Some(f));
+                    if let Some(ed) = f.currentEditor() {
+                        unsafe { ed.setSelectedRange(r) };
+                    }
+                }
+            }
+            drop(p);
+            self.overlay_form_changed();
+        }
         self.fit_pane();
         self.refresh_pane();
         if self.ivars().tab.get() == 6 {
@@ -1468,8 +1513,10 @@ impl Manager {
         let (url_hint, key_hint) = match mode {
             "tailscale" => ("Tailscale's own server; or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
             "netbird" => ("NetBird's cloud; or your self-hosted server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
-            "cloudflare" => ("Team name, e.g. acme", "After Sign in…: the “Open Cloudflare WARP” link"),
-            "warp" => ("Nothing to set up", "No account needed"),
+            "warp" => (
+                "Zero Trust team, e.g. acme; empty for WARP",
+                if has_key { "Saved. Leave empty to keep it." } else { "Optional: WARP+ key, or team sign-in link" },
+            ),
             "wireguard" => ("Not used: the .conf has the server", if has_conf { "Not used: .conf imported" } else { "Not used: import your provider's .conf" }),
             _ => ("", ""),
         };
@@ -1485,10 +1532,10 @@ impl Manager {
             }
         };
         if let Some(f) = p.fields.get("ov_url") {
-            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "cloudflare"));
+            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "warp"));
         }
         if let Some(f) = p.fields.get("ov_key") {
-            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "cloudflare"));
+            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "warp"));
         }
         on("ov_conf", mode == "wireguard");
         if let Some(b) = p.buttons.get("ov_toggle") {
@@ -2485,11 +2532,57 @@ impl Manager {
                 }
                 out
             }
+            "popup" => {
+                // Test hook: choose item N of a pane popup and send its action, like a click.
+                let key = name.clone();
+                let idx: isize = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let pop = self.ivars().pane.borrow().popups.iter().find(|(k, _)| **k == key).map(|(_, v)| v.clone());
+                match pop {
+                    Some(pop) => {
+                        pop.selectItemAtIndex(idx);
+                        if let Some(action) = pop.action() {
+                            let _: bool = unsafe {
+                                let app = NSApplication::sharedApplication(self.mtm());
+                                msg_send![&*app, sendAction: action, to: pop.target().as_deref(), from: Some(&*pop)]
+                            };
+                        }
+                        "ok\n".into()
+                    }
+                    None => format!("no popup {key}\n"),
+                }
+            }
+            "type" => {
+                // Test hook: focus pane field KEY and type TEXT into it, like the keyboard.
+                let key = name.clone();
+                let text: Vec<&str> = parts.collect();
+                let field = self.ivars().pane.borrow().fields.iter().find(|(k, _)| **k == key).map(|(_, v)| v.clone());
+                match field {
+                    Some(f) => {
+                        let w = self.window();
+                        w.makeFirstResponder(Some(&f));
+                        match f.currentEditor() {
+                            Some(ed) => {
+                                let _: () = unsafe { msg_send![&*ed, insertText: &*ns(&text.join(" "))] };
+                                "ok\n".into()
+                            }
+                            None => "field did not take focus\n".into(),
+                        }
+                    }
+                    None => format!("no field {key}\n"),
+                }
+            }
             "dump" => {
                 // The library window's views as text (class, frame, text, state): a check that
                 // does not depend on the window being drawable.
                 let mut out = String::new();
-                if let Some(v) = self.window().contentView() {
+                let w = self.window();
+                out += &format!(
+                    "window canBecomeKey={} key={} firstResponder={}\n",
+                    w.canBecomeKeyWindow(),
+                    w.isKeyWindow(),
+                    w.firstResponder().map(|r| r.class().name().to_string_lossy().to_string()).unwrap_or_default()
+                );
+                if let Some(v) = w.contentView() {
                     dump_view(&v, 0, &mut out);
                 }
                 out

@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -121,5 +126,60 @@ func TestReservedBind(t *testing.T) {
 	}
 	if reservedBind([3]byte{}) == nil {
 		t.Error("nil default bind")
+	}
+}
+
+func TestApplyLicense(t *testing.T) {
+	var gotAuth, gotBody, gotMethod string
+	refuse := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/reg/dev1/account" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		gotMethod, gotAuth = r.Method, r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		if refuse {
+			http.Error(w, `{"success":false}`, http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"account_type":"limited","warp_plus":true}`))
+	}))
+	defer srv.Close()
+	old := cfAPI
+	cfAPI = srv.URL
+	defer func() { cfAPI = old }()
+
+	dir := t.TempDir()
+	key := filepath.Join(dir, "overlay.key")
+	_ = os.WriteFile(key, []byte("ab12-cd34-ef56\n"), 0o600)
+	c := &cloudflareOverlay{o: options{keyFile: key, stateDir: dir}}
+	r := &cfRegistration{ID: "dev1", Token: "tok"}
+	r.Account.AccountType = "free"
+	c.applyLicense(context.Background(), r)
+	if gotMethod != "PUT" || gotAuth != "Bearer tok" || gotBody != `{"license":"ab12-cd34-ef56"}` {
+		t.Errorf("request: %s %q %s", gotMethod, gotAuth, gotBody)
+	}
+	if !c.plus || r.License != "ab12-cd34-ef56" || c.Status().Name != "" && c.keyNote != "" {
+		t.Errorf("plus=%v license=%q note=%q", c.plus, r.License, c.keyNote)
+	}
+	if b, _ := os.ReadFile(c.regFile()); !strings.Contains(string(b), `"deskvm_license": "ab12-cd34-ef56"`) {
+		t.Errorf("not saved: %s", b)
+	}
+	// The same key is not sent again.
+	gotMethod = ""
+	c.applyLicense(context.Background(), r)
+	if gotMethod != "" {
+		t.Error("key sent twice")
+	}
+	// A refused key leaves free WARP running with a note.
+	refuse = true
+	_ = os.WriteFile(key, []byte("bad-key"), 0o600)
+	c2 := &cloudflareOverlay{o: options{keyFile: key, stateDir: dir}}
+	r2 := &cfRegistration{ID: "dev1", Token: "tok"}
+	r2.Account.AccountType = "free"
+	c2.applyLicense(context.Background(), r2)
+	if c2.plus || c2.keyNote == "" || r2.License != "" {
+		t.Errorf("refused: plus=%v note=%q license=%q", c2.plus, c2.keyNote, r2.License)
 	}
 }
