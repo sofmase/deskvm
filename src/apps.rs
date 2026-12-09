@@ -387,6 +387,13 @@ fn on_main(conn: u64, msg: Msg) {
                 }
             }
             Msg::New { id, w, h, title, app_id, parent, x, y, kind } => {
+                // KWin can report the Debian layer-shell desktop chrome as ordinary windows.
+                // Keep it in the guest display, including on older guest helpers.
+                if [title.as_str(), app_id.as_str()].iter().any(|name| {
+                    matches!(*name, "waybar" | "swaybg" | "fuzzel")
+                }) && Config::load(&c.vm).is_ok_and(|cfg| cfg.distro == "debian") {
+                    return;
+                }
                 let view = AppView::new(&c.vm, id, c.tx.clone(), mtm);
                 let parent = c.windows.get(&parent).map(|p| p.window().retain());
                 let nth = c.windows.values().filter(|v| v.window().parentWindow().is_none()).count();
@@ -1603,8 +1610,14 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
-        self.item(menu, "Open Firefox in Debian", Some(Action::Quick(debian::App::Firefox)));
-        self.item(menu, "Open Terminal in Debian", Some(Action::Quick(debian::App::Terminal)));
+        let quick = self.item(menu, "Quick Launch", None);
+        quick.setEnabled(true);
+        let shortcuts = NSMenu::new(mtm);
+        shortcuts.setAutoenablesItems(false);
+        for app in [debian::App::Firefox, debian::App::Terminal] {
+            self.item(&shortcuts, app.name(), Some(Action::Quick(app)));
+        }
+        quick.setSubmenu(Some(&shortcuts));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Every VM: running ones with their mode and programs, stopped ones with Start.
         let running: HashMap<String, bool> = MANAGER.with(|m| {
@@ -1633,7 +1646,7 @@ impl AppsMenu {
             };
             let up = connected(vm);
             self.item(menu, &format!("● {vm} — {}", if apps_mode { "Apps mode" } else { "Desktop mode" }), None);
-            self.item(menu, if apps_mode { "Show the desktop   ⌃⌘C" } else { "Show window" }, Some(if apps_mode {
+            self.item(menu, if apps_mode { "Show Desktop   ⌃⌘C" } else { "Show Desktop" }, Some(if apps_mode {
                 Action::Mode(vm.clone(), false)
             } else {
                 Action::Show(vm.clone())

@@ -23,6 +23,7 @@ enum Pending {
     Snapshot(String),
     Restore(String),
     Restart,
+    EnablePrivateNetwork,
 }
 
 struct QuickLaunch {
@@ -302,6 +303,22 @@ define_class!(
         #[unsafe(method(importWireguard:))]
         fn import_wireguard_action(&self, _sender: Option<&AnyObject>) {
             self.import_wireguard();
+        }
+
+        #[unsafe(method(enablePrivateNetwork:))]
+        fn enable_private_network_action(&self, _sender: Option<&AnyObject>) {
+            let Some(name) = self.sel() else { return };
+            if self.is_up(&name) && !self.confirm(
+                &format!("Enable Cloudflare WARP for {name}?"),
+                "DeskVM will shut the VM down and start it again with WARP. Save your work in the VM first.",
+                "Restart with WARP",
+                false,
+            ) {
+                return;
+            }
+            if let Err(err) = self.after_shutdown(&name, Pending::EnablePrivateNetwork) {
+                self.alert("Could not enable private networking", &err);
+            }
         }
 
         #[unsafe(method(overlaySignIn:))]
@@ -1070,6 +1087,7 @@ impl Manager {
                     Pending::Snapshot(_) => "taking a snapshot after shutdown".into(),
                     Pending::Restore(_) => "restoring a snapshot after shutdown".into(),
                     Pending::Restart => "restarting".into(),
+                    Pending::EnablePrivateNetwork => "switching to Cloudflare WARP".into(),
                 },
             );
         }
@@ -1495,8 +1513,8 @@ impl Manager {
         let up = self.is_up(&cfg.name);
         f.section("Connection");
         if cfg.network == "user" {
-            f.text("Internet", "Through your Mac's own connection (works with VPN and Zscaler)");
-            f.text("VM address", USER_NET_IP);
+            f.text("Internet", "DeskVM user-mode network");
+            f.text("VM address", &cfg.ip);
             f.text("SSH", &format!("127.0.0.1 port {}", cfg.ssh_port));
         } else {
             f.text("Internet", "macOS shared network (NAT)");
@@ -1611,8 +1629,18 @@ impl Manager {
     /// install in the guest.
     fn pane_private_network(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
         f.section("Private network");
+        if net_helper_path().is_none() {
+            f.note("Private networks require a DeskVM build that includes deskvm-net.");
+            return;
+        }
         if cfg.network != "user" {
-            f.note("Private networks need the VM's own user-mode network (gvproxy), not macOS NAT.");
+            if suspend_file(cfg).exists() && !self.is_up(&cfg.name) {
+                f.note("Resume the VM before switching its network.");
+            } else {
+                f.note("Enable Cloudflare WARP to switch this VM to DeskVM networking and keep its guest address.");
+                let title = if self.is_up(&cfg.name) { "Enable Cloudflare WARP…" } else { "Enable Cloudflare WARP" };
+                f.buttons(Form::X, &[(title, sel!(enablePrivateNetwork:), 0)]);
+            }
             return;
         }
         f.key("Join");
@@ -1755,6 +1783,37 @@ impl Manager {
         if let Some(l) = p.labels.get("ov_status") {
             l.setStringValue(&ns(&text));
         }
+    }
+
+    /// Keep a NAT guest's network settings and put the host-side network on deskvm-net.
+    fn enable_private_network(&self, name: &str) -> Result<(), String> {
+        let mut cfg = Config::load(name)?;
+        if net_helper_path().is_none() {
+            return Err("Private networks require a DeskVM build that includes deskvm-net.".into());
+        }
+        if cfg.network == "user" {
+            return Ok(());
+        }
+        if self.is_up(name) || self.ivars().pending.borrow().contains_key(name) || suspend_file(&cfg).exists() {
+            return Err("Shut down the VM before enabling private networking.".into());
+        }
+        let valid_ip = cfg.ip.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+            let [a, b, c, host] = ip.octets();
+            [a, b, c] == [192, 168, 64] && (2..254).contains(&host)
+        });
+        if cfg.network != "nat" || !valid_ip {
+            return Err("This VM needs a static address on the macOS NAT subnet to switch networks.".into());
+        }
+        cfg.network = "user".into();
+        cfg.ssh_port = next_free_ssh_port();
+        if cfg.overlay.is_empty() {
+            cfg.overlay = "warp".into();
+        }
+        cfg.save().map_err(|e| e.to_string())?;
+        if self.sel().as_deref() == Some(name) {
+            self.build_pane();
+        }
+        Ok(())
     }
 
     /// Turn the saved private network off or on. A running VM switches at once.
@@ -2149,6 +2208,7 @@ impl Manager {
                 self.ivars().running.borrow_mut().remove(name);
             }
             Pending::Restart => {}
+            Pending::EnablePrivateNetwork => self.enable_private_network(name)?,
         }
         if self.sel().as_deref() == Some(name) {
             self.build_pane();
@@ -2425,6 +2485,7 @@ impl Manager {
                 Pending::Snapshot(l) => ops::take_snapshot(&cfg, l),
                 Pending::Restore(id) => ops::restore_snapshot(&cfg, id),
                 Pending::Restart => Ok(()),
+                Pending::EnablePrivateNetwork => self.enable_private_network(&name),
             };
             if let Err(e) = result {
                 self.alert(&format!("{name}: that did not work"), &e);
@@ -2919,6 +2980,15 @@ impl Manager {
                         ),
                         None => format!("mode={}\nstate={}\n", if cfg.overlay.is_empty() { "off" } else { &cfg.overlay }, if self.is_up(&name) { "starting" } else { "vm not running" }),
                     };
+                }
+                if args.as_slice() == ["enable-private"] {
+                    return match self.enable_private_network(&name) {
+                        Ok(()) => "Private networking enabled.\n".into(),
+                        Err(e) => e + "\n",
+                    };
+                }
+                if args[0] != "off" && (cfg.network != "user" || net_helper_path().is_none()) {
+                    return "Enable private networking for this VM in the Network tab first.\n".into();
                 }
                 if matches!(args[0], "pause" | "resume") {
                     if cfg.overlay.is_empty() {

@@ -77,7 +77,7 @@ chmod 755 "$root/usr/sbin/policy-rc.d"
 chroot "$root" apt-get -o Acquire::Retries=3 update -q
 chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dpkg::Use-Pty=0 -q -y --no-install-recommends install \
   kwin-wayland kwin-common greetd kscreen konsole dolphin qt6-wayland kf6-breeze-icon-theme \
-  firefox-esr libgl1-mesa-dri xwayland \
+  firefox-esr libgl1-mesa-dri xwayland waybar swaybg fuzzel \
   dbus-user-session libpam-systemd openssh-server sudo cloud-init netplan.io systemd-resolved \
   pipewire pipewire-pulse wireplumber libpipewire-0.3-0t64 \
   python3-pygame python3-numpy fonts-dejavu-core fonts-noto-color-emoji
@@ -98,6 +98,7 @@ fi
 install -D -m 755 "$binary" "$root/usr/local/bin/deskvm-coherence"
 install -D -m 644 "$agent/deskvm-coherence.desktop" "$root/usr/share/applications/deskvm-coherence.desktop"
 install -D -m 644 "$agent/deskvm-coherence.service" "$root/usr/lib/systemd/user/deskvm-coherence.service"
+sh guest/debian-desktop/install.sh "$root"
 systemctl --root="$root" enable ssh.service systemd-networkd.service systemd-resolved.service greetd.service
 systemctl --root="$root" set-default graphical.target
 

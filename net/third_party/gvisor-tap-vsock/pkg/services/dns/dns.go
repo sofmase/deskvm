@@ -167,6 +167,10 @@ func (h *dnsHandler) hasAddresses(name string) bool {
 // tunnel's DNS server) before the host resolver.
 var Overlay func(name string) ([]net.IPAddr, bool)
 
+// TunnelExchange handles full DNS queries for a tunnel that supplies its own resolver.
+// Returning handled=true with no reply keeps the request from reaching host DNS.
+var TunnelExchange func(query *dns.Msg) (reply *dns.Msg, handled bool)
+
 func overlayLookup(name string) ([]net.IPAddr, bool) {
 	if Overlay == nil {
 		return nil, false
@@ -178,6 +182,21 @@ func (h *dnsHandler) addAnswers(m *dns.Msg) {
 	for _, q := range m.Question {
 		if done := h.addLocalAnswers(m, q); done {
 			return
+		}
+		if TunnelExchange != nil {
+			query := new(dns.Msg).SetQuestion(q.Name, q.Qtype)
+			query.Question[0].Qclass = q.Qclass
+			if reply, handled := TunnelExchange(query); handled {
+				if reply == nil {
+					m.Rcode = dns.RcodeServerFailure
+					return
+				}
+				m.Answer = append(m.Answer, reply.Answer...)
+				m.Ns = append(m.Ns, reply.Ns...)
+				m.Extra = append(m.Extra, reply.Extra...)
+				m.Rcode = reply.Rcode
+				return
+			}
 		}
 
 		resolver := h.upstream

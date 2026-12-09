@@ -372,8 +372,7 @@ fn next_free_ip() -> String {
         .unwrap_or_else(|| format!("{NAT_PREFIX}.250"))
 }
 
-/// User-mode networking (gvproxy): the guest is always 192.168.127.2 behind its own
-/// gvproxy, and SSH reaches it through a forwarded port on 127.0.0.1.
+/// Default address on a new user-mode network. Converted VMs keep their existing address.
 const USER_NET_IP: &str = "192.168.127.2";
 
 /// deskvm-net (gvproxy's network plus private networks), shipped next to the deskvm binary.
@@ -767,6 +766,8 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             qcow2::convert_to_raw(&img, &disk, disk_gib << 30)?;
         }
 
+        let bundled_network = net_helper_path().is_some();
+        let use_helper = bundled_network || gvproxy_path().is_some();
         let cfg = Config {
             name: name.to_string(),
             dir: dir.clone(),
@@ -774,9 +775,9 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             memory_gib,
             disk_gib,
             mac: random_mac(),
-            ip: if gvproxy_path().is_some() { USER_NET_IP.to_string() } else { next_free_ip() },
-            network: if gvproxy_path().is_some() { "user".into() } else { "nat".into() },
-            ssh_port: if gvproxy_path().is_some() { next_free_ssh_port() } else { 0 },
+            ip: if use_helper { USER_NET_IP.to_string() } else { next_free_ip() },
+            network: if use_helper { "user".into() } else { "nat".into() },
+            ssh_port: if use_helper { next_free_ssh_port() } else { 0 },
             width: 1920,
             height: 1200,
             ssh_user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
@@ -787,7 +788,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             pending_hostname: String::new(),
             fullscreen: false,
             display_scale: 2,
-            overlay: String::new(),
+            overlay: if bundled_network { "warp".into() } else { String::new() },
             overlay_url: String::new(),
             overlay_paused: false,
             games: true,
@@ -1073,8 +1074,9 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     use std::io::Read;
     use std::os::unix::net::UnixStream;
     let helper = net_helper_path();
-    if helper.is_none() && !cfg.overlay.is_empty() {
-        return Err(format!("{} needs deskvm-net next to the deskvm binary (run ./build.sh)", cfg.overlay));
+    let custom_ip = !cfg.ip.is_empty() && cfg.ip != USER_NET_IP;
+    if helper.is_none() && (!cfg.overlay.is_empty() || custom_ip) {
+        return Err("This VM needs deskvm-net next to the deskvm binary (run ./build.sh).".into());
     }
     let gv = match &helper {
         Some(h) => h.clone(),
@@ -1094,6 +1096,9 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     let mut cmd = Command::new(&gv);
     if helper.is_some() {
         let _ = std::fs::remove_file(net_api_socket(cfg));
+        if custom_ip {
+            cmd.arg("-guest-ip").arg(&cfg.ip);
+        }
         cmd.arg("-api")
             .arg(format!("unix://{}", net_api_socket(cfg).display()))
             .arg("-device-mac")
@@ -1689,7 +1694,7 @@ impl VmWindow {
                 self.window().orderOut(None);
             }
         } else {
-            self.window().makeKeyAndOrderFront(None);
+            self.show();
             NSApplication::sharedApplication(self.mtm()).activate();
             let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(false);
             if remembered && !self.ivars().fullscreen.get() {

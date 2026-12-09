@@ -200,7 +200,7 @@ fn close_ssh(name: &str) {
     });
 }
 
-fn parse_stats(text: &str) -> GuestInfo {
+fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
     let mut g = GuestInfo::default();
     let mut ports = BTreeMap::new();
     for line in text.lines() {
@@ -229,7 +229,7 @@ fn parse_stats(text: &str) -> GuestInfo {
                 let (addr, procs) = v.split_once(' ').unwrap_or((v, ""));
                 let Some((host, port)) = addr.rsplit_once(':') else { continue };
                 let Ok(port) = port.parse::<u16>() else { continue };
-                let reachable = matches!(host, "0.0.0.0" | "*" | "[::]" | "192.168.127.2");
+                let reachable = matches!(host, "0.0.0.0" | "*" | "[::]") || host == guest_ip;
                 if !reachable || port == 22 {
                     continue;
                 }
@@ -443,16 +443,47 @@ echo installed
 
 /// Install or update the Apps mode guest agent in the background, once per VM per deskvm run.
 pub(crate) fn ensure_apps(cfg: &Config) {
-    if cfg.desktop != "kde" || cfg.distro == "debian" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
+    if cfg.desktop != "kde" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
         return;
     }
     let cfg = cfg.clone();
-    std::thread::spawn(move || match ssh_run(&cfg, &coherence_script(&base64_encode(COHERENCE)), Duration::from_secs(3600)) {
-        Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "apps: deskvm-coherence installed"),
-        Ok(_) => {}
-        Err(e) => {
-            crate::vm_log(&cfg, &format!("apps: deskvm-coherence not installed: {e}"));
-            APPS.lock().unwrap().remove(&cfg.name); // try again on the next pass
+    std::thread::spawn(move || {
+        let (script, package) = if cfg.distro == "debian" {
+            // The template already includes the agent. Upgrade older copies of the template
+            // with the small desktop launcher while leaving their session running.
+            let install = include_str!("../guest/debian-desktop/install.sh");
+            (format!(r#"set -e
+[ -f /etc/deskvm-template ] && [ ! -f /usr/lib/systemd/user/deskvm-desktop.service ] || exit 0
+if ! command -v waybar >/dev/null || ! command -v swaybg >/dev/null || ! command -v fuzzel >/dev/null; then
+    sudo -n apt-get -q -o Acquire::Retries=2 update >/dev/null
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends \
+        -o Acquire::Retries=2 -o DPkg::Lock::Timeout=180 install waybar swaybg fuzzel >/dev/null
+fi
+sudo -n sh -s <<'DESKVM_DESKTOP_EOF'
+{install}
+DESKVM_DESKTOP_EOF
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    systemctl --user daemon-reload
+    if systemctl --user --quiet is-active deskvm-coherence.service; then
+        systemctl --user start deskvm-desktop.service
+    fi
+fi
+echo installed
+"#), "Debian desktop launcher")
+        } else {
+            (coherence_script(&base64_encode(COHERENCE)), "deskvm-coherence")
+        };
+        match ssh_run(&cfg, &script, Duration::from_secs(3600)) {
+            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, &format!("apps: {package} installed")),
+            Ok(_) => {}
+            Err(e) => {
+                crate::vm_log(&cfg, &format!("apps: {package} not installed: {e}"));
+                if cfg.distro == "debian" {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                APPS.lock().unwrap().remove(&cfg.name);
+            }
         }
     });
 }
@@ -588,7 +619,7 @@ pub(crate) fn start_monitor() {
                 format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
             };
             let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
-                Ok(text) => parse_stats(&text),
+                Ok(text) => parse_stats(&text, &cfg.ip),
                 Err(e) => {
                     let mut old = guest_info(&name).unwrap_or_default();
                     old.error = Some(e);
@@ -684,7 +715,7 @@ fn sync_forwards(cfg: &Config, ports: &[(u16, String)]) {
             match gv_api(
                 cfg,
                 "/services/forwarder/expose",
-                Some(&format!(r#"{{"local":"127.0.0.1:{p}","remote":"{}:{p}","protocol":"tcp"}}"#, USER_NET_IP)),
+                Some(&format!(r#"{{"local":"127.0.0.1:{p}","remote":"{}:{p}","protocol":"tcp"}}"#, cfg.ip)),
             ) {
                 Ok(_) => Forward::Active,
                 Err(e) => Forward::Failed(e),

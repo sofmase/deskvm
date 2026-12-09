@@ -39,12 +39,21 @@ Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net
 the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
 gvisor-tap-vsock) if it is installed, without private networks.
 
+New VMs start with Cloudflare WARP when the bundled network helper is available. While WARP is
+active, guest internet connections and DNS wait for the tunnel to connect. Set another provider
+or turn it off from the **Network** tab. For a VM using macOS NAT, choose **Enable Cloudflare
+WARP** in its **Network** tab. A running VM asks you to approve a restart. The VM keeps its guest
+IP and disk, and DeskVM assigns a local SSH port.
+
 ### Debian quick launch
 
-Choose **Open Firefox in Debian** or **Open Terminal in Debian** from the **VMs** menu.
+Choose **VMs → Quick Launch → Firefox** or **Terminal**. Each running VM also has its own
+**Open app** menu for its installed applications.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
 12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
-in a Mac window. You can also open the guest display from the VMs menu.
+in a Mac window. **Show Desktop** reveals the guest desktop with an application launcher and
+shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
+earlier Debian templates in the background when their VMs are running.
 
 The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
 DeskVM installs Craterline in the background using dependencies already in the template.
@@ -110,6 +119,7 @@ deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
 deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
+deskvm network NAME enable-private  switch an existing stopped NAT VM to private-capable networking
 deskvm network NAME pause|resume  turn the private network off or on, at once
 deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)
 deskvm apps NAME                  list the guest app windows open on the Mac

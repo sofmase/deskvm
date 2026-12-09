@@ -239,6 +239,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Private networks (`net/`)
+- `done (2026-12-10)` **Packaged networking defaults and NAT migration**: start new VMs with
+  Cloudflare WARP via the bundled helper and offer migration from macOS NAT in the Network tab.
 - `done (2026-12-08)` **deskvm-net**: Go helper replacing gvproxy; Tailscale (tsnet:
   outbound via `Dial`, inbound on any port via the fallback TCP handler, MagicDNS), NetBird
   (embed client: setup key, `ListenTCP` per guest port), WireGuard (wg-quick `.conf`, any
@@ -277,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Debian desktop and Quick Launch**: dedicated Quick Launch submenu, one
+  Open app list per VM, and a small desktop launcher for Show Desktop.
 - `done (2026-12-09)` **Template disk cache**: prepare a reusable raw Debian base disk and use
   APFS copies for new VMs. Other templates can opt in without changing their guest setup.
 - `done (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
