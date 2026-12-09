@@ -1,13 +1,17 @@
 #!/bin/sh
-# Rebuild, reinstall and restart deskvm, then start the given VMs. The VMs are shut down cleanly
-# first (no suspend file); if one does not stop within 3 minutes, nothing is quit.
+# Rebuild, reinstall and restart deskvm, then start the given VMs. Each VM is suspended (its
+# memory saved, so starting it resumes the session where it was) or, when it cannot be, shut
+# down cleanly; if one does not stop within 3 minutes, nothing is quit.
 # Usage: tools/restart.sh [VM...]
 set -e
 cd "$(dirname "$0")/.."
 ./build.sh >/dev/null
 D=target/release/deskvm
 for vm in "$@"; do
-  $D stop "$vm" >/dev/null 2>&1 || true
+  case "$($D suspend "$vm" 2>&1)" in
+    suspending*) ;;
+    *) $D stop "$vm" >/dev/null 2>&1 || true ;;
+  esac
   i=0
   until $D status "$vm" 2>/dev/null | grep -qx stopped; do
     i=$((i + 1))

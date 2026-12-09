@@ -488,15 +488,29 @@ static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Install or update the guest's boot hook that applies deskvm settings (display scale) before
 /// the desktop starts. VMs created before it existed get it this way.
+/// SELinux guests (Fedora): the Rosetta share has no SELinux labels, so systemd-binfmt may not
+/// execute it ("Failed Units: systemd-binfmt.service" at every login). Mount it as bin_t, as
+/// new VMs do; for VMs made before.
+const ROSETTA_SELINUX_FIX: &str = r#"if [ -e /sys/fs/selinux/enforce ] && grep -q '^rosetta[[:space:]].*/mnt/rosetta' /etc/fstab && ! grep -q '/mnt/rosetta.*context=' /etc/fstab; then
+  sudo sed -i '/\/mnt\/rosetta/ s/defaults,nofail/defaults,nofail,context=system_u:object_r:bin_t:s0/' /etc/fstab
+  sudo systemctl daemon-reload
+  # Remount now only when Rosetta is not registered (a registered one keeps the share busy).
+  if [ ! -e /proc/sys/fs/binfmt_misc/rosetta ] && sudo umount /mnt/rosetta 2>/dev/null; then
+    sudo mount /mnt/rosetta && sudo systemctl restart systemd-binfmt
+  fi
+fi
+"#;
+
 pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
     let script = format!(
         "if ! cmp -s /usr/local/sbin/deskvm-settings - <<'DESKVM_EOF'\n{s}DESKVM_EOF\nthen\n\
          sudo tee /usr/local/sbin/deskvm-settings >/dev/null <<'DESKVM_EOF'\n{s}DESKVM_EOF\n\
          sudo chmod 755 /usr/local/sbin/deskvm-settings\n\
          sudo tee /etc/systemd/system/deskvm-settings.service >/dev/null <<'DESKVM_EOF'\n{u}DESKVM_EOF\n\
-         sudo systemctl daemon-reload && sudo systemctl enable deskvm-settings.service\nfi\n",
+         sudo systemctl daemon-reload && sudo systemctl enable deskvm-settings.service\nfi\n{rosetta}",
         s = crate::GUEST_SETTINGS_SCRIPT,
         u = crate::GUEST_SETTINGS_UNIT,
+        rosetta = ROSETTA_SELINUX_FIX,
     );
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
 }

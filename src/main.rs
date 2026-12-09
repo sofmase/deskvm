@@ -615,7 +615,7 @@ packages:
   - python3-pygame
   - python3-numpy
 mounts:
-  - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
+  - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail,context=system_u:object_r:bin_t:s0", "0", "0"]
   - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
 write_files:
   - path: /etc/sddm.conf.d/autologin.conf
@@ -1248,10 +1248,16 @@ define_class!(
 
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn did_enter_full_screen(&self, _n: &NSNotification) {
+            vm_log(&self.ivars().cfg, "full screen: entered");
             self.ivars().fullscreen.set(true);
             self.layout();
             self.fit_display();
             self.remember_display(true);
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn did_fail_full_screen(&self, _n: &NSWindow) {
+            vm_log(&self.ivars().cfg, "full screen: macOS refused to enter");
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
@@ -1260,6 +1266,7 @@ define_class!(
             self.layout();
             self.fit_display();
             let quiet = self.ivars().quiet_fs.replace(false);
+            vm_log(&self.ivars().cfg, if quiet { "full screen: left (not recorded)" } else { "full screen: left" });
             self.remember_display(!quiet);
         }
 
@@ -1619,6 +1626,7 @@ impl VmWindow {
         self.show();
         let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(self.ivars().cfg.fullscreen);
         if remembered && !self.ivars().fullscreen.get() {
+            vm_log(&self.ivars().cfg, "full screen: restoring");
             self.toggle_full_screen();
         }
         let state = suspend_file(&self.ivars().cfg);

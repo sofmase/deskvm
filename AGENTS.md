@@ -49,6 +49,13 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
+  systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
+  systemd-binfmt.service" at every login. New Fedora VMs mount it with
+  `context=system_u:object_r:bin_t:s0`; `ops::ROSETTA_SELINUX_FIX` (in ensure_guest_settings)
+  fixes older ones (fstab; remount only when Rosetta is not registered: a registered
+  interpreter keeps the share busy and a second mount would stack).
+
 - **Disk caching**: VZ's default caching corrupts ext4 on Apple silicon. Use
   `cachingMode Cached` + `synchronizationMode Fsync`, as Lima does. It looked like "the network
   dies mid-install" for hours.
@@ -249,8 +256,21 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   per VM "Start when deskvm opens" (`autostart=1` in vm.conf, menu, CLI `deskvm autostart NAME
   on|off`) starts it when deskvm opens. Verified: CLI toggles vm.conf; menu shows ✓ states. Not
   verified: an actual login.
-- `todo` Verify suspend/resume end to end (needs ~9 GB free on the Mac for an 8 GB VM).
-- `todo` Verify that full screen is remembered across restarts (logic is in place, untested).
+- `done (2026-12-09)` **Suspend/resume verified end to end** in fed (8 GB, Fedora 43): save
+  ~4 s (1.1 GB state file), resume ~4 s, guest uptime continues (4543 → 4544 s), WARP
+  reconnects, internet works, deskvm-coherence reconnects by itself ~10-20 s later (vsock resets
+  on save/restore). Also across quitting deskvm: `tools/restart.sh` now suspends each VM
+  (falls back to a clean shutdown) so a rebuild keeps the guest session. The 02:40 "Internal
+  Virtualization error" was the old restart.sh killing the VM mid-pause, not a suspend bug.
+- `done (2026-12-09)` **Full screen remembered** (verified with the hidden control command
+  `fullscreen NAME [on|off]`): through Apps mode and back (leaving full screen for Apps mode is
+  quiet; Desktop mode returns to it), through suspend/resume, and across stop/start in one run
+  (`start()` reads the saved config, not the copy from when the window was made). Transitions
+  are logged in deskvm.log ("full screen: …").
+- `done (2026-12-09)` **Clipboard in Desktop mode**: deskvm-coherence carries it in both modes
+  (neither side gates on the mode). Verified guest → Mac in Desktop mode with klipper over
+  D-Bus and the hidden control command `clipcheck TOKEN` (answers only true/false). Mac → guest
+  is not tested by tools (the security policy blocks pbcopy; do not work around it).
 
 ### Guest
 - `done (2026-12-09)` **First install visible**: progress in the VM window's status bar ("Installing
