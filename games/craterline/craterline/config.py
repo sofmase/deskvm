@@ -74,7 +74,7 @@ WEAPONS = [
      {"r": 56}),
     ("needle", "Needle Beam", "Dead-straight beam. Ignores wind and gravity.", 700, 2, "beam",
      {"dmg": 50, "len": 1500, "cut": 150}),
-    ("kite", "Kite", "Shell you steer in flight: hold ← / → to bend it.", 650, 2, "guided",
+    ("kite", "Kite", "Hold Left or Right to steer the shell in flight.", 650, 2, "guided",
      {"r": 30, "dmg": 56, "turn": 2.4}),
     ("cinderflow", "Cinderflow", "Spills burning slag that runs downhill.", 750, 2, "fire",
      {"n": 14, "dps": 30, "life": 4.0, "r": 14, "dmg": 16}),

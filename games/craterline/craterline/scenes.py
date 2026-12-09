@@ -1247,6 +1247,7 @@ class GameScene:
         t = b.cur
         p = t.player
         human = self.human_turn()
+        aiming = human and self.arsenal is None
         mouse = self.app.mouse
         flags = self.match.flags
         self.buttons = {}
@@ -1306,12 +1307,12 @@ class GameScene:
         # B: angle / power
         fine = flags.get("eagle")
         ui.text(dst, "ANGLE", (296, 7), 11, INK_DIM, bold=True)
-        small_btn("a+", (292, 25, 26, 30), "", human, direction=-1)
+        small_btn("a+", (292, 25, 26, 30), "", aiming, direction=-1)
         ui.text(dst, ("%.1f°" if fine else "%d°") % (t.angle if fine else round(t.angle)), (345, 40),
                 15 if fine else 21, INK, bold=True, anchor="center")
-        small_btn("a-", (372, 25, 26, 30), "", human, direction=1)
+        small_btn("a-", (372, 25, 26, 30), "", aiming, direction=1)
         ui.text(dst, "POWER", (410, 7), 11, INK_DIM, bold=True)
-        small_btn("p-", (406, 25, 24, 30), "−", human)
+        small_btn("p-", (406, 25, 24, 30), "−", aiming)
         pb = pygame.Rect(434, 29, 90, 22)
         dst.fill((12, 12, 18), pb)
         fw = int(pb.w * t.power / 100)
@@ -1319,13 +1320,13 @@ class GameScene:
         dst.fill(ACCENT, (pb.x, pb.y, fw, 6))
         ui.text(dst, ("%.1f" % t.power) if fine else ("%d" % round(t.power)), pb.center, 15, INK, bold=True,
                 anchor="center", shadow=True)
-        small_btn("p+", (528, 25, 24, 30), "+", human)
+        small_btn("p+", (528, 25, 24, 30), "+", aiming)
 
         # C: weapon
         ui.text(dst, "WEAPON", (574, 7), 11, INK_DIM, bold=True)
         ui.text(dst, "E  Arsenal", (814, 7), 11, INK_DIM, anchor="topright")
-        small_btn("w-", (568, 25, 26, 30), "", human, direction=-1)
-        small_btn("w+", (790, 25, 26, 30), "", human, direction=1)
+        small_btn("w-", (568, 25, 26, 30), "", aiming, direction=-1)
+        small_btn("w+", (790, 25, 26, 30), "", aiming, direction=1)
         spec = WEAPON_BY_KEY[t.weapon]
         role, col = WEAPON_ROLES[t.weapon]
         chip = pygame.Rect(598, 21, 188, 39)
@@ -1350,11 +1351,11 @@ class GameScene:
         ui.text(dst, "ITEMS  B·H·K", (830, 7), 11, INK_DIM, bold=True)
         ui.text(dst, "chute ×%d" % p.inv.get("chute", 0), (996, 7), 11, (170, 176, 196), anchor="topright")
         small_btn("shield", (828, 25, 54, 30), str(p.inv.get("shield", 0)),
-                  human and p.inv.get("shield", 0) > 0 and t.shield < SHIELD_HP, glyph="shield")
+                  aiming and p.inv.get("shield", 0) > 0 and t.shield < SHIELD_HP, glyph="shield")
         small_btn("repair", (886, 25, 54, 30), str(p.inv.get("repair", 0)),
-                  human and p.inv.get("repair", 0) > 0 and t.hp < TANK_MAX_HP, glyph="repair")
+                  aiming and p.inv.get("repair", 0) > 0 and t.hp < TANK_MAX_HP, glyph="repair")
         small_btn("lodestone", (944, 25, 54, 30), str(p.inv.get("lodestone", 0)),
-                  human and p.inv.get("lodestone", 0) > 0 and not t.magnet, glyph="lodestone")
+                  aiming and p.inv.get("lodestone", 0) > 0 and not t.magnet, glyph="lodestone")
 
         # E: wind and round
         ui.text(dst, "WIND", (1012, 7), 11, INK_DIM, bold=True)
@@ -1382,9 +1383,9 @@ class GameScene:
         elif b.phase == "aim" and self.control(t) == "remote":
             ui.text(dst, "their turn", (1207, 33), 16, INK_DIM, anchor="center")
         else:
-            fb = ui.Button((1144, 10, 126, 46), "FIRE", "fire", primary=True, size=22, enabled=human)
+            fb = ui.Button((1144, 10, 126, 46), "FIRE", "fire", primary=True, size=22, enabled=aiming)
             fb.draw(dst, mouse)
-            if human:
+            if aiming:
                 self.buttons["fire"] = fb.rect
 
         # status line under the HUD: active cheats, mute, steering hint
@@ -1505,11 +1506,12 @@ class PracticeScene(GameScene):
             info = "Last shot: %s  ·  %.0f°  ·  %.0f power" % (WEAPON_BY_KEY[weapon][1], angle, power)
         ui.text(dst, info, (r.x + 14, r.y + 39), 14, GOOD if not remaining else INK_DIM, max_width=r.w - 28)
         guide = ("No aim guide", "Short aim guide", "Full aim guide")[self.aim_mode()]
-        ui.text(dst, guide + "  ·  Targets never fire", (r.x + 14, r.y + 61), 12, INK_DIM)
-        controls = (("reset", "Reset  R"), ("recall", "Recall  T"), ("wind", "Wind  W"), ("course", "Next range  C"))
+        ui.text(dst, guide + "  ·  Targets never fire  ·  C next range", (r.x + 14, r.y + 61), 12, INK_DIM)
+        controls = (("reset", "Reset  R"), ("recall", "Recall  T"), ("wind", "Wind  W"), ("course", "Next range"))
         for i, (bid, label) in enumerate(controls):
             btn = ui.Button((r.x + 14 + i * 113, r.y + 84, 107, 30), label, bid, size=13,
-                            enabled=self.human_turn() and (bid != "recall" or b.last_shot is not None))
+                            enabled=(self.human_turn() and self.arsenal is None
+                                     and (bid != "recall" or b.last_shot is not None)))
             btn.draw(dst, self.app.mouse)
             if btn.enabled:
                 self.buttons[bid] = btn.rect

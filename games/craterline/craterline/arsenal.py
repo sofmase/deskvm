@@ -160,7 +160,7 @@ def weapon_badge(key, size):
 
 class Arsenal:
     COLS = 4
-    TILE_W, TILE_H, GAP = 142, 58, 8
+    TILE_W, TILE_H, GAP = 154, 58, 8
     PAD = 16
 
     def __init__(self, tank):
