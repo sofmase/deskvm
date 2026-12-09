@@ -913,6 +913,10 @@ impl AppView {
         let asked = (w, h);
         let (w, h) = if parent.is_some() {
             (w.max(1) as f64, h.max(1) as f64)
+        } else if (title == "Craterline" || app_id == "craterline") && (w > 960 || h > 600) {
+            // SDL can open a scaled window larger than the guest work area, where
+            // the compositor cannot deliver input to its bottom edge.
+            (960.0, 600.0)
         } else if w < 480 && h < 360 {
             let vis = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size).unwrap_or(NSSize::new(1440.0, 900.0));
             ((vis.width * 0.75).min(1280.0), (vis.height * 0.8).min(860.0))
