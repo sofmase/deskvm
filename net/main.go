@@ -97,6 +97,16 @@ func main() {
 	startPaused := flag.Bool("paused", false, "start with the private network turned off")
 	flag.Parse()
 	paused.Store(*startPaused)
+	// deskvm starts one helper per VM, and its VMs end with it: when deskvm is gone (killed or
+	// crashed, so no clean stop), exit instead of lingering as an orphan.
+	go func(parent int) {
+		for range time.Tick(2 * time.Second) {
+			if os.Getppid() != parent {
+				log.Printf("deskvm (pid %d) is gone; exiting", parent)
+				os.Exit(0)
+			}
+		}
+	}(os.Getppid())
 
 	if o.logFile != "" {
 		f, err := os.OpenFile(o.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)

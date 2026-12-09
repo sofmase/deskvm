@@ -360,6 +360,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Fedora re-check + leaks fixed** (fresh Fedora test VMs, `DESKVM_ROOT=~/vms-fedt`, deleted):
+  Plasma 6 Apps mode unchanged (Konsole `surface 1822x1104 px`), no failed units, Rosetta
+  registered (bin_t mount). Installers (certs, games, apps) fired in the window between the
+  end of the install and the reboot and were cut ("exit status 255"); now they wait for
+  `firstboot::settling` to end (install seen, desktop not ready yet). Verified on a third
+  fresh VM: all three ran after "desktop ready", none cut. EventTap crash reports (48 so far)
+  came with full screen/mode switches: `layout()` set capturesSystemKeys on every layout; now
+  only on a change; 3 full-screen cycles + an Apps-mode round trip: no new report. A forced
+  stop (`kill`, quit deadline) never ran `after_stop` (VZ sends no delegate call for a stop it
+  was asked for), so deskvm-net outlived the VM; the stop completion now runs it, and
+  deskvm-net exits by itself 2 s after deskvm is gone (verified). Scripted `start` with an
+  error logs it and answers instead of a modal (a `cargo build` binary is unsigned: "no
+  com.apple.security.virtualization entitlement"; use `./build.sh` for anything that runs VMs).
 - **GPU research spike** (branch `gpu-spike`): `docs/GPU.md` compares VZ as is, an own
   virtio-gpu as a VZ custom device (macOS 27), libkrun and QEMU, with versions, dates and
   sources. Nothing built, installed or run; findings come from Apple's docs, the projects'

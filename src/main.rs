@@ -1759,7 +1759,10 @@ impl VmWindow {
         if !unsafe { self.vm().canStop() } {
             return;
         }
-        let handler = RcBlock::new(|_err: *mut NSError| {});
+        // VZ calls no delegate method for a stop it was asked for, so clean up here (the
+        // network helper outlived killed VMs).
+        let this = self.retain();
+        let handler = RcBlock::new(move |_err: *mut NSError| this.after_stop());
         unsafe { self.vm().stopWithCompletionHandler(&handler) };
     }
 
