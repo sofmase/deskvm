@@ -2599,6 +2599,14 @@ impl Manager {
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
             "appstats" => apps::stats_text(),
+            "point" => {
+                let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
+                match n[..] {
+                    [id, x, y] => apps::test_pointer(&name, id as u32, x, y),
+                    _ => "usage: point NAME WINDOW X Y\n".into(),
+                }
+            }
+            "cursor" => apps::cursor_snap(&name, &vms_root().join(format!(".cursor-{name}.png"))),
             // Tests the guest → Mac clipboard without reading it out: same as TOKEN or not.
             "clipcheck" => format!("{}\n", apps::clipboard::holds(&name)),
             "mode" => match line.split_whitespace().nth(2) {

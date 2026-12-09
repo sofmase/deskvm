@@ -44,6 +44,7 @@ const SIZE_HINTS: u16 = 6;
 const CURSOR: u16 = 7;
 const WINDOW_MOVE: u16 = 8;
 const CLIPBOARD_FROM_GUEST: u16 = 9;
+const CURSOR_IMAGE: u16 = 10;
 
 // ------------------------------------------------------------------ codec
 
@@ -121,6 +122,8 @@ enum Msg {
     Close { id: u32 },
     Hints { id: u32, min: (i32, i32), max: (i32, i32) },
     Cursor(u32),
+    /// The guest's cursor as pixels (BGRA premultiplied, guest pixels); w = 0: hidden.
+    CursorImage { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
     Gone,
 }
 
@@ -297,6 +300,14 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                 Msg::Hints { id, min, max: (r.i32(), r.i32()) }
             }
             CURSOR => Msg::Cursor(r.u32()),
+            CURSOR_IMAGE => {
+                let (w, h) = (r.u32(), r.u32());
+                let hot = (r.i32(), r.i32());
+                if (w as usize) * (h as usize) * 4 > r.0.len() || w > 512 || h > 512 {
+                    continue;
+                }
+                Msg::CursorImage { w, h, hot, bgra: r.0[..w as usize * h as usize * 4].to_vec() }
+            }
             _ => continue,
         };
         DispatchQueue::main().exec_async(move || on_main(conn, msg));
@@ -321,6 +332,8 @@ struct Conn {
     windows: BTreeMap<u32, Retained<AppView>>,
     /// The guest's protocol version (from its Hello): 1 = own compositor, 2 = KDE windows.
     version: u32,
+    /// Guest pixels per point (what our Hello told the guest).
+    scale: u32,
 }
 
 #[derive(Default)]
@@ -347,6 +360,7 @@ fn on_main(conn: u64, msg: Msg) {
             if let Some(c) = s.conns.remove(&conn) {
                 if s.by_vm.get(&c.vm) == Some(&conn) {
                     s.by_vm.remove(&c.vm);
+                    CURSORS.with(|m| m.borrow_mut().remove(&c.vm));
                 }
                 closing.extend(c.windows.into_values());
             }
@@ -402,6 +416,15 @@ fn on_main(conn: u64, msg: Msg) {
                     w.setContentMaxSize(NSSize::new(mw, mh));
                 }
             }
+            Msg::CursorImage { w, h, hot, bgra } => {
+                let scale = c.scale;
+                let cursor = cursor_image(w, h, hot, &bgra, scale);
+                let inside = c.windows.values().any(|v| v.mouse_inside());
+                CURSORS.with(|m| m.borrow_mut().insert(c.vm.clone(), cursor.clone()));
+                if inside {
+                    cursor.set();
+                }
+            }
             Msg::Cursor(shape) => {
                 let key = c.windows.values().any(|v| v.window().isKeyWindow());
                 if key {
@@ -421,6 +444,69 @@ fn dispose(v: Retained<AppView>) {
     w.close();
     w.setDelegate(None);
     w.setContentView(None);
+}
+
+thread_local! {
+    /// Each VM's current guest cursor, shown while the pointer is over one of its windows.
+    static CURSORS: RefCell<HashMap<String, Retained<NSCursor>>> = RefCell::new(HashMap::new());
+}
+
+/// An NSCursor from the guest's pixels. Guest pixels are `scale` per point (the scale we gave
+/// the guest in our Hello), so a 48 px cursor from a 2x guest is a 24 pt cursor here.
+fn cursor_image(w: u32, h: u32, hot: (i32, i32), bgra: &[u8], scale: u32) -> Retained<NSCursor> {
+    use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace};
+    let (w, h) = (w.max(1) as usize, h.max(1) as usize);
+    let s = scale.max(1) as f64;
+    unsafe {
+        let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            w as isize,
+            h as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            (w * 4) as isize,
+            32,
+        )
+        .expect("bitmap");
+        let dst = std::slice::from_raw_parts_mut(rep.bitmapData(), w * h * 4);
+        if bgra.len() >= w * h * 4 {
+            for (d, px) in dst.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+                d.copy_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        } else {
+            dst.fill(0); // hidden: a clear cursor
+        }
+        let size = NSSize::new(w as f64 / s, h as f64 / s);
+        rep.setSize(size);
+        let img = NSImage::initWithSize(NSImage::alloc(), size);
+        img.addRepresentation(&rep);
+        NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &img, NSPoint::new(hot.0 as f64 / s, hot.1 as f64 / s))
+    }
+}
+
+/// Test hook: the VM's current guest cursor as a PNG at `path`, with its size and hot spot.
+pub(crate) fn cursor_snap(vm: &str, path: &std::path::Path) -> String {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    let Some(c) = CURSORS.with(|m| m.borrow().get(vm).cloned()) else {
+        return format!("{vm}: no guest cursor yet\n");
+    };
+    let img = c.image();
+    let hot = c.hotSpot();
+    let size = img.size();
+    let Some(tiff) = img.TIFFRepresentation() else { return "could not draw the cursor\n".into() };
+    let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff) else { return "could not draw the cursor\n".into() };
+    let props = objc2_foundation::NSDictionary::new();
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) };
+    let ok = png.is_some_and(|d| d.writeToFile_atomically(&objc2_foundation::NSString::from_str(&path.to_string_lossy()), true));
+    format!(
+        "{}: {}x{} pt ({}x{} px), hot {},{}\n",
+        if ok { path.display().to_string() } else { "could not write".into() },
+        size.width, size.height, rep.pixelsWide(), rep.pixelsHigh(), hot.x, hot.y
+    )
 }
 
 fn set_cursor(shape: u32) {
@@ -525,13 +611,14 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
         let mut s = s.borrow_mut();
         s.next += 1;
         let id = s.next;
+        CURSORS.with(|m| m.borrow_mut().remove(&vm));
         // A new connection replaces the VM's old one (the guest restarted its compositor).
         if let Some(prev) = s.by_vm.insert(vm.clone(), id) {
             if let Some(c) = s.conns.remove(&prev) {
                 old.extend(c.windows.into_values());
             }
         }
-        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new(), version: 1 });
+        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new(), version: 1, scale });
         id
     });
     old.into_iter().for_each(dispose);
@@ -687,6 +774,12 @@ define_class!(
             self.pointer(e);
         }
 
+        /// Entering shows the guest's cursor at once, not on the first move.
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, e: &NSEvent) {
+            self.pointer(e);
+        }
+
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
             self.pointer(e);
@@ -705,6 +798,10 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _e: &NSEvent) {
             self.send(Out::new(POINTER_LEAVE).u32(self.ivars().id));
+            // Leave the guest's cursor behind (an I-beam would otherwise stay over the desktop).
+            if CURSORS.with(|m| m.borrow().contains_key(&self.ivars().vm)) {
+                NSCursor::arrowCursor().set();
+            }
         }
 
         #[unsafe(method(mouseDown:))]
@@ -920,12 +1017,23 @@ impl AppView {
         }
     }
 
+    /// The mouse is over this window's content now.
+    fn mouse_inside(&self) -> bool {
+        let Some(w) = self.ivars().window.get() else { return false };
+        let r = w.contentRectForFrameRect(w.frame());
+        let p = NSEvent::mouseLocation();
+        w.isVisible() && p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
+    }
+
     fn pointer(&self, e: &NSEvent) {
         // Mouse and scroll events carry the true modifiers too (a stuck Ctrl makes scrolling zoom).
         if self.window().isKeyWindow() {
             self.sync_mods(e.modifierFlags());
         }
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        if let Some(c) = CURSORS.with(|m| m.borrow().get(&self.ivars().vm).cloned()) {
+            c.set();
+        }
         self.send(Out::new(POINTER_MOVE).u32(self.ivars().id).f64(p.x).f64(p.y));
     }
 
@@ -1163,6 +1271,19 @@ fn refresh_installed(name: &str) {
 /// The guest's compositor is connected: Apps mode and launching work.
 pub(crate) fn connected(name: &str) -> bool {
     STATE.with(|s| s.borrow().by_vm.contains_key(name))
+}
+
+/// Test hook: move the guest pointer to (x, y) points in app window `id`, as a mouse move would.
+pub(crate) fn test_pointer(name: &str, id: u32, x: f64, y: f64) -> String {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
+        if !c.windows.contains_key(&id) {
+            return format!("{name}: no app window {id}\n");
+        }
+        let _ = c.tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
+        format!("{name}: pointer to {x},{y} in window {id}\n")
+    })
 }
 
 fn window_count(name: &str) -> usize {

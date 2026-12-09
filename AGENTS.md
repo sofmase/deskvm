@@ -45,6 +45,9 @@ enabled state: the reliable UI check), `snap` (PNGs of all windows to `~/vms/.sn
 does not render when the window is on an asleep or secondary display, so prefer `dump`),
 `menu` (the menu-bar menu as text), `select NAME`, `tab N`, `resize W H` (library window), `resize-vm NAME W H`, `popup KEY N`
 (choose item N of a pane popup, as a click), `type KEY TEXT` (focus a pane field and type).
+Apps mode: `apps NAME` (mirrored windows), `appstats`, `point NAME WINDOW X Y` (move the guest
+pointer in an app window, as the mouse would), `cursor NAME` (the guest cursor as
+`.cursor-NAME.png` with size and hot spot), `clipcheck TOKEN`.
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
@@ -376,6 +379,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Verified the development DMG, 16 Rust tests, Go tests and actionlint. Missing credentials and
   a simulated notary rejection stop packaging. The `v0.1.1` tag is pending Apple credentials and
   the first real notarization submission.
+- **Apps mode: real guest cursors.** The window streams ask for the cursor as PipeWire
+  metadata (pointer mode 4, SPA_META_Cursor); the guest sends each new image as CursorImage
+  (type 10, BGRA, deduped by hash, resent after a reconnect) and the Mac makes an NSCursor
+  (pixels / HostHello scale), shown while the pointer is over that VM's windows (move/enter),
+  arrow again on exit. Verified on a Fedora 43 / Plasma 6 test VM with `point` + `cursor`:
+  I-beam over the terminal (hot 16.5,15.5 pt), arrow over the toolbar (hot 4,4 pt, 20 pt
+  tall, size-24 Breeze), again after a suspend/resume. Plasma 5.27 cursor scale not checked yet.
 - **Apple silicon DMG releases** (`cd1fc11`, tag `v0.1.0`): `tools/package-dmg.sh` builds and
   verifies the DMG and `.github/workflows/macos-release.yml` builds branch artifacts and publishes
   tagged prereleases. Rust and Go tests and actionlint passed locally. GitHub reported Apple
