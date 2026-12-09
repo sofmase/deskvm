@@ -493,6 +493,26 @@ def _selftest(outdir):
     assert isinstance(sc, scenes.PracticeScene) and sc.human_turn() and sc.aim_mode() == 2
     b = sc.battle
     assert b.cur.x == min(t.x for t in b.tanks) and b.wind == 0
+    app.draw()
+    _click(sc.buttons["arsenal"].center)
+    frames(1)
+    assert sc.arsenal is not None and sc.arsenal.keys[sc.arsenal.focus] == "pebble"
+    _key(pygame.K_RIGHT)
+    _key(pygame.K_RETURN)
+    frames(1)
+    assert sc.arsenal is None and b.cur.weapon == "boulder"
+    _key(pygame.K_e)
+    frames(1)
+    picker = sc.arsenal
+    comet = picker.cards[picker.keys.index("comet")]
+    pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=comet.center, rel=(0, 0), buttons=(0, 0, 0)))
+    frames(1)
+    assert b.cur.weapon == "boulder" and picker.keys[picker.focus] == "comet"
+    snap("arsenal")
+    _click(comet.center)
+    frames(1)
+    assert sc.arsenal is None and b.cur.weapon == "comet" and sc.preview_key[1] == "comet"
+    _key(pygame.K_1)
     _key(pygame.K_w)
     _key(pygame.K_SPACE)
     frames(2)
@@ -502,6 +522,7 @@ def _selftest(outdir):
         if sc.human_turn():
             break
     assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
+    assert sc.impact is not None and sc.impact[0] == "pebble"
     b.cur.angle, b.cur.power = 12.0, 23.0
     _key(pygame.K_w)
     _key(pygame.K_t)
@@ -511,6 +532,12 @@ def _selftest(outdir):
     _key(pygame.K_r)
     frames(2)
     assert sc.battle is not b and sc.battle.turns == 0 and sc.battle.last_shot is None
+    _key(pygame.K_c)
+    frames(1)
+    assert sc.battle.style == "Rust Canyon" and sc.aim_mode() == 1 and sc.battle.wind == 6.0
+    _key(pygame.K_c)
+    frames(1)
+    assert sc.battle.style == "Frost Dunes" and sc.aim_mode() == 0 and sc.battle.wind == -6.0
     assert not store.load_scores()
     _key(pygame.K_ESCAPE)
     _key(pygame.K_DOWN)
@@ -628,6 +655,21 @@ def _selftest(outdir):
     game = app.scene
     match = game.match
     assert [p.team for p in match.players] == [0, 1, 0, 1]
+    specs = [(p.name, p.color, 0) for p in match.players[:2]]
+    stock = scenes.GameScene(app, scenes.Match(specs, 1, "Meadow"))
+    app.goto(stock)
+    _key(pygame.K_e)
+    frames(1)
+    picker = stock.arsenal
+    locked = picker.cards[picker.keys.index("ward")]
+    _click(locked.center)
+    _key(pygame.K_SPACE)
+    frames(1)
+    assert stock.arsenal is picker and stock.battle.cur.weapon == "pebble" and stock.battle.phase == "aim"
+    _key(pygame.K_ESCAPE)
+    frames(1)
+    assert stock.arsenal is None and stock.pause is None
+    app.goto(game)
     for p in match.players:
         if p.is_ai:
             p.cheat_unlimited = True
@@ -670,13 +712,14 @@ def _selftest(outdir):
             shop_steps += 1
             if shop_steps == 1:
                 _key(pygame.K_RETURN)                 # Boulder
-                for _ in range(14):
+                for _ in range(sc.catalog.index("lodestone")):
                     _key(pygame.K_RIGHT)              # Lodestone
                 _key(pygame.K_RETURN)
             elif shop_steps == 6 and "shop" not in got:
                 got.add("shop")
                 assert human.inv["lodestone"] >= 1
                 snap("shop")
+                assert all(rect.bottom < 652 for key, rect in sc.cards if key != "done")
             elif shop_steps >= 8:
                 _key(pygame.K_TAB)
                 shop_steps = 0

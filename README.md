@@ -80,6 +80,17 @@ Rebuild the template when updating its Debian packages or the bundled guest help
 `DESKVM_DEBIAN_TEMPLATE` to the absolute path of the resulting image on the Mac when running
 `./build.sh` or `./tools/package-dmg.sh` to include it in the app bundle.
 
+### Craterline
+
+Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
+**E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
+or press Enter to equip it. Tab cycles through weapons with ammo. The Supply Depot opens
+between rounds.
+
+In the **Target Range**, try any weapon with unlimited ammo across three courses. The targets
+never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
+Online games with an older client use the original arsenal for everyone in that match.
+
 ### Build a DMG
 
 On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
