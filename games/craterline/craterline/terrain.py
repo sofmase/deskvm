@@ -209,23 +209,20 @@ class Terrain:
         lo, hi = self.w, 0
         for x in self.falling:
             c = self.solid[x]
-            nz = np.flatnonzero(c)
-            if nz.size == 0:
+            top = int(c.argmax())
+            if not c[top]:
                 done.append(x)
                 continue
-            top = int(nz[0])
-            holes = np.flatnonzero(~c[top:])
-            if holes.size == 0:
+            hole = self.h - 1 - int(c[::-1].argmin())
+            if hole <= top or c[hole]:
                 done.append(x)
                 continue
-            e = top + int(holes[-1])
-            above = np.flatnonzero(c[top:e])
-            last = top + int(above[-1])
-            s = min(smax, e - last)
-            c[top + s:e + 1] = c[top:e + 1 - s].copy()
+            last = hole - 1 - int(c[top:hole][::-1].argmax())
+            s = min(smax, hole - last)
+            c[top + s:hole + 1] = c[top:hole + 1 - s].copy()
             c[top:top + s] = False
             col = self.color[x]
-            col[top + s:e + 1] = col[top:e + 1 - s].copy()
+            col[top + s:hole + 1] = col[top:hole + 1 - s].copy()
             lo = min(lo, x)
             hi = max(hi, x + 1)
         for x in done:
@@ -275,15 +272,16 @@ def make_background(style, rng, w=W, h=H, sun=True, tod="dusk"):
     t = np.linspace(0, 1, h)[:, None]
     grad = np.where(t < 0.55, top + (mid - top) * (t / 0.55),
                     mid + (bot - mid) * ((t - 0.55) / 0.45))
-    img = np.repeat(grad[None, :, :], w, axis=0)
+    surf = pygame.Surface((w, h), 0, 32)
+    arr = pygame.surfarray.pixels3d(surf)
+    arr[:] = np.clip(grad, 0, 255).astype(np.uint8)
     if pal["stars"] or tod == "night":
         n = 160 if tod != "day" else 0
         sx = rng.integers(0, w, n)
         sy = rng.integers(HUD_H, int(h * 0.45), n)
         b = rng.uniform(0.35, 1.0, n)[:, None]
-        img[sx, sy] = img[sx, sy] * (1 - b) + 255 * b
-    surf = pygame.Surface((w, h), 0, 32)
-    pygame.surfarray.blit_array(surf, np.clip(img, 0, 255).astype(np.uint8))
+        arr[sx, sy] = np.clip(grad[sy] * (1 - b) + 255 * b, 0, 255).astype(np.uint8)
+    del arr
     # sun / moon with soft halo rings
     sxp = int(rng.uniform(w * 0.15, w * 0.85))
     syp = int(rng.uniform(h * 0.22, h * 0.38))

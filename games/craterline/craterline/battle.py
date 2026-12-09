@@ -482,7 +482,7 @@ class Battle:
             return
         amount = min(amount, t.hp)
         t.hp -= amount
-        self.floaters.append([t.x, t.y - 44, "-%d" % amount, (255, 120, 100), 1.2])
+        self.floaters.append([t.x, t.y - 76, "-%d" % amount, (255, 120, 100), 1.2])
         paid = self.is_enemy(owner, t)
         if paid:
             owner.player.money += amount * MONEY_PER_HP
@@ -1160,3 +1160,23 @@ class Battle:
         else:
             kk = (k - 0.55) / 0.45
             pygame.draw.circle(dst, ui.lerp_col(mid, cool, kk), (x, y), int(rr * (1 + 0.2 * kk)), max(1, int(7 * (1 - kk))))
+
+
+class PracticeBattle(Battle):
+    """Use the match's physics, but keep the controls with the human crew."""
+
+    last_shot = None
+
+    def fire(self):
+        shot = (self.cur.angle, self.cur.power, self.cur.weapon, self.wind)
+        if not super().fire():
+            return False
+        self.last_shot = shot
+        return True
+
+    def damage(self, t, amount, owner):
+        if t is not self.tanks[0]:
+            super().damage(t, amount, owner)
+
+    def finish_turn(self):
+        self.next_turn(cur=0, wind=self.wind)

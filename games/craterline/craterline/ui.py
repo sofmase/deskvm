@@ -1,4 +1,5 @@
 """Fonts, cached text, buttons and small drawing helpers."""
+from functools import lru_cache
 import os
 
 import pygame
@@ -7,7 +8,6 @@ from .config import (FONT_REG, FONT_BOLD, FONT_SERIF, INK, INK_DIM, PANEL, PANEL
                      EDGE, ACCENT, ACCENT_DK)
 
 _fonts = {}
-_text_cache = {}
 
 
 def font(size, bold=False, serif=False):
@@ -26,18 +26,31 @@ def font(size, bold=False, serif=False):
     return f
 
 
+@lru_cache(maxsize=900)
 def render(s, size=16, color=INK, bold=False, serif=False):
-    key = (s, size, color, bold, serif)
-    surf = _text_cache.get(key)
-    if surf is None:
-        if len(_text_cache) > 900:
-            _text_cache.clear()
-        surf = font(size, bold, serif).render(s, True, color)
-        _text_cache[key] = surf
-    return surf
+    return font(size, bold, serif).render(s, True, color)
 
 
-def text(dst, s, pos, size=16, color=INK, bold=False, anchor="topleft", shadow=False, serif=False):
+@lru_cache(maxsize=512)
+def fit_text(s, size, width, bold=False, serif=False):
+    """Keep a one-line label in its field, shrinking before shortening it."""
+    smallest = min(size, max(12, size - 4))
+    while size > smallest and font(size, bold, serif).size(s)[0] > width:
+        size -= 1
+    f = font(size, bold, serif)
+    if f.size(s)[0] <= width:
+        return s, size
+    if f.size("…")[0] > width:
+        return "", size
+    while f.size(s + "…")[0] > width:
+        s = s[:-1]
+    return s + "…", size
+
+
+def text(dst, s, pos, size=16, color=INK, bold=False, anchor="topleft", shadow=False, serif=False,
+         max_width=None):
+    if max_width is not None:
+        s, size = fit_text(s, size, max_width - int(shadow), bold, serif)
     surf = render(s, size, color, bold, serif)
     r = surf.get_rect(**{anchor: pos})
     if shadow:
@@ -104,7 +117,8 @@ class Button:
             ink = INK
         pygame.draw.rect(dst, fill, self.rect, border_radius=8)
         pygame.draw.rect(dst, edge, self.rect, 2 if self.focus else 1, border_radius=8)
-        text(dst, self.label, self.rect.center, self.size, ink, bold=True, anchor="center")
+        text(dst, self.label, self.rect.center, self.size, ink, bold=True, anchor="center",
+             max_width=self.rect.w - 16)
 
 
 def dim_overlay(size, alpha=160):

@@ -113,6 +113,8 @@ class App:
 
     def cheat_scene(self):
         sc = self.scene
+        if getattr(sc, "practice", False):
+            return False
         if getattr(getattr(sc, "match", None), "online", None) is not None:
             return False           # cheats would split the machines' games apart
         return isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
@@ -450,6 +452,40 @@ def _selftest(outdir):
     print("craterline self-test  (config in %s)" % os.environ["CRATERLINE_HOME"])
     frames(240)
     snap("title")
+    # Practice has independent controls and returns each turn to the trainee.
+    for _ in range(5):
+        _key(pygame.K_DOWN)
+    _key(pygame.K_RETURN)
+    frames(2)
+    sc = app.scene
+    assert isinstance(sc, scenes.PracticeScene) and sc.human_turn() and sc.aim_mode() == 2
+    b = sc.battle
+    assert b.cur.x == min(t.x for t in b.tanks) and b.wind == 0
+    _key(pygame.K_w)
+    _key(pygame.K_SPACE)
+    frames(2)
+    assert b.last_shot == (b.cur.angle, b.cur.power, b.cur.weapon, 6.0) and b.phase == "flight"
+    for _ in range(480):
+        app.process(pygame.event.get(), 1 / 60)
+        if sc.human_turn():
+            break
+    assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
+    b.cur.angle, b.cur.power = 12.0, 23.0
+    _key(pygame.K_w)
+    _key(pygame.K_t)
+    frames(2)
+    assert (b.cur.angle, b.cur.power, b.cur.weapon, b.wind) == b.last_shot
+    snap("practice")
+    _key(pygame.K_r)
+    frames(2)
+    assert sc.battle is not b and sc.battle.turns == 0 and sc.battle.last_shot is None
+    assert not store.load_scores()
+    _key(pygame.K_ESCAPE)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_RETURN)
+    frames(2)
+    assert isinstance(app.scene, scenes.TitleScene), "Practice → Main Menu"
     # Play Online: the menu draws and Esc goes back (no network is touched)
     _key(pygame.K_DOWN)
     _key(pygame.K_DOWN)
@@ -510,6 +546,17 @@ def _selftest(outdir):
     _key(pygame.K_RETURN)
     frames(2)
     assert isinstance(app.scene, scenes.SetupScene), "title → setup"
+    sc = app.scene
+    left, right = [rect for action, rect in sc.rows if action[:2] == ("adj", 3)][:2]
+    width = right.left - left.right - 20
+    team_value, size = ui.fit_text("Off (free for all)", 18, width, True)
+    assert team_value == "Off (free for all)" and ui.font(size, True).size(team_value)[0] <= width
+    assert sc.preview_style == "Random"
+    sc.adjust(2, 1)
+    app.draw()
+    assert sc.preview_style == scenes.STYLE_NAMES[0]
+    sc.adjust(2, -1)
+    snap("setup_freeforall")
     _key(pygame.K_RIGHT)
     _key(pygame.K_RIGHT)                    # 4 players
     _key(pygame.K_DOWN)
