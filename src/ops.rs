@@ -396,6 +396,77 @@ echo installed
     });
 }
 
+static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));
+const COHERENCE_VERSION: &str = env!("COHERENCE_VERSION");
+
+/// VMs checked for the Apps mode guest agent this run, or being installed now.
+static APPS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The script that builds and installs deskvm-coherence (Apps mode, guest side) from its
+/// embedded source: the distro's Rust and PipeWire/KWin headers, a build kept in
+/// ~/.cache/deskvm-coherence (later versions build incrementally), then install.sh, which
+/// also retires the old deskvm-apps. Plasma on Wayland only; a no-op when current.
+pub(crate) fn coherence_script(b64: &str) -> String {
+    format!(
+        r#"set -e
+want={v}
+[ "$(cat /usr/local/lib/deskvm-coherence/.version 2>/dev/null)" = "$want" ] && exit 0
+sudo cloud-init status --wait >/dev/null 2>&1 || true
+[ -f /etc/fedora-release ] || [ -f /etc/deskvm-wayland ] || {{ echo "not Plasma on Wayland"; exit 0; }}
+if command -v dnf >/dev/null; then
+  pk="rust cargo gcc clang-devel pipewire-devel plasma-wayland-protocols pkgconf-pkg-config"
+  rpm -q $pk >/dev/null 2>&1 || sudo dnf install -y -q --setopt=install_weak_deps=False $pk >/dev/null
+  CARGO=cargo
+else
+  pk="rustc-1.97 cargo-1.97 clang libclang-dev libpipewire-0.3-dev plasma-wayland-protocols pkg-config"
+  dpkg -s $pk >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q $pk >/dev/null
+  CARGO=cargo-1.97
+  export RUSTC=rustc-1.97
+fi
+top="$HOME/.cache/deskvm-coherence"
+mkdir -p "$top"
+rm -rf "$top/deskvm-coherence"
+base64 -d <<'DESKVM_EOF' | tar -xzf - -C "$top"
+{b64}
+DESKVM_EOF
+cd "$top/deskvm-coherence"
+CARGO_TARGET_DIR="$top/target" nice $CARGO build --release --locked -q 2>"$top/build.log" || {{ tail -n 15 "$top/build.log" >&2; exit 1; }}
+sh ./install.sh "$top/target/release/deskvm-coherence" >/dev/null
+sudo mkdir -p /usr/local/lib/deskvm-coherence
+echo "$want" | sudo tee /usr/local/lib/deskvm-coherence/.version >/dev/null
+echo installed
+"#,
+        v = COHERENCE_VERSION
+    )
+}
+
+/// Install or update the Apps mode guest agent in the background, once per VM per deskvm run.
+pub(crate) fn ensure_apps(cfg: &Config) {
+    if cfg.desktop != "kde" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
+        return;
+    }
+    let cfg = cfg.clone();
+    std::thread::spawn(move || match ssh_run(&cfg, &coherence_script(&base64_encode(COHERENCE)), Duration::from_secs(3600)) {
+        Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "apps: deskvm-coherence installed"),
+        Ok(_) => {}
+        Err(e) => {
+            crate::vm_log(&cfg, &format!("apps: deskvm-coherence not installed: {e}"));
+            APPS.lock().unwrap().remove(&cfg.name); // try again on the next pass
+        }
+    });
+}
+
+#[cfg(test)]
+mod coherence_tests {
+    #[test]
+    fn coherence_script_parses() {
+        let s = super::coherence_script("QUJD");
+        let out = std::process::Command::new("bash").arg("-n").arg("-c").arg(&s).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!super::COHERENCE.is_empty() && s.contains(super::COHERENCE_VERSION));
+    }
+}
+
 fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len() * 4 / 3 + data.len() / 57 + 4);
@@ -463,6 +534,7 @@ pub(crate) fn start_monitor() {
                 if cfg.games {
                     ensure_games(&cfg);
                 }
+                ensure_apps(&cfg);
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();
                     if ssh_run(&cfg, &format!("sudo hostnamectl set-hostname {h} && sudo sed -i 's/^127.0.1.1.*/127.0.1.1 {h}/' /etc/hosts"), Duration::from_secs(10)).is_ok() {
