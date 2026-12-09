@@ -164,6 +164,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
     for gone in w.difference(&names) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
+        AUDIO_CHECKED.lock().unwrap().remove(gone);
         close_ssh(gone);
     }
     *w = names;
@@ -515,6 +516,65 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
 }
 
+/// One audio check per VM and running kernel. Recheck after a full VM stop.
+static AUDIO_CHECKED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+// The VirtIO bus device ID for sound is 0x0019. Guard on it so guests carrying
+// other sound cards aren't changed. A module loaded into the running kernel is
+// picked up by WirePlumber without restarting applications or the desktop.
+const CHECK_AUDIO: &str = r#"set -eu
+grep -q 'virtio-snd' /proc/asound/cards 2>/dev/null && exit 0
+grep -qx '0x0019' /sys/bus/virtio/devices/*/device 2>/dev/null || exit 0
+
+if ! modinfo virtio_snd >/dev/null 2>&1; then
+  . /etc/os-release
+  case "$ID" in
+    ubuntu)
+      module_package="linux-modules-extra-$(uname -r)"
+      install_module() {
+        sudo -n env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -q -y \
+          -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180 install --no-install-recommends "$module_package" >/dev/null
+      }
+      if ! install_module; then
+        sudo -n apt-get -q -o Acquire::Retries=3 update >/dev/null
+        install_module
+      fi
+      ;;
+    fedora)
+      sudo -n dnf -q -y --setopt=retries=3 install "kernel-modules-$(uname -r)" >/dev/null
+      ;;
+    *)
+      echo "virtio_snd is missing for the running kernel $(uname -r)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+sudo -n modprobe virtio_snd
+if ! grep -q 'virtio-snd' /proc/asound/cards; then
+  echo 'virtio_snd loaded but no VirtIO sound card was registered' >&2
+  exit 1
+fi
+echo 'VirtIO sound card ready'
+"#;
+
+fn ensure_guest_audio(cfg: &Config, kernel: &str) {
+    if kernel.is_empty() {
+        return;
+    }
+    let mut checked = AUDIO_CHECKED.lock().unwrap();
+    if checked.get(&cfg.name).is_some_and(|old| old == kernel) {
+        return;
+    }
+    checked.insert(cfg.name.clone(), kernel.to_string());
+    let cfg = cfg.clone();
+    std::thread::spawn(move || match ssh_run(&cfg, CHECK_AUDIO, Duration::from_secs(600)) {
+        Ok(out) if !out.trim().is_empty() => crate::vm_log(&cfg, out.trim()),
+        Ok(_) => {}
+        Err(e) => crate::vm_log(&cfg, &format!("audio setup: {e}")),
+    });
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
 /// forwards in step with what it listens on, and apply a pending hostname.
 pub(crate) fn start_monitor() {
@@ -553,6 +613,7 @@ pub(crate) fn start_monitor() {
                 // Not while the first install runs: its package upgrades restart sshd, which
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
                 if info.install.is_none() && !crate::firstboot::settling(&name) {
+                    ensure_guest_audio(&cfg, &info.kernel);
                     certs::ensure(&cfg);
                     if cfg.games {
                         ensure_games(&cfg);

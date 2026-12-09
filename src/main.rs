@@ -496,7 +496,7 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
         (String::new(), String::new(), "  - systemctl enable --now deskvm-settings.service\n")
     } else {
         (
-            "package_update: true\npackages:\n  - openssh-server\n  # The generic kernel provides virtio_snd.\n  - linux-image-generic\n  - pulseaudio-utils\n  # Dependencies for the bundled game, installed separately by DeskVM.\n  - python3-pygame\n  - python3-numpy\n".into(),
+            "package_update: true\npackages:\n  - openssh-server\n  - pulseaudio-utils\n  # Dependencies for the bundled game, installed separately by DeskVM.\n  - python3-pygame\n  - python3-numpy\n".into(),
             format!("  - path: /usr/local/sbin/deskvm-install-desktop\n    permissions: \"0755\"\n    content: |\n{}", indent(&firstboot::install_script("ubuntu", desktop))),
             "  - systemctl enable deskvm-settings.service\n  # A failed install stays up with its network for Retry.\n  - /usr/local/sbin/deskvm-install-desktop\npower_state:\n  mode: reboot\n  message: deskvm first-boot setup finished\n  condition: [test, -e, /var/lib/deskvm/desktop-installed]\n",
         )
