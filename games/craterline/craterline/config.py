@@ -79,10 +79,19 @@ WEAPONS = [
     ("cinderflow", "Cinderflow", "Spills burning slag that runs downhill.", 750, 2, "fire",
      {"n": 14, "dps": 30, "life": 4.0, "r": 14, "dmg": 16}),
     ("blink", "Blink Flare", "Wherever it lands, your tank appears.", 500, 2, "teleport", {}),
+    ("comet", "Comet", "Stops at the top of its arc and drops straight down.", 580, 2, "dive",
+     {"r": 34, "dmg": 54}),
+    ("echo", "Echo Bell", "Bursts on impact, then again in the same spot.", 780, 2, "echo",
+     {"r": 21, "dmg": 23, "delay": 0.75, "echo_r": 43, "echo_dmg": 50}),
+    ("faultline", "Faultline", "Cuts a trench along the ground on both sides of impact.", 650, 2, "fault",
+     {"r": 22, "dmg": 17, "step": 16, "pulses": 6, "interval": 0.075, "depth": 15}),
+    ("ward", "Prism Ward", "Adds up to 45 shield to friendly tanks near impact.", 450, 2, "ward",
+     {"r": 76, "shield": 45}),
     ("starfall", "Starfall", "Not for sale. A falling star.", 0, 0, "shell",
      {"r": 150, "dmg": 220}),
 ]
 HIDDEN_WEAPONS = {"starfall"}
+NEW_WEAPONS = {"comet", "echo", "faultline", "ward"}
 WEAPON_KEYS = [w[0] for w in WEAPONS]
 WEAPON_BY_KEY = {w[0]: w for w in WEAPONS}
 

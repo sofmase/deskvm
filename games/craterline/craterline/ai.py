@@ -10,9 +10,9 @@ ANG_ERR = (6.0, 2.4, 0.7)
 POW_ERR = (6.5, 2.6, 0.9)
 
 
-def simulate(b, tank, angle, power):
+def simulate(b, tank, angle, power, weapon):
     """First impact point of a ballistic shot, or None if it leaves the field."""
-    xs, ys, i, hit = b.trace(tank, angle, power, t_max=16.0, dt=1 / 45)
+    xs, ys, i, hit = b.trace(tank, angle, power, t_max=16.0, dt=1 / 45, weapon=weapon)
     if not hit:
         return None
     return float(xs[i]), float(min(ys[i], H - 1))
@@ -64,6 +64,8 @@ def choose_weapon(b, tank, target, level, rng, selftest=False):
         return SELFTEST_CYCLE[b.turns % len(SELFTEST_CYCLE)]
     if p.inv.get("starfall", 0) > 0:
         return "starfall"
+    if p.has("ward") and not p.inv.get("shield", 0) and tank.shield <= 15 and tank.hp <= 65:
+        return "ward"
     dist = abs(target.x - tank.x)
     if p.has("needle") and level >= 1:
         ang, dirt, blocked = line_dirt(b, tank, target)
@@ -75,12 +77,12 @@ def choose_weapon(b, tank, target, level, rng, selftest=False):
         return "mudslinger"
     if p.has("cinderflow") and level >= 1 and rng.random() < 0.3:
         return "cinderflow"
-    pool = [k for k in ("boulder", "scatterseed", "tumbler", "skipper", "kite") if p.has(k)]
+    choices = ("boulder", "scatterseed", "tumbler", "skipper", "kite", "comet", "echo", "faultline")
+    pool = [k for k in choices if p.has(k)]
     if pool:
         if level == 2:
-            for k in ("scatterseed", "kite", "boulder", "skipper", "tumbler"):
-                if k in pool:
-                    return k
+            priority = ("scatterseed", "comet", "echo", "kite", "boulder", "faultline", "skipper", "tumbler")
+            return next(k for k in priority if k in pool)
         if rng.random() < 0.8:
             return pool[int(rng.integers(len(pool)))]
     return "pebble"
@@ -104,6 +106,9 @@ def plan(b, tank, rng, selftest=False, level=None, weapon=None):
         yield {"weapon": "pebble", "angle": 90, "power": 10, "actions": actions}
         return
     weapon = force or choose_weapon(b, tank, target, level, rng, selftest)
+    if weapon == "ward":
+        yield {"weapon": weapon, "angle": 90.0, "power": 20.0, "actions": actions, "target": tank}
+        return
     tx, ty = target.center()
     side = 1 if tx > tank.x else -1
     # buried? dig out toward the target
@@ -119,14 +124,17 @@ def plan(b, tank, rng, selftest=False, level=None, weapon=None):
         yield {"weapon": weapon, "angle": max(0, min(180, direct + rng.normal(0, err))),
                "power": tank.power, "actions": actions}
         return
-    r_self = WEAPON_BY_KEY[weapon][6].get("r", 20) + 22
+    params = WEAPON_BY_KEY[weapon][6]
+    r_self = params.get("echo_r", params.get("r", 20)) + 22
+    if weapon == "faultline":
+        r_self += params["step"] * params["pulses"]
     mates = [t for t in b.tanks if t.alive and t is not tank and not b.is_enemy(tank, t)]
     if weapon == "blink":
         r_self = 0
     best = (1e18, 90.0, 50.0)
 
     def score(ang, pw):
-        imp = simulate(b, tank, ang, pw)
+        imp = simulate(b, tank, ang, pw, weapon)
         if imp is None:
             return 1e9
         ix, iy = imp
@@ -172,12 +180,14 @@ def plan(b, tank, rng, selftest=False, level=None, weapon=None):
 
 
 WISH = {
-    0: [("boulder", 4), ("tumbler", 3), ("mudslinger", 2), ("skipper", 2), ("chute", 1), ("repair", 1)],
+    0: [("boulder", 4), ("tumbler", 3), ("mudslinger", 2), ("skipper", 2), ("chute", 1), ("repair", 1),
+        ("comet", 1)],
     1: [("boulder", 4), ("scatterseed", 2), ("tumbler", 2), ("skipper", 2), ("shield", 2), ("chute", 2),
-        ("burrower", 1), ("needle", 1), ("repair", 1), ("mudslinger", 1), ("kite", 1), ("cinderflow", 1)],
+        ("burrower", 1), ("needle", 1), ("repair", 1), ("mudslinger", 1), ("kite", 1), ("cinderflow", 1),
+        ("comet", 2), ("echo", 1), ("ward", 1)],
     2: [("scatterseed", 4), ("needle", 3), ("thunderhead", 2), ("boulder", 3), ("shield", 3),
         ("chute", 2), ("repair", 2), ("burrower", 1), ("skipper", 1), ("cinderflow", 2), ("lodestone", 2),
-        ("kite", 1)],
+        ("kite", 1), ("comet", 2), ("echo", 2), ("faultline", 2), ("ward", 1)],
 }
 
 
@@ -190,6 +200,8 @@ def price_of(key):
 
 
 def buy(player, key):
+    if key not in player.inv:
+        return False
     price, bundle = price_of(key)
     if price <= 0 or player.money < price:
         return False
@@ -203,7 +215,7 @@ def shop(player, rng):
     wish = WISH[level]
     reserve = (0, 150, 300)[level]
     for _ in range(8):
-        options = [(k, wt) for k, wt in wish if price_of(k)[0] <= player.money - reserve]
+        options = [(k, wt) for k, wt in wish if k in player.inv and price_of(k)[0] <= player.money - reserve]
         if not options:
             break
         if player.inv.get("shield", 0) >= 2:

@@ -9,7 +9,7 @@ import pygame
 from .config import (W, H, HUD_H, GRAVITY, WIND_ACCEL, POWER_TO_SPEED, MAX_WIND, TANK_MAX_HP,
                      FALL_SAFE, FALL_DMG, TURN_CAP, MONEY_PER_HP, KILL_BONUS, SURVIVOR_BONUS,
                      ROUND_STIPEND, WEAPON_KEYS, WEAPON_BY_KEY, ITEMS, SHIELD_HP,
-                     REPAIR_HP, START_MONEY, INK, TEAM_NAMES, TEAM_COLORS)
+                     REPAIR_HP, START_MONEY, INK, TEAM_NAMES, TEAM_COLORS, NEW_WEAPONS)
 from .terrain import Terrain, make_background, make_space_background
 from . import ui
 
@@ -17,19 +17,24 @@ SUBSTEPS = 4
 MAX_PARTICLES = 650
 MAGNET_R = 120
 LIGHT = {"day": 1.06, "dusk": 1.0, "night": 0.62}
+PROJECTILE_COLORS = {"dive": (98, 225, 255), "echo": (218, 153, 248),
+                     "fault": (255, 184, 89), "ward": (136, 244, 183)}
+STARTER_AMMO = {"boulder": 2, "skipper": 1, "comet": 1}
 
 
 class Player:
-    def __init__(self, idx, name, color, kind, team=None):
+    def __init__(self, idx, name, color, kind, team=None, extended_arsenal=True):
         self.idx = idx
         self.name = name
         self.color = color
         self.kind = kind            # 0 human, 1..3 CPU easy/normal/hard
         self.team = team
         self.money = START_MONEY
-        self.inv = {k: 0 for k in WEAPON_KEYS}
+        self.inv = {k: 0 for k in WEAPON_KEYS if extended_arsenal or k not in NEW_WEAPONS}
         self.inv.update({i[0]: 0 for i in ITEMS})
         self.inv["pebble"] = -1     # unlimited
+        if extended_arsenal:
+            self.inv.update(STARTER_AMMO)
         self.wins = self.kills = self.damage = self.deaths = 0
         self.cheat_unlimited = False  # self-test only
         self.god = False
@@ -61,10 +66,11 @@ class Player:
 
 
 class Match:
-    def __init__(self, specs, rounds, style, teams=0, aim_help=1):
+    def __init__(self, specs, rounds, style, teams=0, aim_help=1, extended_arsenal=True):
         # specs: list of (name, color, kind)
-        self.players = [Player(i, n, c, k, (i % teams) if teams else None)
+        self.players = [Player(i, n, c, k, (i % teams) if teams else None, extended_arsenal=extended_arsenal)
                         for i, (n, c, k) in enumerate(specs)]
+        self.extended_arsenal = extended_arsenal
         self.rounds = rounds
         self.style = style
         self.teams = teams
@@ -294,8 +300,8 @@ class Battle:
             c = hue_rgb(self.time * 0.7 + i / max(1, n)) if rainbow else color
             self.particles.append([x, y, math.cos(a) * s, math.sin(a) * s - up, lf, lf, c, size, kind])
 
-    def trace(self, tank, angle, power, t_max=20.0, dt=1 / 40):
-        """Ballistic path from the muzzle: (xs, ys, end_index, hit) with this round's gravity and wind."""
+    def trace(self, tank, angle, power, t_max=20.0, dt=1 / 40, weapon=None):
+        """Flight path from the muzzle: (xs, ys, end_index, hit) with the round's gravity and wind."""
         a = math.radians(angle)
         px, py = tank.pivot()
         x0, y0 = px + math.cos(a) * 17, py - math.sin(a) * 17
@@ -303,7 +309,8 @@ class Battle:
         vx, vy = math.cos(a) * v, -math.sin(a) * v
         ax = self.wind_eff * WIND_ACCEL
         ts = np.arange(1, int(t_max / dt)) * dt
-        xs = x0 + vx * ts + 0.5 * ax * ts * ts
+        drift = np.minimum(ts, -vy / self.g) if (weapon or tank.weapon) == "comet" else ts
+        xs = x0 + vx * drift + 0.5 * ax * drift * drift
         ys = y0 + vy * ts + 0.5 * self.g * ts * ts
         xi = xs.astype(int)
         yi = ys.astype(int)
@@ -398,7 +405,8 @@ class Battle:
             t.weapon = "pebble"
         return True
 
-    def fire_beam(self, t, params, mx, my, a):
+    def trace_beam(self, t, params, mx, my, a):
+        """Return the beam endpoint and any tank it hits without changing the field."""
         dx, dy = math.cos(a), -math.sin(a)
         x, y = mx, my
         cut = 0
@@ -417,6 +425,10 @@ class Battle:
                 cut += 2
                 if cut > params["cut"]:
                     break
+        return x, y, hit
+
+    def fire_beam(self, t, params, mx, my, a):
+        x, y, hit = self.trace_beam(t, params, mx, my, a)
         self.terrain.carve_line(mx, my, x, y, 3)
         self.beams.append([mx, my, x, y, 0.0, t.player.color])
         self.add_particles(x, y, 18, (255, 240, 200), speed=200, kind=2, life=0.5, size=2)
@@ -496,7 +508,7 @@ class Battle:
                 owner.player.money += KILL_BONUS
             self.pending.append([0.35, ("deathblast", t, owner)])
 
-    def explode(self, x, y, r, dmg, owner, sound=True):
+    def explode(self, x, y, r, dmg, owner, sound=True, hue=None):
         cols = []
         for _ in range(6):
             sx = x + self.prng.uniform(-r, r) * 0.7
@@ -504,7 +516,8 @@ class Battle:
             if self.terrain.is_solid(sx, sy):
                 cols.append(self.terrain.sample_color(sx, sy))
         self.terrain.carve(x, y, r)
-        hue = (self.time * 0.37 + x * 0.002) if self.match.flags.get("rainbow") else None
+        if self.match.flags.get("rainbow"):
+            hue = self.time * 0.37 + x * 0.002
         self.blasts.append(Blast(x, y, r, hue=hue))
         self.shake = max(self.shake, min(16.0, r / 4.5))
         for t in self.tanks:
@@ -529,6 +542,21 @@ class Battle:
         prm = p.p
         if k in ("shell", "cluster", "guided"):
             self.explode(x, y, prm["r"], prm["dmg"], p.owner)
+            p.dead = True
+        elif k == "dive":
+            self.explode(x, y, prm["r"], prm["dmg"], p.owner, hue=0.54)
+            p.dead = True
+        elif k == "echo":
+            self.explode(x, y, prm["r"], prm["dmg"], p.owner, hue=0.76)
+            p.x, p.y, p.age, p.mode = x, y, 0.0, "echo"
+            p.trail.clear()
+        elif k == "fault":
+            self.explode(x, y, prm["r"], prm["dmg"], p.owner, hue=0.08)
+            p.x, p.y, p.age, p.mode = x, y, 0.0, "fault"
+            p.trail.clear()
+            self.play("dirt", 0.65)
+        elif k == "ward":
+            self.ward_burst(x, y, prm, p.owner)
             p.dead = True
         elif k == "roller":
             if tank:
@@ -606,6 +634,31 @@ class Battle:
             self.teleport(p.owner, x, y)
             p.dead = True
 
+    def ward_burst(self, x, y, params, owner):
+        radius = params["r"]
+        self.blasts.append(Blast(x, y, radius, hue=0.43))
+        for t in self.tanks:
+            if not t.alive or self.is_enemy(owner, t):
+                continue
+            cx, cy = t.center()
+            if math.hypot(cx - x, cy - y) > radius:
+                continue
+            gain = min(SHIELD_HP - t.shield, params["shield"])
+            if gain > 0:
+                t.shield += gain
+                self.floaters.append([t.x, t.y - 76, "+%d shield" % gain, (122, 238, 208), 1.2])
+        self.play("shield")
+
+    def sweep_fault(self, p):
+        prm = p.p
+        for direction in (-1, 1):
+            x = p.x + direction * p.travel
+            if 0 <= x < W:
+                y = self.terrain.surface_y(x)
+                if y < H:
+                    self.terrain.carve(x, y + prm["depth"], prm["r"])
+                    self.blasts.append(Blast(x, y, prm["r"], hue=0.08))
+
     def split_cluster(self, p):
         prm = p.p
         n = prm["n"]
@@ -620,8 +673,8 @@ class Battle:
         p.dead = True
 
     def step_projectile(self, p, dt):
-        if p.mode == "fly":
-            ax = self.wind_eff * WIND_ACCEL
+        if p.mode in ("fly", "dive"):
+            ax = 0.0 if p.mode == "dive" else self.wind_eff * WIND_ACCEL
             ay = self.g
             for t in self.tanks:  # a lodestone field shoves enemy shells away
                 if t.magnet and t.alive and self.is_enemy(p.owner, t):
@@ -640,9 +693,15 @@ class Battle:
                 a = -self.steer * p.p["turn"] * dt
                 ca, sa = math.cos(a), math.sin(a)
                 p.vx, p.vy = p.vx * ca - p.vy * sa, p.vx * sa + p.vy * ca
-            nx = p.x + p.vx * dt + 0.5 * ax * dt * dt
+            if p.kind == "dive" and p.mode == "fly" and ay > 0 and p.vy + ay * dt >= 0:
+                apex = max(0.0, -p.vy / ay)
+                nx = p.x + p.vx * apex + 0.5 * ax * apex * apex
+                p.mode = "dive"
+                p.vx = 0.0
+            else:
+                nx = p.x + p.vx * dt + 0.5 * ax * dt * dt
+                p.vx += ax * dt
             ny = p.y + p.vy * dt + 0.5 * ay * dt * dt
-            p.vx += ax * dt
             p.vy += ay * dt
             p.age += dt
             p.spin += dt * 12
@@ -660,6 +719,19 @@ class Battle:
                 self.impact(p, nx, ny, hit, p.x, p.y)
             else:
                 p.x, p.y = nx, ny
+        elif p.mode == "echo":
+            p.age += dt
+            if p.age >= p.p["delay"]:
+                self.explode(p.x, p.y, p.p["echo_r"], p.p["echo_dmg"], p.owner, hue=0.82)
+                p.dead = True
+        elif p.mode == "fault":
+            p.age += dt
+            step = p.p["step"]
+            steps = min(p.p["pulses"], int(p.age / p.p["interval"]))
+            while p.travel < steps * step:
+                p.travel += step
+                self.sweep_fault(p)
+            p.dead = steps == p.p["pulses"]
         elif p.mode == "roll":
             p.roll_t += dt
             p.spin += dt * p.dir * 20
@@ -1089,11 +1161,12 @@ class Battle:
         tr = p.trail
         n = len(tr)
         hot = p.key == "starfall"
-        for i, (tx, ty) in enumerate(tr):
+        tint = PROJECTILE_COLORS.get(p.kind)
+        for i, (tx, ty) in enumerate(tr if p.mode not in ("echo", "fault") else ()):
             if i % 2:
                 continue
             k = (i + 1) / max(1, n)
-            c = ui.lerp_col((90, 90, 110), (255, 230, 180), k)
+            c = ui.lerp_col((90, 90, 110), tint or (255, 230, 180), k)
             pygame.draw.circle(dst, c, (int(tx) + ox, int(ty) + oy), 1 + int(k * (5 if hot else 2)))
         x, y = int(p.x) + ox, int(p.y) + oy
         if hot:
@@ -1130,6 +1203,23 @@ class Battle:
             fl = int(self.time * 12) % 2
             pygame.draw.circle(dst, (190, 220, 255), (x, y), 5 + fl)
             pygame.draw.circle(dst, (255, 255, 255), (x, y), 2)
+        elif p.kind == "dive":
+            if p.mode == "dive":
+                pygame.draw.polygon(dst, tint, [(x, y + 8), (x - 5, y - 7), (x + 5, y - 7)])
+            else:
+                pygame.draw.circle(dst, tint, (x, y), 5)
+            pygame.draw.circle(dst, (240, 252, 255), (x, y), 2)
+        elif p.kind == "echo":
+            radius = 7 + int(6 * p.age / p.p["delay"]) if p.mode == "echo" else 6
+            pygame.draw.circle(dst, tint, (x, y), radius, 2)
+            pygame.draw.circle(dst, (249, 229, 255), (x, y), 3)
+        elif p.kind == "fault":
+            pygame.draw.polygon(dst, tint, [(x - 7, y + 4), (x - 4, y - 5),
+                                            (x + 4, y - 5), (x + 7, y + 4)])
+            pygame.draw.line(dst, (112, 64, 35), (x - 4, y + 1), (x + 4, y + 1), 2)
+        elif p.kind == "ward":
+            pygame.draw.polygon(dst, tint, [(x, y - 8), (x + 5, y), (x, y + 8), (x - 5, y)])
+            pygame.draw.line(dst, (236, 255, 247), (x, y - 6), (x, y + 3), 2)
         else:
             r = 3 if p.p.get("r", 20) < 30 else (4 if p.p.get("r", 20) < 60 else 6)
             pygame.draw.circle(dst, (30, 30, 34), (x, y), r + 1)
