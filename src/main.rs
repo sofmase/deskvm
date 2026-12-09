@@ -2,7 +2,7 @@
 //!
 //! GUI:  deskvm                      manager window (list, create, settings, start/stop)
 //! CLI:  deskvm list
-//!       deskvm create NAME [--cpus N] [--memory GiB] [--disk GiB] [--desktop kde|gnome]
+//!       deskvm create NAME [--cpus N] [--memory GiB] [--disk GiB] 
 //!       deskvm start|stop|kill|status NAME
 //!       deskvm ip NAME | deskvm ssh NAME [cmd…]
 //!       deskvm quit
@@ -95,7 +95,7 @@ struct Config {
     width: isize,
     height: isize,
     ssh_user: String,
-    /// "kde" or "gnome" (informational).
+    /// "kde" (VMs made by older versions may say "gnome"; informational).
     desktop: String,
     /// Linux distribution: "ubuntu" (24.04) or "fedora" (43).
     distro: String,
@@ -431,87 +431,23 @@ udevadm monitor --udev --subsystem-match=drm | while read -r line; do
 done
 "#;
 
-/// Ubuntu with GNOME (X11): the display follows the window through xrandr, and X11 has no
-/// per-output scale, so fonts, GTK and the cursor are scaled by hand (deskvm-settings keeps
-/// them in step with Sharp/Fast).
-const X11_FILES: &str = r#"  - path: /usr/local/bin/deskvm-autoresize
-    permissions: "0755"
-    content: |
-      #!/bin/sh
-      # Follow the deskvm window: apply the display's preferred mode whenever the host resizes it.
-      fit() { out=$(xrandr | awk '/ connected/{print $1; exit}'); [ -n "$out" ] && xrandr --output "$out" --auto; }
-      fit
-      # First login: Plasma sizes panels in device pixels, so match the scale deskvm-settings set.
-      Q=$(command -v qdbus || echo /usr/lib/qt5/bin/qdbus)
-      k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
-      [ -f "$HOME/.config/deskvm-panel-2x" ] || ( sleep 8; "$Q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "panels().forEach(function(p){p.height=$((44 * k))})" && touch "$HOME/.config/deskvm-panel-2x" ) &
-      udevadm monitor --udev --subsystem-match=drm | while read -r line; do
-        case "$line" in *change*) sleep 0.3; fit ;; esac
-      done
-  - path: /etc/xdg/autostart/deskvm-autoresize.desktop
-    content: |
-      [Desktop Entry]
-      Type=Application
-      Name=deskvm display follows window
-      Exec=/usr/local/bin/deskvm-autoresize
-      X-KDE-autostart-phase=1
-      NoDisplay=true
-  - path: /etc/xdg/kded5rc
-    content: |
-      # deskvm sizes the display from the window; KScreen's saved layouts would fight it.
-      [Module-kscreen]
-      autoload=false
-  - path: /etc/xdg/kwinrc
-    content: |
-      # No GPU in the VM, so compositing runs on the CPU at Retina size; X draws directly instead.
-      [Compositing]
-      Enabled=false
-  - path: /etc/xdg/kcminputrc
-    content: |
-      # Cursor at 2x, like everything else (KDE scale 2).
-      [Mouse]
-      cursorSize=48
-  - path: /etc/xdg/plasma-workspace/env/deskvm-scale.sh
-    content: |
-      # KDE runs at scale 2; make GTK apps (Firefox) and the cursor match.
-      export GDK_SCALE=2
-      export GDK_DPI_SCALE=0.5
-      export XCURSOR_SIZE=48
-  - path: /etc/xdg/kcmfonts
-    content: |
-      [General]
-      forceFontDPI[$i]=192
-"#;
-
 fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (String, String, String) {
     if cfg.distro == "fedora" {
         return cloud_init_fedora(cfg, pubkey, pw_hash);
     }
     let user = &cfg.ssh_user;
     let tz = host_timezone();
-    // KDE: Plasma on Wayland (as on Fedora; seamless apps use KWin's Wayland protocols), the
-    // display follows the window through kscreen-doctor. GNOME: X11, with the SPICE agent for
-    // the clipboard.
-    let (agent, desktop_files) = if desktop == "kde" {
-        (
-            "",
-            format!(
-                "  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
-                 # Tells deskvm-settings to leave the X11 scale tweaks out (Wayland scales by itself).\n\
-                 \x20 - path: /etc/deskvm-wayland\n    content: |\n      plasma\n\
-                 \x20 - path: /usr/local/bin/deskvm-display\n    permissions: \"0755\"\n    content: |\n{display}\
-                 \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n",
-                display = indent(DISPLAY_SCRIPT),
-            ),
-        )
-    } else {
-        (
-            "  - spice-vdagent\n",
-            format!(
-                "  - path: /etc/gdm3/custom.conf\n    content: |\n      [daemon]\n      AutomaticLoginEnable=true\n      AutomaticLogin={user}\n      WaylandEnable=false\n{X11_FILES}"
-            ),
-        )
-    };
+    // Plasma on Wayland (as on Fedora; seamless apps use KWin's Wayland protocols), the display
+    // follows the window through kscreen-doctor. deskvm has no X11 desktops.
+    let _ = desktop;
+    let desktop_files = format!(
+        "  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
+         # Tells deskvm-settings this guest is Plasma on Wayland.\n\
+         \x20 - path: /etc/deskvm-wayland\n    content: |\n      plasma\n\
+         \x20 - path: /usr/local/bin/deskvm-display\n    permissions: \"0755\"\n    content: |\n{display}\
+         \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n",
+        display = indent(DISPLAY_SCRIPT),
+    );
     let (gw, dns) = if cfg.network == "user" {
         ("192.168.127.1".to_string(), "192.168.127.1".to_string())
     } else {
@@ -541,7 +477,7 @@ bootcmd:
   - [bash, -c, "kill -s SIGRTMIN+21 1"]
 package_update: true
 packages:
-{agent}  - openssh-server
+  - openssh-server
   # The cloud kernel ships without virtio_snd (sound); the generic kernel's extra modules have it.
   - linux-image-generic
   - pulseaudio-utils
@@ -675,7 +611,6 @@ bootcmd:
   # login (deskvm reads the guest every few seconds). SIGRTMIN+21 turns its console status off.
   - [bash, -c, "kill -s SIGRTMIN+21 1"]
 packages:
-  - spice-vdagent
   - pulseaudio-utils
   - python3-pygame
   - python3-numpy
@@ -753,8 +688,11 @@ power_state:
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
     let distro = if distro.eq_ignore_ascii_case("fedora") { "fedora" } else { "ubuntu" };
-    // Fedora comes with KDE Plasma only (Wayland).
-    let desktop = if distro == "fedora" || desktop.eq_ignore_ascii_case("kde") { "kde" } else { "gnome" };
+    // KDE Plasma on Wayland only: Apps mode mirrors KWin's windows, and deskvm has no X11.
+    if !desktop.eq_ignore_ascii_case("kde") {
+        return Err(format!("desktop {desktop} is not offered: deskvm VMs run KDE Plasma on Wayland"));
+    }
+    let desktop = "kde";
     if !valid_name(name) {
         return Err("use letters, digits, - or _ for the name".into());
     }
@@ -1034,46 +972,8 @@ mountpoint -q /run/deskvm || mount -t virtiofs -o ro deskvm-meta /run/deskvm 2>/
 s=$(tr -dc 0-9 < /run/deskvm/display-scale 2>/dev/null)
 case "$s" in 1|2) ;; *) exit 0 ;; esac
 [ "$(cat /var/lib/deskvm-scale 2>/dev/null)" = "$s" ] && exit 0
-if [ -f /etc/fedora-release ] || [ -f /etc/deskvm-wayland ]; then
-  # Plasma on Wayland scales everything itself (deskvm-display sets the scale at login);
-  # X11 tweaks (font DPI, GDK_SCALE) would scale twice.
-  printf '[KDE]\nAnimationDurationFactor=0\n' > /etc/xdg/kdeglobals
-  echo "$s" > /var/lib/deskvm-scale
-  exit 0
-fi
-dpi=$((96 * s)); cursor=$((24 * s)); panel=$((44 * s))
-if [ "$s" = 2 ]; then gdk_dpi=0.5; else gdk_dpi=1; fi
-cat > /etc/xdg/kdeglobals <<EOF
-# deskvm: the display has $s guest pixels per window point; KDE scales to match. Locked.
-[KScreen][\$i]
-ScaleFactor=$s
-ScreenScaleFactors=Virtual-1=$s;
-# No GPU in the VM: every animation frame is drawn on the CPU.
-[KDE]
-AnimationDurationFactor=0
-EOF
-printf '[General]
-forceFontDPI[$i]=%s
-' "$dpi" > /etc/xdg/kcmfonts
-printf '# Cursor sized to the display scale.
-[Mouse]
-cursorSize=%s
-' "$cursor" > /etc/xdg/kcminputrc
-mkdir -p /etc/xdg/plasma-workspace/env
-printf '# deskvm: GTK apps and the cursor follow the display scale.
-export GDK_SCALE=%s
-export GDK_DPI_SCALE=%s
-export XCURSOR_SIZE=%s
-' "$s" "$gdk_dpi" "$cursor" > /etc/xdg/plasma-workspace/env/deskvm-scale.sh
-for home in /home/*; do
-  c="$home/.config"
-  [ -d "$c" ] || continue
-  # Plasma sizes panels in device pixels; per-user cursor size overrides the default.
-  [ -f "$c/plasmashellrc" ] && sed -i "s/^thickness=.*/thickness=$panel/" "$c/plasmashellrc"
-  [ -f "$c/kcminputrc" ] && sed -i "s/^cursorSize=.*/cursorSize=$cursor/" "$c/kcminputrc"
-  touch "$c/deskvm-panel-2x"
-  chown --reference="$home" "$c/plasmashellrc" "$c/kcminputrc" "$c/deskvm-panel-2x" 2>/dev/null
-done
+# Plasma on Wayland scales everything itself (deskvm-display sets the scale at login).
+printf '[KDE]\nAnimationDurationFactor=0\n' > /etc/xdg/kdeglobals
 echo "$s" > /var/lib/deskvm-scale
 "#;
 
@@ -1639,7 +1539,7 @@ impl VmWindow {
         ((pts.width * k).round() as isize, (pts.height * k).round() as isize)
     }
 
-    /// Resize the guest display to match the window (the guest follows with xrandr).
+    /// Resize the guest display to match the window (the guest follows with kscreen-doctor).
     fn fit_display(&self) {
         if self.raw_state() != VZVirtualMachineState::Running {
             return;
@@ -2444,7 +2344,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB --desktop kde|gnome]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

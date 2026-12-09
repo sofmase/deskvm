@@ -2451,7 +2451,6 @@ impl Manager {
         view.addSubview(&l);
         let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(122.0, 0.0, 216.0, 26.0), false);
         popup.addItemWithTitle(&ns("Ubuntu 24.04 · KDE Plasma"));
-        popup.addItemWithTitle(&ns("Ubuntu 24.04 · GNOME"));
         popup.addItemWithTitle(&ns("Fedora 43 · KDE Plasma"));
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
@@ -2466,8 +2465,7 @@ impl Manager {
         }
         let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
         let (distro, desktop) = match popup.indexOfSelectedItem() {
-            1 => ("ubuntu", "gnome"),
-            2 => ("fedora", "kde"),
+            1 => ("fedora", "kde"),
             _ => ("ubuntu", "kde"),
         };
         let (distro, desktop) = (distro.to_string(), desktop.to_string());

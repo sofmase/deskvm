@@ -84,8 +84,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Fedora specifics**: cloud-init rejects `to: default` in a static route (use `0.0.0.0/0`); a
   YAML plain scalar with `: ` or `{}` silently drops the whole user-data (use `- |` blocks and
   check with `ruby -ryaml`); the cloud image lacks `kernel-modules` (virtio_snd) and, with weak
-  deps off, `pipewire` itself. The guest settings script skips X11 tweaks on Fedora (Wayland
-  scales on its own; font DPI or GDK_SCALE would double it). Plasma 6 ignores the ACPI power
+  deps off, `pipewire` itself. Wayland scales on its own, so the guest settings script only sets
+  `AnimationDurationFactor` (font DPI or GDK_SCALE would double it). Plasma 6 ignores the ACPI power
   button (Stop) unless `/etc/xdg/powerdevilrc` sets `[AC|Battery|LowBattery][SuspendAndShutdown]
   PowerButtonAction=8` (the Plasma 5 `powermanagementprofilesrc` is no longer read).
 - **Layout**: the library window's minimum is 920×560; panes are laid out for the current width
@@ -131,8 +131,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **The first-boot reboot is quick and stays in the same VZ run** (VM state stays Running; SSH
   is back ~10 s later, before Plasma). "Desktop ready" waits for `plasmashell`/`gnome-shell`
   (`desktop=1` in the stats script), or 5 minutes.
-- **Ubuntu KDE is Plasma on Wayland since 2026-12-09** (`/etc/deskvm-wayland`); older Ubuntu VMs
-  stay on X11 and keep the X11 scale tweaks (`deskvm-settings` checks the marker). Session file
+- **Ubuntu KDE is Plasma on Wayland since 2026-12-09** (`/etc/deskvm-wayland`); VMs made before stay
+  on X11 and are not supported (no X11 code is left). Session file
   on 24.04: `/usr/share/wayland-sessions/plasmawayland.desktop`; Plasma 5.27's `kscreen-doctor`
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
@@ -216,8 +216,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `deskvm-install-retry` and reboots when it worked.
 - `done (2026-12-09)` **Ubuntu KDE on Plasma Wayland** (`Session=plasmawayland`,
   `plasma-workspace-wayland`, `kscreen`; `deskvm-display` shared with Fedora; no spice-vdagent;
-  `/etc/deskvm-wayland` tells `deskvm-settings` to skip the X11 scale tweaks). GNOME stays X11
-  (`X11_FILES`).
+  `/etc/deskvm-wayland`).
+- `done (2026-12-09)` **No X11** (owner: "I don't want X11"): GNOME (the last X11 desktop:
+  `WaylandEnable=false`, xrandr, spice-vdagent, X11 scale tweaks) is gone from create, the
+  New VM popup and cloud-init; `--desktop` other than kde is refused. Every VM is KDE Plasma
+  on Wayland (Ubuntu 24.04 or Fedora 43). Clipboard comes from the Apps-mode guest agent, not
+  SPICE. The VZ SPICE agent port stays on the host side (removing a device breaks resuming
+  saved VM state). Do not add X11 paths back.
 - `todo` **Seamless apps: install deskvm-apps in every VM** (like `ensure_games`): embed the
   crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
   wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
@@ -239,8 +244,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `cloud_init_fedora` (wheel group, dnf, NetworkManager, KDE Plasma on Wayland, sddm autologin,
   `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
   network, disk growth, Plasma session, scale 2, resize follows the window, sound, Craterline.
-- `todo` Fedora: clipboard Mac ↔ guest (spice-vdagent is X11-only; Wayland apps likely miss it),
-  GNOME on Fedora, more distros (Debian, Arch).
+- `todo` Clipboard Mac ↔ guest in Desktop mode too (the Apps-mode agent carries it in Apps
+  mode); more distros (Debian, Arch), KDE on Wayland only.
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
   (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
   installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,

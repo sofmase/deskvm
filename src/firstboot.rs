@@ -65,12 +65,11 @@ pub(crate) fn desktop_packages(distro: &str, desktop: &str) -> &'static str {
         "plasma-desktop plasma-workspace-wayland kwin-wayland sddm sddm-wayland-plasma kscreen \
          konsole dolphin firefox plasma-nm breeze-icon-theme pipewire pipewire-alsa pipewire-pulseaudio wireplumber \
          dejavu-sans-fonts dejavu-serif-fonts"
-    } else if desktop == "kde" {
+    } else {
+        let _ = desktop;
         // Plasma 5.27 on Wayland: plasma-workspace-wayland brings the session (plasmawayland)
         // and kwin-wayland; kscreen brings kscreen-doctor (deskvm-display).
         "kde-plasma-desktop plasma-workspace-wayland kscreen plasma-nm network-manager konsole dolphin firefox sddm"
-    } else {
-        "ubuntu-desktop-minimal network-manager"
     }
 }
 
@@ -813,7 +812,7 @@ mod tests {
 }
 
 /// `DESKVM_DUMP_CLOUD_INIT=DIR cargo test dump_cloud_init`: write the user-data deskvm generates
-/// (Ubuntu KDE, Ubuntu GNOME, Fedora) to DIR, to check it with a YAML parser.
+/// (Ubuntu KDE, Fedora) to DIR, to check it with a YAML parser.
 #[cfg(test)]
 mod dump {
     use super::*;
@@ -821,7 +820,7 @@ mod dump {
     #[test]
     fn dump_cloud_init() {
         let Ok(dir) = std::env::var("DESKVM_DUMP_CLOUD_INIT") else { return };
-        for (distro, desktop) in [("ubuntu", "kde"), ("ubuntu", "gnome"), ("fedora", "kde")] {
+        for (distro, desktop) in [("ubuntu", "kde"), ("fedora", "kde")] {
             let cfg = Config {
                 name: "t1".into(),
                 dir: PathBuf::from("/tmp/t1"),
