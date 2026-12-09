@@ -14,6 +14,7 @@ pub const T_WINDOW_CLOSE: u16 = 5;
 pub const T_SIZE_HINTS: u16 = 6;
 pub const T_WINDOW_MOVE: u16 = 8;
 pub const T_CLIPBOARD: u16 = 9;
+pub const T_CURSOR_IMAGE: u16 = 10;
 
 /// WindowNew kinds.
 pub const KIND_NORMAL: u32 = 0;
@@ -181,6 +182,12 @@ pub fn window_close(id: u32) -> Vec<u8> {
 }
 pub fn size_hints(id: u32, h: [i32; 4]) -> Vec<u8> {
     Msg::new(T_SIZE_HINTS).u32(id).i32(h[0]).i32(h[1]).i32(h[2]).i32(h[3]).finish()
+}
+/// The pointer's image over a window: pixels BGRA8 premultiplied, rows tight; w = 0: none.
+pub fn cursor_image(w: u32, h: u32, hot_x: i32, hot_y: i32, bgra: &[u8]) -> Vec<u8> {
+    let mut m = Msg::with_capacity(T_CURSOR_IMAGE, 16 + bgra.len()).u32(w).u32(h).i32(hot_x).i32(hot_y);
+    m.0.extend_from_slice(bgra);
+    m.finish()
 }
 pub fn clipboard(text: &str) -> Vec<u8> {
     Msg::with_capacity(T_CLIPBOARD, text.len() + 4).str(text).finish()

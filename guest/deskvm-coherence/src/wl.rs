@@ -235,8 +235,9 @@ impl State {
                 if let Some(old) = self.streams.remove(&id) {
                     old.close();
                 }
-                // pointer: 1 = hidden (the Mac draws its own cursor).
-                let s = sc.stream_window(uuid, 1, qh, id);
+                // pointer: 4 = metadata: the cursor image rides along as buffer metadata, and the
+                // Mac shows it as its own cursor (I-beam, hand, resize arrows, app cursors).
+                let s = sc.stream_window(uuid, 4, qh, id);
                 self.streams.insert(id, s);
             }
             Cmd::Unstream { id } => {

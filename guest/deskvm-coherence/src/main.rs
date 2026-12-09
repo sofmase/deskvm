@@ -40,6 +40,8 @@ pub enum Ev {
     /// Screenshots do not work here; use the stream's pictures.
     HiresOff(u32),
     GuestClipboard(String),
+    /// The cursor image from a stream's metadata (pixels BGRA premultiplied; w = 0: hidden).
+    Cursor { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
     Fatal(String),
 }
 
@@ -188,6 +190,8 @@ struct App {
     /// Last pointer target window and global position.
     pointer: Option<(u32, f64, f64)>,
     last_clip: Option<String>,
+    /// Hash of the cursor image last sent (streams repeat it on every buffer).
+    last_cursor: u64,
     inhibit: Option<u32>,
     last_poll: Instant,
     script_loaded: Instant,
@@ -271,6 +275,7 @@ fn main() {
         held: VecDeque::new(),
         pointer: None,
         last_clip: None,
+        last_cursor: 0,
         inhibit: None,
         last_poll: Instant::now(),
         script_loaded: Instant::now(),
@@ -424,6 +429,19 @@ impl App {
                 }
                 self.flush(id)
             }
+            Ev::Cursor { w, h, hot, bgra } => {
+                use std::hash::{Hash, Hasher};
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                (w, h, hot, &bgra).hash(&mut hs);
+                let k = hs.finish() | 1;
+                if k != self.last_cursor && self.connected() {
+                    self.last_cursor = k;
+                    if self.verbose {
+                        eprintln!("deskvm-coherence: cursor {w}x{h} hot {},{}", hot.0, hot.1);
+                    }
+                    self.send(proto::cursor_image(w, h, hot.0, hot.1, &bgra), None);
+                }
+            }
             Ev::GuestClipboard(text) => {
                 if self.last_clip.as_deref() == Some(text.as_str()) {
                     return;
@@ -558,6 +576,7 @@ impl App {
                 }
                 self.scale = scale.clamp(1, 4) as i32;
                 self.hello = true;
+                self.last_cursor = 0; // a new host has no cursor yet
             }
             HostMsg::SetMode { apps } => self.set_apps(apps, true),
             HostMsg::Clipboard { text } => {

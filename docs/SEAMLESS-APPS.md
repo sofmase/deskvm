@@ -104,6 +104,10 @@ v1 plus: HostHello and Hello `version=2`;
 - Guest → host 8 WindowMove: `u32 id, i32 x, i32 y` (child windows).
 - Guest → host 9 Clipboard: `str text`. Host → guest 111 Clipboard: `str text` (both modes; the
   host sends its text after Hello, on ⌘ keys in app windows, on window focus and once a second).
+- Guest → host 10 CursorImage: `u32 w, u32 h, i32 hot_x, i32 hot_y`, then `w*h*4` bytes BGRA8
+  premultiplied (guest pixels; the host divides by the scale it sent in HostHello). Taken from
+  the PipeWire SPA_META_Cursor of the window streams (pointer mode "metadata"), sent only when it
+  changes; w = 0 hides the cursor. The host shows it while the pointer is over that VM's windows.
 - Host → guest 110 SetMode: `u32 apps` (after the guest's Hello and on every switch; 0 = the
   guest closes all mirrored windows, the connection stays for the clipboard).
 The host reads v1 WindowNew from a v1 guest.

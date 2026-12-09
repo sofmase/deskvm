@@ -148,10 +148,16 @@ fn connect(
                 _ => {}
             }
         })
-        .param_changed(|_, ud, pid, param| {
+        .param_changed(|stream, ud, pid, param| {
             let Some(param) = param else { return };
             if pid != spa::param::ParamType::Format.as_raw() {
                 return;
+            }
+            // Ask for the cursor as metadata (the stream is in pointer mode "metadata").
+            if let Some(meta) = cursor_meta_param() {
+                if let Some(pod) = Pod::from_bytes(&meta) {
+                    let _ = stream.update_params(&mut [pod]);
+                }
             }
             let mut info = spa::param::video::VideoInfoRaw::default();
             if info.parse(param).is_err() {
@@ -178,6 +184,10 @@ fn connect(
                 let b = stream.dequeue_raw_buffer();
                 if b.is_null() {
                     break;
+                }
+                // The cursor rides on every buffer, so read it before an older one goes back.
+                if !(*b).buffer.is_null() {
+                    read_cursor(&*(*b).buffer, &ud.ev);
                 }
                 if !raw.is_null() {
                     stream.queue_raw_buffer(raw);
@@ -271,4 +281,83 @@ fn connect(
         &mut params,
     )?;
     Ok((stream, listener))
+}
+
+/// Largest cursor bitmap we take (KWin sends the cursor at the output's scale; 2x of a large
+/// cursor theme is well under this).
+const CURSOR_MAX: usize = 256;
+
+/// The SPA_PARAM_Meta asking for SPA_META_Cursor with room for a CURSOR_MAX bitmap.
+fn cursor_meta_param() -> Option<Vec<u8>> {
+    let size = std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>()
+        + CURSOR_MAX * CURSOR_MAX * 4;
+    let obj = spa::pod::Object {
+        type_: spa::sys::SPA_TYPE_OBJECT_ParamMeta,
+        id: spa::sys::SPA_PARAM_Meta,
+        properties: vec![
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_META_type,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor)),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_META_size,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: spa::pod::Value::Int(size as i32),
+            },
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
+        .ok()
+        .map(|r| r.0.into_inner())
+}
+
+/// A new cursor image in this buffer's metadata, if there is one: sent as Ev::Cursor in BGRA.
+/// Position-only updates (no bitmap) and id 0 ("no new cursor data") are skipped.
+unsafe fn read_cursor(buf: &spa::sys::spa_buffer, ev: &Sender<Ev>) {
+    if buf.metas.is_null() {
+        return;
+    }
+    for i in 0..buf.n_metas as usize {
+        let m = &*buf.metas.add(i);
+        if m.type_ != spa::sys::SPA_META_Cursor || m.data.is_null() {
+            continue;
+        }
+        if (m.size as usize) < std::mem::size_of::<spa::sys::spa_meta_cursor>() {
+            return;
+        }
+        let c = &*(m.data as *const spa::sys::spa_meta_cursor);
+        if c.id == 0 || c.bitmap_offset == 0 {
+            return;
+        }
+        let off = c.bitmap_offset as usize;
+        if off + std::mem::size_of::<spa::sys::spa_meta_bitmap>() > m.size as usize {
+            return;
+        }
+        let bm = &*((m.data as *const u8).add(off) as *const spa::sys::spa_meta_bitmap);
+        let (w, h) = (bm.size.width as usize, bm.size.height as usize);
+        if w == 0 || h == 0 {
+            let _ = ev.send(Ev::Cursor { w: 0, h: 0, hot: (0, 0), bgra: Vec::new() });
+            return;
+        }
+        let stride = if bm.stride > 0 { bm.stride as usize } else { w * 4 };
+        let start = off + bm.offset as usize;
+        if w > CURSOR_MAX || h > CURSOR_MAX || start + stride * (h - 1) + w * 4 > m.size as usize {
+            return;
+        }
+        let rgba = matches!(bm.format, spa::sys::SPA_VIDEO_FORMAT_RGBA | spa::sys::SPA_VIDEO_FORMAT_RGBx);
+        let opaque = matches!(bm.format, spa::sys::SPA_VIDEO_FORMAT_RGBx | spa::sys::SPA_VIDEO_FORMAT_BGRx);
+        let base = (m.data as *const u8).add(start);
+        let mut out = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(base.add(y * stride), w * 4);
+            for px in row.chunks_exact(4) {
+                let (r, g, b) = if rgba { (px[0], px[1], px[2]) } else { (px[2], px[1], px[0]) };
+                out.extend_from_slice(&[b, g, r, if opaque { 255 } else { px[3] }]);
+            }
+        }
+        let _ = ev.send(Ev::Cursor { w: w as u32, h: h as u32, hot: (c.hotspot.x, c.hotspot.y), bgra: out });
+        return;
+    }
 }
