@@ -8,8 +8,11 @@ use super::*;
 use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use objc2_core_foundation::CFData;
-use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage};
+use objc2_core_foundation::{CFDictionary, CFString};
+use objc2_io_surface::{
+    kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+    IOSurfaceLockOptions, IOSurfaceRef,
+};
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::fd::FromRawFd;
@@ -121,28 +124,57 @@ enum Msg {
     Gone,
 }
 
-/// A finished frame, made on the reader thread and shown on the main thread.
-struct Image(objc2_core_foundation::CFRetained<CGImage>);
-// SAFETY: a CGImage is immutable once made and CoreGraphics allows using it from any thread.
-unsafe impl Send for Image {}
+/// A window's pixels: an IOSurface the reader thread writes damage into and the window's layer
+/// shows directly (no full-frame copies; only changed rectangles are written).
+#[derive(Clone)]
+struct Surface(objc2_core_foundation::CFRetained<IOSurfaceRef>);
+// SAFETY: IOSurfaces are made for sharing across threads (and processes); writes are bracketed
+// by IOSurfaceLock/Unlock.
+unsafe impl Send for Surface {}
 
-/// The newest frame per (connection, window). Only the newest is shown, so a busy main thread
-/// skips frames instead of queueing them (each is a full copy of the window's pixels).
-static LATEST: std::sync::LazyLock<Mutex<HashMap<(u64, u32), Image>>> =
+/// Windows with a frame not yet shown, with their surface. Only the newest state is shown, so a
+/// busy main thread skips frames instead of queueing them.
+static LATEST: std::sync::LazyLock<Mutex<HashMap<(u64, u32), Surface>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The guest's pixels for one window, kept so damage can be applied to the last frame.
+fn new_surface(w: usize, h: usize) -> Option<Surface> {
+    use objc2_foundation::{NSDictionary, NSNumber};
+    let cf = |k: &CFString| -> Retained<NSString> { unsafe { Retained::retain(k as *const CFString as *mut NSString) }.unwrap() };
+    let keys = unsafe {
+        [
+            cf(kIOSurfaceWidth),
+            cf(kIOSurfaceHeight),
+            cf(kIOSurfaceBytesPerElement),
+            cf(kIOSurfaceBytesPerRow),
+            cf(kIOSurfacePixelFormat),
+        ]
+    };
+    let row = (w * 4).div_ceil(64) * 64;
+    let vals = [
+        NSNumber::new_usize(w),
+        NSNumber::new_usize(h),
+        NSNumber::new_usize(4),
+        NSNumber::new_usize(row),
+        NSNumber::new_u32(0x4247_5241), // 'BGRA'
+    ];
+    let k: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+    let v: Vec<&NSNumber> = vals.iter().map(|v| &**v).collect();
+    let dict = NSDictionary::from_slices(&k, &v);
+    let dict = unsafe { &*(Retained::as_ptr(&dict) as *const CFDictionary) };
+    unsafe { IOSurfaceRef::new(dict) }.map(Surface)
+}
+
+/// The surface of one window on the reader thread.
 struct Pixels {
     w: usize,
     h: usize,
-    buf: Vec<u8>,
+    surface: Surface,
 }
 
 fn reader(conn: u64, mut stream: std::fs::File) {
     let mut pixels: HashMap<u32, Pixels> = HashMap::new();
     let mut head = [0u8; 8];
     let mut body = Vec::new();
-    let space = CGColorSpace::new_device_rgb();
     let mut version = 1;
     loop {
         if stream.read_exact(&mut head).is_err() {
@@ -179,10 +211,15 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                 if bw == 0 || bh == 0 || bw > 16384 || bh > 16384 {
                     continue;
                 }
-                let p = pixels.entry(id).or_insert(Pixels { w: 0, h: 0, buf: Vec::new() });
-                if p.w != bw || p.h != bh {
-                    *p = Pixels { w: bw, h: bh, buf: vec![0; bw * bh * 4] };
+                if pixels.get(&id).is_none_or(|p| p.w != bw || p.h != bh) {
+                    let Some(surface) = new_surface(bw, bh) else { continue };
+                    pixels.insert(id, Pixels { w: bw, h: bh, surface });
                 }
+                let p = &pixels[&id];
+                let sf = &p.surface.0;
+                unsafe { sf.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
+                let stride = sf.bytes_per_row();
+                let base = sf.base_address().as_ptr() as *mut u8;
                 for _ in 0..n {
                     let (x, y, w, h) = (r.u32() as usize, r.u32() as usize, r.u32() as usize, r.u32() as usize);
                     let size = w * h * 4;
@@ -194,31 +231,13 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                     // Clip to the buffer; a rect past the edge would be a guest bug.
                     let cw = w.min(bw.saturating_sub(x));
                     for row in 0..h.min(bh.saturating_sub(y)) {
-                        let dst = ((y + row) * bw + x) * 4;
-                        p.buf[dst..dst + cw * 4].copy_from_slice(&data[row * w * 4..row * w * 4 + cw * 4]);
+                        let src = &data[row * w * 4..row * w * 4 + cw * 4];
+                        // SAFETY: (x + cw, y + row) is inside the surface, which is locked.
+                        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), base.add((y + row) * stride + x * 4), cw * 4) };
                     }
                 }
-                let data = CFData::from_bytes(&p.buf);
-                let Some(provider) = CGDataProvider::with_cf_data(Some(&data)) else { continue };
-                // BGRA in memory = 32-bit little-endian ARGB, premultiplied.
-                let info = CGBitmapInfo(2 | (2 << 12));
-                let image = unsafe {
-                    CGImage::new(
-                        bw,
-                        bh,
-                        8,
-                        32,
-                        bw * 4,
-                        space.as_deref(),
-                        info,
-                        Some(&provider),
-                        std::ptr::null(),
-                        false,
-                        CGColorRenderingIntent::RenderingIntentDefault,
-                    )
-                };
-                let Some(image) = image else { continue };
-                if LATEST.lock().unwrap().insert((conn, id), Image(image)).is_some() {
+                unsafe { sf.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
+                if LATEST.lock().unwrap().insert((conn, id), p.surface.clone()).is_some() {
                     continue; // the main thread has not shown the previous one yet
                 }
                 Msg::Image { id }
@@ -322,9 +341,9 @@ fn on_main(conn: u64, msg: Msg) {
                 }
             }
             Msg::Image { id } => {
-                let image = LATEST.lock().unwrap().remove(&(conn, id));
-                if let (Some(v), Some(image)) = (c.windows.get(&id), image) {
-                    v.show_image(&image.0);
+                let surface = LATEST.lock().unwrap().remove(&(conn, id));
+                if let (Some(v), Some(surface)) = (c.windows.get(&id), surface) {
+                    v.show_surface(&surface.0);
                 }
             }
             Msg::Close { id } => closing.extend(c.windows.remove(&id)),
@@ -431,11 +450,12 @@ pub(crate) fn list(name: &str) -> String {
             let w = v.window();
             let f = w.contentRectForFrameRect(w.frame());
             out += &format!(
-                "{id}\t{}x{}\t{}{}\n",
+                "{id}\t{}x{}\t{}{}\t{}\n",
                 f.size.width as i32,
                 f.size.height as i32,
                 w.title(),
-                if w.isKeyWindow() { "\t(key)" } else { "" }
+                if w.isKeyWindow() { "\t(key)" } else { "" },
+                v.surface_info()
             );
         }
         out
@@ -810,12 +830,43 @@ impl AppView {
         w.setFrame_display(w.frameRectForContentRect(content), true);
     }
 
-    fn show_image(&self, image: &CGImage) {
+    /// "surface WxH px, N% non-black" for `apps` (checks that frames arrive without a screen).
+    fn surface_info(&self) -> String {
         unsafe {
             let layer: *mut AnyObject = msg_send![self, layer];
-            if let Some(layer) = layer.as_ref() {
-                let _: () = msg_send![layer, setContentsScale: self.window().backingScaleFactor()];
-                let _: () = msg_send![layer, setContents: image as *const CGImage as *const AnyObject];
+            let Some(layer) = layer.as_ref() else { return "no layer".into() };
+            let cur: *const IOSurfaceRef = msg_send![layer, contents];
+            let Some(sf) = cur.as_ref() else { return "no surface".into() };
+            sf.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            let (w, h, stride) = (sf.width(), sf.height(), sf.bytes_per_row());
+            let base = sf.base_address().as_ptr() as *const u8;
+            let (mut lit, mut total) = (0usize, 0usize);
+            for y in (0..h).step_by(8) {
+                for x in (0..w).step_by(8) {
+                    let p = base.add(y * stride + x * 4);
+                    total += 1;
+                    if *p > 16 || *p.add(1) > 16 || *p.add(2) > 16 {
+                        lit += 1;
+                    }
+                }
+            }
+            sf.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            format!("surface {w}x{h} px, {}% non-black", lit * 100 / total.max(1))
+        }
+    }
+
+    fn show_surface(&self, surface: &IOSurfaceRef) {
+        unsafe {
+            let layer: *mut AnyObject = msg_send![self, layer];
+            let Some(layer) = layer.as_ref() else { return };
+            let _: () = msg_send![layer, setContentsScale: self.window().backingScaleFactor()];
+            let cur: *const AnyObject = msg_send![layer, contents];
+            let obj = surface as *const IOSurfaceRef as *const AnyObject;
+            if std::ptr::eq(cur, obj) && layer.class().responds_to(sel!(setContentsChanged)) {
+                // Same surface, new pixels: tell Core Animation to pick them up.
+                let _: () = msg_send![layer, setContentsChanged];
+            } else {
+                let _: () = msg_send![layer, setContents: obj];
             }
         }
     }
