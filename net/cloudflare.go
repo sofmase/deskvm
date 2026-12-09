@@ -331,9 +331,9 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 			if i >= len(cfPorts) {
 				wg.mu.Lock()
 				if wg.hint == "" {
-					log.Printf("cloudflare: no answer on any port; UDP to Cloudflare looks blocked")
+					log.Printf("cloudflare: no answer on any port yet; still trying")
 				}
-				wg.hint = "no Cloudflare server answers on any port: this network, or a VPN on the Mac, blocks WARP's UDP"
+				wg.hint = "no Cloudflare server has answered on any port yet; still trying (an outage, or the network may block WARP)"
 				wg.mu.Unlock()
 			}
 		}
