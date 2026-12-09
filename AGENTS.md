@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Desktop guest audio and Craterline refresh**: route Linux
+  playback to macOS, fix Start Battle during name entry, and refresh battlefield art.
 - `done (2026-12-10)` **Craterline arsenal and ranges**: four new weapons, shared starting
   ammo, an in-battle weapon gallery, impact feedback, and three target courses.
 - `done (2026-12-10)` **Craterline Quick Launch and sound**: open the game as a Mac
@@ -411,6 +413,20 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Linux playback and Craterline refresh** (`7d48aa5`, `5bf2c5e`, `b6bd146`): the
+  owner's Mac played a native tone but was silent on the VirtIO tone. A transient PipeWire
+  playback sink now sends stereo PCM through DeskVM's existing guest SSH session and plays
+  directly on the default Mac output. The owner heard the two-tone test. Verified Firefox
+  streaming to Mac Speakers on an isolated Debian VM, the running host Core Audio stream,
+  and on/off switching without a restart. Native playback was not checked on Ubuntu or Fedora.
+  Craterline samples pixel-art skies and draws the latest shot trail (V toggles it). A Mac
+  app window opened too large for the Linux work area could swallow clicks near the bottom.
+  Limit its initial size and pass clicks through after closing the crew name editor. Verified
+  a click from the active editor starts round one in the final Mac window, and all four
+  self-test rounds passed.
+- **DeskVM development preview** (`v0.1.1-dev.1`, `722e739`): published the ad hoc Apple silicon
+  DMG with the bundled Debian image. The release tag resolves to the build commit. Both uploaded
+  SHA-256 digests match the local files.
 - **Craterline arsenal and target ranges** (`5b73f8e`, `9e0f6d6`, `bea2161`): Comet dives at
   the apex, Echo Bell bursts twice, Faultline cuts a trench, and Prism Ward shields friendly
   crews. The selectable weapon chip displays the equipped icon and opens the Arsenal with E.
