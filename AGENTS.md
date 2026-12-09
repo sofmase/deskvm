@@ -358,6 +358,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **`mode NAME apps` from a script no longer opens a modal** when the guest agent is not
+  connected (it blocked the control socket until clicked); it answers "not available yet".
+  Verified with the installed app (fed stopped): answer in 14 ms.
+- **gVisor security request**: deskvm-net uses only gVisor's netstack (`pkg/tcpip`), pinned to
+  v0.0.0-20260915211658 (before the affected 20261019-20261109 releases; the escape chain is in
+  systrap/DirectFS). Update target: `gvisor.dev/gvisor v0.0.0-20261203234649-79e94b173005` (first
+  go-branch build with release-20261130.0), blocked by Artifactory curation "immature packages";
+  waiver request #149 filed (also #148 by someone else for v0.0.0-20261209094951). `todo`: once
+  approved, `cd net && go get gvisor.dev/gvisor@<version> && go mod tidy`, build, test, push.
 - **Craterline rejoin + turn timer** (branch `craterline-rejoin`; relay unchanged). Rejoin:
   `net.Connection` reports the close code; `Session` reconnects with the same id (0.5, 1, 2, 4,
   8, 10 s… for 120 s, then plays on alone; not after 4000/4001/404/409) and freezes its game

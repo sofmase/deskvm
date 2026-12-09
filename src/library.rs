@@ -2594,8 +2594,13 @@ impl Manager {
             "clipcheck" => format!("{}\n", apps::clipboard::holds(&name)),
             "mode" => match line.split_whitespace().nth(2) {
                 Some(m @ ("apps" | "desktop")) => {
-                    apps::set_mode(&name, m == "apps", self.mtm());
-                    format!("{name}: {m} mode\n")
+                    // No alert from a script: a modal would block the control socket until clicked.
+                    if m == "apps" && !apps::connected(&name) {
+                        format!("{name}: Apps mode is not available yet (the guest agent is not connected)\n")
+                    } else {
+                        apps::set_mode(&name, m == "apps", self.mtm());
+                        format!("{name}: {m} mode\n")
+                    }
                 }
                 _ => "usage: mode NAME apps|desktop\n".into(),
             },
