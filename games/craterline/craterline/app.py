@@ -52,11 +52,8 @@ class App:
         os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "craterline")
         # keep KWin compositing on while the game window is up
         os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
-        try:
-            pygame.mixer.pre_init(22050, -16, 2, 512)
-        except Exception:
-            pass
-        pygame.init()
+        pygame.display.init()
+        pygame.font.init()
         pygame.display.set_caption(TITLE)
         try:
             pygame.display.set_icon(make_icon(64))
@@ -67,8 +64,8 @@ class App:
         self.selftest = selftest
         self.fast = selftest
         self.settings = store.load_settings()
-        self.sound = Sound()
-        self.sound.volume = self.settings["volume"] / 100
+        self.sound = Sound(self.settings["volume"] / 100)
+        self.mute_key_down = False
         self.clock = pygame.time.Clock()
         self.setup = self.default_setup()
         self.logo = scenes.make_logo()
@@ -98,6 +95,18 @@ class App:
 
     def goto(self, scene):
         self.scene = scene
+
+    def toggle_sound(self):
+        if self.sound.toggle():
+            self.toast("Sound muted", "")
+        elif self.sound.volume <= 0:
+            self.toast("Sound volume is 0%", "Adjust sound volume in Options.")
+        else:
+            self.sound.play("click", 0.65)
+            if self.sound.ok:
+                self.toast("Sound on", "")
+            else:
+                self.toast("Audio unavailable", "Press M twice to retry the audio device.")
 
     def start_match(self, specs, rounds, style, teams=0, aim_help=1):
         self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help)))
@@ -133,6 +142,8 @@ class App:
             if e.type == pygame.QUIT:
                 self.running = False
                 continue
+            if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_m):
+                self.mute_key_down = False
             if self.console.open:
                 self.console.handle(e, self)
                 continue
@@ -146,7 +157,9 @@ class App:
                 except Exception:
                     pass
             elif e.type == pygame.KEYDOWN and e.key == pygame.K_m and not text_active:
-                self.sound.toggle()
+                if not self.mute_key_down:
+                    self.mute_key_down = True
+                    self.toggle_sound()
             else:
                 if e.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                     self.mouse = e.pos
@@ -182,7 +195,10 @@ class App:
 
     def run(self, max_seconds=None):
         t0 = time.time()
-        frames = 0
+        # The first update builds the demo. Present the menu before doing that work.
+        self.draw()
+        pygame.display.flip()
+        frames = 1
         while self.running:
             dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
             events = pygame.event.get()
@@ -450,6 +466,22 @@ def _selftest(outdir):
                 app.draw()
 
     print("craterline self-test  (config in %s)" % os.environ["CRATERLINE_HOME"])
+    app.draw()
+    assert app.scene.demo is None and not app.sound.attempted, "first title frame must not load the demo or audio"
+    mute_down = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_m, unicode="m")
+    mute_up = pygame.event.Event(pygame.KEYUP, key=pygame.K_m)
+    app.process([mute_down, mute_down], 1 / 60)
+    assert app.sound.muted and not app.sound.attempted, "held M toggles once and does not start the mixer"
+    app.process([mute_up, mute_down, mute_up], 1 / 60)
+    assert not app.sound.muted and app.sound.attempted
+    if os.environ.get("SDL_AUDIODRIVER") == "dummy":
+        assert app.sound.ok, "the SDL test device should accept the sound effects"
+    if app.sound.ok:
+        app.sound.play("round")
+        assert pygame.mixer.get_busy(), "sound reaches a mixer channel"
+        app.sound.set_volume(0)
+        assert not pygame.mixer.get_busy(), "setting volume to zero stops existing effects"
+        app.sound.set_volume(app.settings["volume"] / 100)
     frames(240)
     snap("title")
     # Practice has independent controls and returns each turn to the trainee.

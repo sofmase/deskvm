@@ -149,10 +149,10 @@ def stepper(dst, mouse, rows, row, focus, label, value, y, x=90, w=470):
     ui.text(dst, label, (r.x + 20, r.centery), 17, INK_DIM, bold=True, anchor="midleft",
             max_width=mb.left - r.x - 36)
     pygame.draw.rect(dst, (18, 21, 33), field, border_radius=7)
-    for bb, s in ((mb, "◀"), (pb, "▶")):
+    for bb, direction in ((mb, -1), (pb, 1)):
         hov = bb.collidepoint(mouse)
         pygame.draw.rect(dst, (66, 74, 104) if hov else (46, 52, 74), bb, border_radius=7)
-        ui.text(dst, s, bb.center, 15, INK, bold=True, anchor="center")
+        ui.arrow(dst, bb.center, INK, direction)
     ui.text(dst, value, field.center, 18, INK, bold=True, anchor="center", max_width=field.w - 8)
     rows.append((("adj", row, -1), mb))
     rows.append((("adj", row, 1), pb))
@@ -247,7 +247,7 @@ class TitleScene:
             ui.Button((0, 0, 340, 48), "Practice Range", "practice"),
             ui.Button((0, 0, 340, 48), "Quit", "quit"),
         ]
-        self.new_demo()
+        self.demo = None
 
     def new_demo(self):
         self.demo_seed = int(time.time() * 1000) % 100000 if not self.app.selftest else 4242
@@ -265,6 +265,8 @@ class TitleScene:
 
     def update(self, dt):
         self.t += dt
+        if self.demo is None:
+            self.new_demo()
         b = self.demo
         b.update(dt)
         if b.phase == "over":
@@ -336,7 +338,10 @@ class TitleScene:
             self.app.running = False
 
     def draw(self, dst):
-        self.demo.draw(dst)
+        if self.demo is None:
+            dst.fill((34, 42, 62))
+        else:
+            self.demo.draw(dst)
         plate = pygame.Rect(70, 96, 600, 646)
         ui.panel(dst, plate, (16, 18, 30), (120, 96, 60), 16, 2)
         logo = self.app.logo
@@ -351,9 +356,11 @@ class TitleScene:
             y += b.rect.h + 8
             b.focus = i == self.focus
             b.draw(dst, self.app.mouse)
-        ui.text(dst, "2–6 crews · teams · hot-seat, CPU or online · F11 fullscreen · M mute",
+        mute_shortcut = "M unmute" if self.app.sound.muted else "M mute"
+        ui.text(dst, "2–6 crews · teams · hot-seat, CPU or online · F11 fullscreen · " + mute_shortcut,
                 (plate.centerx, plate.bottom - 30), 14, INK_DIM, anchor="center")
-        ui.text(dst, "demo battle", (W - 16, H - 12), 13, (250, 240, 220), anchor="bottomright", shadow=True)
+        if self.demo is not None:
+            ui.text(dst, "demo battle", (W - 16, H - 12), 13, (250, 240, 220), anchor="bottomright", shadow=True)
 
 
 def make_logo():
@@ -403,14 +410,17 @@ class OptionsScene:
 
     def value(self, i):
         s = self.app.settings
-        return [("%d%%" % s["volume"]) if s["volume"] else "muted", KINDS[s["cpu_level"]],
+        volume = "%d%%" % s["volume"]
+        if self.app.sound.muted or not s["volume"]:
+            volume += " (muted)"
+        return [volume, KINDS[s["cpu_level"]],
                 AIM_HELP[s["aim_help"]], "On" if s["weather"] else "Off", "On" if s["shake"] else "Off"][i]
 
     def adjust(self, i, d):
         s = self.app.settings
         if i == 0:
             s["volume"] = max(0, min(100, s["volume"] + 10 * d))
-            self.app.sound.volume = s["volume"] / 100
+            self.app.sound.set_volume(s["volume"] / 100)
         elif i == 1:
             s["cpu_level"] = (s["cpu_level"] - 1 + d) % 3 + 1
             kinds = self.app.setup["kinds"]
@@ -717,8 +727,8 @@ class SetupScene:
             hov = kb.collidepoint(mouse)
             kind = KINDS[c["kinds"][i]]
             pygame.draw.rect(dst, (66, 74, 104) if hov else (46, 52, 74), kb, border_radius=8)
-            ui.text(dst, "◀", (kb.x + 16, kb.centery), 14, INK_DIM, anchor="center")
-            ui.text(dst, "▶", (kb.right - 16, kb.centery), 14, INK_DIM, anchor="center")
+            ui.arrow(dst, (kb.x + 16, kb.centery), INK_DIM, -1)
+            ui.arrow(dst, (kb.right - 16, kb.centery), INK_DIM, 1)
             ui.text(dst, kind, kb.center, 17, GOOD if kind == "Human" else INK, bold=True, anchor="center",
                     max_width=kb.w - 56)
             self.rows.append((("adj", row, -1), pygame.Rect(kb.x, kb.y, 40, kb.h)))

@@ -82,6 +82,12 @@ def panel(dst, rect, fill=PANEL, edge=EDGE, radius=10, width=1):
         pygame.draw.rect(dst, edge, rect, width, border_radius=radius)
 
 
+def arrow(dst, center, color, direction):
+    x, y = center
+    dx = 5 * direction
+    pygame.draw.polygon(dst, color, [(x + dx, y), (x - dx, y - 5), (x - dx, y + 5)])
+
+
 def lerp_col(a, b, t):
     t = max(0.0, min(1.0, t))
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))

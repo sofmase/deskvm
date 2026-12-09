@@ -61,11 +61,17 @@ def _build(rng):
 
 
 class Sound:
-    def __init__(self):
+    def __init__(self, volume=0.8):
         self.ok = False
+        self.attempted = False
         self.muted = False
-        self.volume = 0.8
+        self.volume = volume
         self.sounds = {}
+
+    def _initialize(self):
+        if self.attempted:
+            return
+        self.attempted = True
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(SR, -16, 2, 512)
@@ -77,23 +83,34 @@ class Sound:
                     idx = (np.arange(int(wave.size * freq / SR)) * SR / freq).astype(int)
                     wave = wave[np.clip(idx, 0, wave.size - 1)]
                 pcm = (np.clip(wave, -1, 1) * 22000).astype(np.int16)
-                if ch == 2:
-                    pcm = np.ascontiguousarray(np.column_stack([pcm, pcm]))
+                if ch > 1:
+                    pcm = np.repeat(pcm[:, None], ch, axis=1)
                 self.sounds[name] = pygame.sndarray.make_sound(pcm)
             self.ok = True
-        except Exception as exc:  # no audio device is fine
+        except (pygame.error, ValueError) as exc:
+            self.sounds.clear()
             print("craterline: sound disabled:", exc)
 
     def play(self, name, vol=1.0):
-        if not self.ok or self.muted or self.volume <= 0:
+        if self.muted or self.volume <= 0:
+            return
+        self._initialize()
+        if not self.ok:
             return
         snd = self.sounds.get(name)
         if snd:
             snd.set_volume(max(0.0, min(1.0, vol * self.volume)))
             snd.play()
 
+    def set_volume(self, volume):
+        self.volume = volume
+        if not volume and self.ok:
+            pygame.mixer.stop()
+
     def toggle(self):
         self.muted = not self.muted
         if self.muted and self.ok:
             pygame.mixer.stop()
+        elif not self.muted and not self.ok:
+            self.attempted = False
         return self.muted
