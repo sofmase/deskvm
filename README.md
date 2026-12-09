@@ -51,6 +51,9 @@ DeskVM installs Craterline in the background using dependencies already in the t
 You can install additional Debian software with APT from the terminal.
 DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
 Each VM gets its own cloud-init identity, user, and SSH keys.
+DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
+disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
+the template refreshes the cache. Each existing VM keeps its own disk.
 
 To build the template, download `debian-13-generic-arm64.qcow2` and verify it against `SHA512SUMS`
 from the [official Debian 13 cloud image directory](https://cloud.debian.org/images/cloud/trixie/latest/).

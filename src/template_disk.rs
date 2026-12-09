@@ -13,6 +13,18 @@ fn image_key(input: &File) -> io::Result<String> {
     Ok(format!("{:x}-{:x}-{:x}-{:x}-{:x}", m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
 }
 
+fn lock_cache(cache: &Path) -> io::Result<File> {
+    fs::create_dir_all(cache)?;
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).open(cache.join("lock"))?;
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(lock)
+}
+
 pub(crate) fn create(
     image: &Path,
     cache_root: &Path,
@@ -22,18 +34,12 @@ pub(crate) fn create(
 ) -> Result<(), String> {
     let name = image.file_name().ok_or("Template image has no filename")?;
     let cache = cache_root.join(name);
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-
     // `deskvm create` can run in multiple processes. Keep extraction and cloning under the
     // same lock so a newer template cannot remove the cached base while another VM clones it.
-    let lock = OpenOptions::new().write(true).create(true).truncate(false)
-        .open(cache.join("lock")).map_err(|e| e.to_string())?;
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == -1 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(format!("Cannot lock the template cache: {error}"));
-        }
-    }
+    let Ok(_lock) = lock_cache(&cache) else {
+        progress("unpacking the disk image");
+        return crate::qcow2::convert_to_raw(image, disk, min_size);
+    };
 
     let mut input = File::open(image).map_err(|e| format!("{}: {e}", image.display()))?;
     let key = image_key(&input).map_err(|e| e.to_string())?;
@@ -159,5 +165,19 @@ mod tests {
         let cache = cache.join(image.file_name().unwrap());
         let names: Vec<_> = fs::read_dir(cache).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(names.len(), 2, "one base disk and the lock should remain: {names:?}");
+    }
+
+    #[test]
+    fn a_missing_cache_directory_does_not_prevent_creation() {
+        let workspace = Workspace::new();
+        let image = workspace.0.join("template.qcow2");
+        let disk = workspace.0.join("disk");
+        // A read-only or otherwise inaccessible cache must still permit the old direct path.
+        let unavailable_cache = workspace.0.join("regular-file");
+        fs::write(&unavailable_cache, []).unwrap();
+        write_image(&image, b'a');
+        create(&image, &unavailable_cache, &disk, 2048, |_| {}).unwrap();
+        assert_eq!(fs::metadata(&disk).unwrap().len(), 2048);
+        assert_eq!(fs::read(disk).unwrap()[0], b'a');
     }
 }
