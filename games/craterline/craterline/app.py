@@ -80,6 +80,8 @@ class App:
         self.cheats_seen = False
         self.applied = []          # cheat codes run this session (self-test reads it)
         self.last_dt = 1 / 60
+        self.online = None         # online.Session while in an online lobby or match
+        self.autopilot = False     # online test bots: the computer plays this machine's seat
         self.scene = scenes.TitleScene(self)
 
     def default_setup(self):
@@ -111,6 +113,8 @@ class App:
 
     def cheat_scene(self):
         sc = self.scene
+        if getattr(getattr(sc, "match", None), "online", None) is not None:
+            return False           # cheats would split the machines' games apart
         return isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
 
     def run_code(self, code, arg=""):
@@ -121,6 +125,8 @@ class App:
 
     # ------------------------------------------------------------ loop
     def process(self, events, dt):
+        if self.online is not None:
+            self.online.pump()     # never blocks: the socket lives on its own thread
         for e in events:
             if e.type == pygame.QUIT:
                 self.running = False
@@ -185,6 +191,8 @@ class App:
             frames += 1
             if max_seconds and time.time() - t0 > max_seconds:
                 break
+        if self.online is not None:
+            self.online.close()
         if max_seconds:
             el = time.time() - t0
             print("bench: %d frames in %.1f s = %.1f fps, window %s, driver %s" % (
@@ -442,8 +450,26 @@ def _selftest(outdir):
     print("craterline self-test  (config in %s)" % os.environ["CRATERLINE_HOME"])
     frames(240)
     snap("title")
+    # Play Online: the menu draws and Esc goes back (no network is touched)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_RETURN)
+    frames(2)
+    assert isinstance(app.scene, scenes.OnlineScene), "title → Play Online"
+    _type("abcdef")
+    frames(2)
+    assert app.scene.code == "", "letters go to the code only when the code box has focus"
+    _key(pygame.K_DOWN)
+    _type("qwe1rty")
+    frames(2)
+    assert app.scene.code == "QWERTY" and app.scene.focus == 3, app.scene.code
+    snap("online")
+    assert app.online is None
+    _key(pygame.K_ESCAPE)
+    frames(2)
+    assert isinstance(app.scene, scenes.TitleScene), "Esc on Play Online → title"
     # Options: change volume and default CPU level, check they are saved
-    for _ in range(3):
+    for _ in range(4):
         _key(pygame.K_DOWN)
     _key(pygame.K_RETURN)
     frames(2)
@@ -458,8 +484,8 @@ def _selftest(outdir):
     _key(pygame.K_ESCAPE)
     frames(2)
     # Hall of Fame (empty)
-    _key(pygame.K_DOWN)
-    _key(pygame.K_DOWN)
+    for _ in range(3):
+        _key(pygame.K_DOWN)
     _key(pygame.K_RETURN)
     frames(2)
     assert isinstance(app.scene, scenes.HallScene), "title → Hall of Fame"
@@ -604,7 +630,8 @@ def _selftest(outdir):
         errors.append("Kite steering never engaged")
     if pilot.tasks:
         errors.append("scripted pilot tasks left over: %s" % [t[1].__name__ for t in pilot.tasks])
-    for name in ("game", "snow", "fire", "shop", "pause", "console", "pause_cheats", "aim", "moon", "starfall"):
+    for name in ("online", "game", "snow", "fire", "shop", "pause", "console", "pause_cheats", "aim", "moon",
+                 "starfall"):
         if name not in shots:
             errors.append("no %s screenshot" % name)
     if not match.cheat_rounds:
@@ -636,3 +663,73 @@ def _selftest(outdir):
         return 1
     print("SELFTEST PASSED")
     return 0
+
+
+# ====================================================================== online test bot
+def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, name=None):
+    """One headless machine of an online game, played by the computer (tools/online_test.py).
+
+    role 'host' creates the game with `code` and starts it once `crews` players are in;
+    'join' joins it. The computer plays this machine's seat through the normal turn flow.
+    quit_after > 0: vanish (hard exit) after that many turns, to test a dropout.
+    Writes the session's per-turn state digests and the final standings to `out` (JSON).
+    """
+    import json
+    from . import online
+    os.environ.setdefault("CRATERLINE_HOME", tempfile.mkdtemp(prefix="craterline-bot-"))
+    app = App()
+    app.fast = True
+    app.autopilot = True
+    app.sound.volume = 0
+    sc = scenes.OnlineScene(app)
+    app.goto(sc)
+    app.settings["online_name"] = name or ("Bot " + "".join(chr(65 + int(c, 16) % 26) for c in os.urandom(2).hex()[:3]))
+    if role == "host":
+        app.online = online.Session(app, code, True, app.settings["online_name"])
+        app.online.set_cfg(rounds=rounds, style=0, aim=1)
+    else:
+        sc.join(code)
+    session = app.online
+    rng = np.random.default_rng()
+    t0 = time.time()
+    frame = 0
+    turns_seen = set()
+    result = {"role": role, "me": session.me, "ok": False}
+    while time.time() - t0 < timeout:
+        frame += 1
+        scene = app.scene
+        if isinstance(scene, scenes.OnlineScene):
+            if session.status == "closed":
+                result["error"] = session.error
+                break
+            if role == "host" and session.status == "lobby" and len(session.crews()) >= crews:
+                session.start()
+        elif isinstance(scene, scenes.ShopScene):
+            ai.shop(scene.player, rng)
+            scene.done()
+        elif isinstance(scene, scenes.GameScene) and scene.battle is not None:
+            turns_seen.add((scene.match.round_no, scene.battle.turns))
+            if quit_after and len(turns_seen) > quit_after:
+                print("bot %s: leaving after %d turns" % (session.me, quit_after), flush=True)
+                os._exit(3)
+        elif isinstance(scene, scenes.ScoreScene):
+            m = scene.match
+            result.update(ok=True, seats=session.seats, log=session.log,
+                          standings=[[p.name, p.wins, p.kills, p.damage, p.money, p.dropped] for p in m.players])
+            break
+        app.process(pygame.event.get(), 1 / 60)
+        if frame % 20 == 0:
+            app.draw()
+        if frame % 4 == 0:
+            time.sleep(0.001)       # let the network thread in
+    else:
+        result["error"] = "timed out in %s" % type(app.scene).__name__
+    result["log"] = session.log
+    result["frames"] = frame
+    result["wall"] = round(time.time() - t0, 1)
+    with open(out, "w") as f:
+        json.dump(result, f)
+    if app.online is not None:
+        app.online.close()
+    pygame.quit()
+    return 0 if result["ok"] else 1

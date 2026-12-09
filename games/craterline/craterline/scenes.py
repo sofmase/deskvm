@@ -11,7 +11,7 @@ from .config import (W, H, HUD_H, INK, INK_DIM, PANEL, PANEL_HI, EDGE, ACCENT, A
                      TEAM_NAMES, TEAM_COLORS, AIM_HELP, TIMES)
 from .battle import Battle, Match
 from .terrain import make_background
-from . import ai, ui, store
+from . import ai, ui, store, net, online
 from .cheats import CHEATS
 
 CONTROLS = [
@@ -30,6 +30,16 @@ TEAM_OPTIONS = [0, 2, 3]
 
 def money(v):
     return "${:,}".format(int(v))
+
+
+def driver_label(p):
+    if p.dropped:
+        return "Left · " + KINDS[p.kind]
+    if p.remote:
+        return "Online"
+    if p.is_ai:
+        return KINDS[p.kind]
+    return "You" if p.peer else "Human"
 
 
 def draw_glyph(dst, key, cx, cy, s=1.0):
@@ -218,6 +228,7 @@ class TitleScene:
         self.buttons = [
             ui.Button((0, 0, 340, 54), "New Game", "new", primary=True, size=20),
             ui.Button((0, 0, 340, 48), "Quick Duel  (you vs CPU)", "quick"),
+            ui.Button((0, 0, 340, 48), "Play Online", "online"),
             ui.Button((0, 0, 340, 48), "Hall of Fame", "hall"),
             ui.Button((0, 0, 340, 48), "Options", "options"),
             ui.Button((0, 0, 340, 48), "Quit", "quit"),
@@ -299,6 +310,8 @@ class TitleScene:
             self.app.start_match([(PLAYER_COLORS[0][1], PLAYER_COLORS[0][0], 0),
                                   (PLAYER_COLORS[1][1], PLAYER_COLORS[1][0], lvl)], 5, "Random",
                                  aim_help=self.app.settings["aim_help"])
+        elif bid == "online":
+            self.app.goto(OnlineScene(self.app))
         elif bid == "hall":
             self.app.goto(HallScene(self.app))
         elif bid == "options":
@@ -317,10 +330,10 @@ class TitleScene:
         pygame.draw.line(dst, (120, 96, 60), (plate.x + 60, plate.y + 182), (plate.right - 60, plate.y + 182), 1)
         for i, b in enumerate(self.buttons):
             b.rect.centerx = plate.centerx
-            b.rect.y = plate.y + 208 + i * 62
+            b.rect.y = plate.y + 204 + i * 58
             b.focus = i == self.focus
             b.draw(dst, self.app.mouse)
-        ui.text(dst, "2–6 crews · teams · hot-seat or CPU · F11 fullscreen · M mute",
+        ui.text(dst, "2–6 crews · teams · hot-seat, CPU or online · F11 fullscreen · M mute",
                 (plate.centerx, plate.bottom - 30), 14, INK_DIM, anchor="center")
         ui.text(dst, "demo battle", (W - 16, H - 12), 13, (250, 240, 220), anchor="bottomright", shadow=True)
 
@@ -689,12 +702,42 @@ class SetupScene:
 
 # ====================================================================== game
 class GameScene:
-    def __init__(self, app, match):
+    def __init__(self, app, match, online=None):
         self.app = app
         self.match = match
+        self.online = online            # online.Session, or None for a game on this machine
         self.rng = np.random.default_rng(int(time.time()) if not app.selftest else 99)
         self.pause = None
-        self.start_round()
+        self.battle = None
+        self.waiting = False            # online: until the leader's round message arrives
+        self.wait_bg = None
+        if online is None:
+            self.start_round()
+        else:
+            self.waiting = True
+            self.reset_turn_state()
+            self.banner_t = 0.0
+
+    def reset_turn_state(self):
+        self.ai_job = None
+        self.ai_dec = None
+        self.ai_wait = 0.0
+        self.dragging = False
+        self.warp_armed = False
+        self.held = set()
+        self.preview_key = None
+        self.preview_pts = []
+        self.preview_hit = None
+        self.turn_seen = -1
+        self.turn_banner_t = 0.0
+        self.over_handled = False
+        self.buttons = {}
+
+    def control(self, tank):
+        """Who plays this tank's turn: 'human' (this keyboard), 'ai' (run here) or 'remote'."""
+        if self.online is not None:
+            return self.online.control(tank.player)
+        return "ai" if tank.player.is_ai else "human"
 
     def pick_conditions(self, style):
         s = self.app.settings
@@ -709,41 +752,35 @@ class GameScene:
             weather = "rain" if r < odds[0] else ("snow" if r < odds[0] + odds[1] else None)
         return tod, weather
 
-    def start_round(self):
+    def start_round(self, style=None, tod=None, weather=None, seed=None):
+        """New field. Online, the leader's machine chose style, conditions and seed for everyone."""
         m = self.match
-        style = m.style if m.style != "Random" else STYLE_NAMES[int(self.rng.integers(len(STYLE_NAMES)))]
-        if self.app.selftest:
-            style = STYLE_NAMES[m.round_no % len(STYLE_NAMES)]
-        tod, weather = self.pick_conditions(style)
+        if style is None:
+            style = m.style if m.style != "Random" else STYLE_NAMES[int(self.rng.integers(len(STYLE_NAMES)))]
+            if self.app.selftest:
+                style = STYLE_NAMES[m.round_no % len(STYLE_NAMES)]
+            tod, weather = self.pick_conditions(style)
         if any(m.flags.values()) or any(p.god for p in m.players):
             m.cheat_rounds.add(m.round_no + 1)   # toggles still on count as cheating
-        seed = int(self.rng.integers(1 << 30))
+        if seed is None:
+            seed = int(self.rng.integers(1 << 30))
         self.battle = Battle(m, style, seed, self.app.sound, fast=self.app.fast, tod=tod, weather=weather,
                              shake_on=self.app.settings.get("shake", True))
-        self.ai_job = None
-        self.ai_dec = None
-        self.ai_wait = 0.0
-        self.dragging = False
-        self.warp_armed = False
-        self.held = set()
-        self.preview_key = None
-        self.preview_pts = []
-        self.preview_hit = None
+        self.battle.sync = self.online
+        self.waiting = False
+        self.reset_turn_state()
         cond = {"day": "Day", "dusk": "Dusk", "night": "Night"}[tod]
         if weather:
             cond += ", " + weather
         self.banner = ("Round %d of %d" % (m.round_no + 1, m.rounds), "%s  ·  %s" % (style, cond))
         self.banner_t = 2.4 if not self.app.fast else 0.3
-        self.turn_seen = -1
-        self.turn_banner_t = 0.0
-        self.over_handled = False
-        self.buttons = {}
         self.app.sound.play("round", 0.6)
 
     # -------------------------------------------------------------- input
     def human_turn(self):
         b = self.battle
-        return b.phase == "aim" and not b.cur.player.is_ai and self.pause is None
+        return (b is not None and not self.waiting and b.phase == "aim" and self.pause is None
+                and self.control(b.cur) == "human")
 
     def handle(self, e):
         if self.pause:
@@ -760,6 +797,8 @@ class GameScene:
         elif e.type == pygame.KEYUP and e.key in (pygame.K_LEFT, pygame.K_RIGHT):
             self.held.discard(e.key)
         b = self.battle
+        if b is None or self.waiting:
+            return
         if self.warp_armed and e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and e.pos[1] > HUD_H:
             self.warp_armed = False
             b.teleport(b.cur, e.pos[0], e.pos[1])
@@ -855,6 +894,9 @@ class GameScene:
             b.use_magnet()
 
     def pause_action(self, act):
+        if act in ("new", "title", "quit") and self.online is not None:
+            self.online.close()             # the others see us leave; the computer takes our tank
+            self.app.online = None
         if act == "resume":
             self.pause = None
         elif act == "new":
@@ -866,7 +908,11 @@ class GameScene:
 
     # -------------------------------------------------------------- update
     def update(self, dt):
-        if self.pause:
+        if self.online is not None:
+            self.online.pump_game(self)     # online games go on behind the pause menu
+            if self.battle is None or self.waiting:
+                return
+        elif self.pause:
             return
         b = self.battle
         if self.match.flags.get("money"):
@@ -874,15 +920,17 @@ class GameScene:
                 if not p.is_ai and p.money < 900_000:
                     p.money = 999_999
         self.banner_t -= dt
-        if b.phase == "flight" and not b.cur.player.is_ai:
+        if b.phase == "flight" and self.control(b.cur) == "human":
             b.steer = (pygame.K_LEFT in self.held) - (pygame.K_RIGHT in self.held)
+            if self.online is not None:
+                self.online.steer(b, b.steer)
         b.update(dt)
         if b.turns != self.turn_seen and b.phase == "aim":
             self.turn_seen = b.turns
             self.turn_banner_t = 1.3 if not self.app.fast else 0.1
             self.held.clear()
         self.turn_banner_t -= dt
-        if b.phase == "aim" and b.cur.player.is_ai and self.banner_t < 1.2:
+        if b.phase == "aim" and self.control(b.cur) == "ai" and self.banner_t < 1.2:
             self.update_ai(dt)
         elif b.phase != "aim":
             self.ai_job = None
@@ -934,7 +982,13 @@ class GameScene:
         m.history.append((self.battle.style, self.battle.win_label))
         m.round_no += 1
         if m.round_no >= m.rounds:
+            if self.online is not None:
+                self.online.finish()
+                self.app.online = None
             self.app.goto(ScoreScene(self.app, m))
+            return
+        if self.online is not None:     # shop on your own screen; the leader starts the round
+            self.app.goto(ShopScene(self.app, m, [m.players[self.online.my_seat()]], self))
             return
         for p in m.players:
             if p.is_ai:
@@ -969,8 +1023,31 @@ class GameScene:
         if mode == 2 and hit:
             self.preview_hit = (int(xs[i]), int(ys[i]))
 
+    def draw_waiting(self, dst):
+        b = self.battle
+        if b is None:
+            if self.wait_bg is None:
+                self.wait_bg = make_background("Meadow", np.random.default_rng(3), sun=False, tod="night")
+            dst.blit(self.wait_bg, (0, 0))
+            title, who = "Setting up the field", "Waiting for the first round…"
+        else:
+            b.draw(dst)
+            title = "Supply depot"
+            names = self.online.waiting_for() if self.online else []
+            who = ("Waiting for " + ", ".join(names) + " to finish shopping…") if names else "Starting the round…"
+        r = pygame.Rect(0, 0, 640, 120)
+        r.center = (W // 2, H // 2 - 60)
+        ui.panel(dst, r, PANEL, ACCENT_DK, 12, 2)
+        ui.text(dst, title, (r.centerx, r.y + 18), 30, INK, anchor="midtop", serif=True)
+        ui.text(dst, who, (r.centerx, r.y + 70), 16, INK_DIM, anchor="midtop")
+        if self.pause:
+            self.pause.draw(dst)
+
     def draw(self, dst):
         b = self.battle
+        if b is None or self.waiting:
+            self.draw_waiting(dst)
+            return
         human = self.human_turn()
         b.draw(dst, show_aim=human and self.aim_mode() == 0)
         if human and self.aim_mode():
@@ -1006,7 +1083,8 @@ class GameScene:
             ui.text(dst, self.banner[1], (r.centerx, r.y + 58), 17, ACCENT, bold=True, anchor="midtop")
         elif self.turn_banner_t > 0 and b.phase == "aim":
             p = b.cur.player
-            ui.text(dst, "%s's turn" % p.name, (W // 2, 120), 30, p.color, bold=True, anchor="center", shadow=True)
+            label = "Your turn" if self.online is not None and self.control(b.cur) == "human" else "%s's turn" % p.name
+            ui.text(dst, label, (W // 2, 120), 30, p.color, bold=True, anchor="center", shadow=True)
         if b.phase == "over":
             self.draw_round_over(dst)
         if self.pause:
@@ -1059,7 +1137,7 @@ class GameScene:
         if p.team is not None:
             pygame.draw.circle(dst, TEAM_COLORS[p.team], (22, 21), 9, 2)
         ui.text(dst, p.name, (38, 9), 20, p.color, bold=True)
-        kind = "Human" if not p.is_ai else KINDS[p.kind]
+        kind = driver_label(p)
         if p.team is not None:
             kind = TEAM_NAMES[p.team] + " · " + kind
         ui.text(dst, kind, (272, 12), 12, INK_DIM, bold=True, anchor="topright")
@@ -1139,6 +1217,8 @@ class GameScene:
         # F: fire
         if b.phase == "aim" and p.is_ai:
             ui.text(dst, "thinking…", (1207, 33), 16, INK_DIM, anchor="center")
+        elif b.phase == "aim" and self.control(t) == "remote":
+            ui.text(dst, "their turn", (1207, 33), 16, INK_DIM, anchor="center")
         else:
             fb = ui.Button((1144, 10, 126, 46), "FIRE", "fire", primary=True, size=22, enabled=human)
             fb.draw(dst, mouse)
@@ -1157,7 +1237,7 @@ class GameScene:
         if human:
             hint = spec[2] + "     ←→ angle · ↑↓ power · Space fire · Tab weapon · Esc menu"
             ui.text(dst, hint, (W // 2, H - 10), 14, (246, 242, 230), anchor="midbottom", shadow=True)
-        elif b.phase == "flight" and not p.is_ai and any(q.kind == "guided" for q in b.projectiles):
+        elif b.phase == "flight" and self.control(t) == "human" and any(q.kind == "guided" for q in b.projectiles):
             ui.text(dst, "hold ← / → to steer the Kite", (W // 2, H - 10), 16, (160, 240, 210), bold=True,
                     anchor="midbottom", shadow=True)
 
@@ -1205,7 +1285,11 @@ class ShopScene:
         self.focus = 0
         if self.i >= len(self.humans):
             self.app.goto(self.game)
-            self.game.start_round()
+            if self.game.online is not None:
+                self.game.online.shop_done()
+                self.game.waiting = True    # the leader starts the round when all crews are done
+            else:
+                self.game.start_round()
 
     def handle(self, e):
         if self.pause:
@@ -1312,7 +1396,8 @@ class ShopScene:
             ui.text(dst, q.name, (cx + 18, cy), 15, INK, bold=True)
             ui.text(dst, "%d wins · %d kills" % (q.wins, q.kills), (cx + 124, cy + 1), 14, INK_DIM)
         last = len(self.humans) - 1 == self.i
-        db = ui.Button((W - 55 - 330, 666, 330, 82), "Start next round" if last else "Next shopper", "done",
+        label = ("Ready" if self.game.online is not None else "Start next round") if last else "Next shopper"
+        db = ui.Button((W - 55 - 330, 666, 330, 82), label, "done",
                        primary=True, size=22)
         db.focus = self.focus >= len(self.catalog)
         db.draw(dst, self.app.mouse)
@@ -1337,6 +1422,8 @@ class ScoreScene:
             ui.Button((0, 0, 200, 56), "Main Menu", "title"),
             ui.Button((0, 0, 140, 56), "Quit", "quit"),
         ]
+        if match.online is not None:     # online: no replay with the same crews from here
+            self.buttons = self.buttons[1:]
         self.new_entries = store.record_match(match)
         top = store.load_scores()
         self.record = any(e in top for e in self.new_entries)
@@ -1415,7 +1502,7 @@ class ScoreScene:
             ui.text(dst, str(i + 1), (r.x + 30, y + 6), 21, INK, bold=True)
             ui.draw_tank_icon(dst, r.x + 98, y + 32, p.color, 1.2, 50)
             ui.text(dst, p.name, (r.x + 130, y + 6), 20, p.color, bold=True)
-            drv = "Human" if not p.is_ai else KINDS[p.kind]
+            drv = driver_label(p)
             if p.team is not None:
                 drv = TEAM_NAMES[p.team] + " · " + drv
             ui.text(dst, drv, (r.x + 330, y + 9), 15, INK_DIM)
@@ -1430,3 +1517,354 @@ class ScoreScene:
             bx += b.rect.w + 20
             b.focus = i == self.focus
             b.draw(dst, self.app.mouse)
+
+
+# ====================================================================== online
+class OnlineScene:
+    """Play Online: host a game (you get a code) or join one with a code, then the lobby."""
+    MENU_ROWS = 5      # name, host, code, join, back
+
+    def __init__(self, app):
+        self.app = app
+        s = app.settings
+        if not s.get("online_name"):
+            s["online_name"] = online.default_name()
+            store.save_settings(s)
+        self.code = ""
+        self.focus = 1
+        self.editing = False         # typing the name
+        self.bg = make_background("Rust Canyon", np.random.default_rng(14), sun=False, tod="night")
+        self.dim = ui.dim_overlay((W, H), 140)
+        self.rows = []
+        self.lfocus = 0
+
+    @property
+    def session(self):
+        return self.app.online
+
+    @property
+    def text_active(self):
+        return self.editing or (self.state() == "menu" and self.focus == 2)
+
+    def state(self):
+        s = self.session
+        if s is None:
+            return "menu"
+        return {"connecting": "connecting", "lobby": "lobby"}.get(s.status, "error")
+
+    # -------------------------------------------------------------- actions
+    def host(self):
+        self.app.sound.play("click")
+        self.app.online = online.Session(self.app, net.make_code(), True, self.app.settings["online_name"])
+        self.lfocus = 0
+
+    def join(self, code=None):
+        code = net.clean_code(code if code is not None else self.code)
+        if len(code) != net.CODE_LEN:
+            self.app.sound.play("click")
+            return
+        self.code = code
+        self.app.sound.play("click")
+        self.app.online = online.Session(self.app, code, False, self.app.settings["online_name"])
+        self.lfocus = 0
+
+    def leave(self):
+        if self.session is not None:
+            self.session.close()
+            self.app.online = None
+        self.focus = 1
+
+    def back(self):
+        self.leave()
+        self.app.goto(TitleScene(self.app))
+
+    def lobby_rows(self):
+        s = self.session
+        return ["rounds", "style", "aim", "start", "leave"] if s and s.hosting else ["leave"]
+
+    def adjust(self, key, d):
+        s = self.session
+        c = s.cfg
+        if key == "rounds":
+            s.set_cfg(rounds=max(1, min(12, c["rounds"] + d)))
+        elif key == "style":
+            s.set_cfg(style=(c["style"] + d) % (len(STYLE_NAMES) + 1))
+        elif key == "aim":
+            s.set_cfg(aim=(c["aim"] + d) % len(AIM_HELP))
+        self.app.sound.play("click")
+
+    def lobby_act(self, key):
+        if key == "start":
+            if self.session.start():
+                self.app.sound.play("click")
+        elif key == "leave":
+            self.leave()
+        elif key in ("rounds", "style", "aim"):
+            self.adjust(key, 1)
+
+    # -------------------------------------------------------------- input
+    def handle(self, e):
+        st = self.state()
+        if st == "menu":
+            self.handle_menu(e)
+        elif st == "lobby":
+            self.handle_lobby(e)
+        elif e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE,
+                                                    pygame.K_KP_ENTER):
+            self.leave()
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for bid, rect in self.rows:
+                if rect.collidepoint(e.pos) and bid[0] == "leave":
+                    self.leave()
+
+    def handle_menu(self, e):
+        s = self.app.settings
+        if self.editing:
+            if e.type == pygame.KEYDOWN:
+                if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE, pygame.K_TAB):
+                    s["online_name"] = s["online_name"].strip() or online.default_name()
+                    store.save_settings(s)
+                    self.editing = False
+                elif e.key == pygame.K_BACKSPACE:
+                    s["online_name"] = s["online_name"][:-1]
+                elif e.unicode and e.unicode.isprintable() and len(s["online_name"]) < 12:
+                    s["online_name"] += e.unicode
+            elif e.type == pygame.MOUSEBUTTONDOWN:
+                s["online_name"] = s["online_name"].strip() or online.default_name()
+                store.save_settings(s)
+                self.editing = False
+            return
+        n = self.MENU_ROWS
+        if e.type == pygame.KEYDOWN:
+            k = e.key
+            if k == pygame.K_ESCAPE:
+                self.back()
+            elif k == pygame.K_UP:
+                self.focus = (self.focus - 1) % n
+            elif k in (pygame.K_DOWN, pygame.K_TAB):
+                self.focus = (self.focus + 1) % n
+            elif self.focus == 2 and k == pygame.K_BACKSPACE:
+                self.code = self.code[:-1]
+            elif self.focus == 2 and e.unicode and e.unicode.isalpha():
+                self.code = net.clean_code(self.code + e.unicode)
+                if len(self.code) == net.CODE_LEN:
+                    self.focus = 3
+            elif k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self.menu_act(["name", "host", "join", "join", "back"][self.focus])
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for bid, rect in self.rows:
+                if rect.collidepoint(e.pos):
+                    if bid[0] == "code":
+                        self.focus = 2
+                    else:
+                        self.menu_act(bid[0])
+                    break
+
+    def menu_act(self, key):
+        if key == "name":
+            self.focus = 0
+            self.editing = True
+        elif key == "host":
+            self.host()
+        elif key == "join":
+            self.join()
+        elif key == "back":
+            self.back()
+
+    def handle_lobby(self, e):
+        rows = self.lobby_rows()
+        self.lfocus = min(self.lfocus, len(rows) - 1)
+        if e.type == pygame.KEYDOWN:
+            k = e.key
+            if k == pygame.K_ESCAPE:
+                self.leave()
+            elif k == pygame.K_UP:
+                self.lfocus = (self.lfocus - 1) % len(rows)
+            elif k in (pygame.K_DOWN, pygame.K_TAB):
+                self.lfocus = (self.lfocus + 1) % len(rows)
+            elif k in (pygame.K_LEFT, pygame.K_RIGHT) and rows[self.lfocus] in ("rounds", "style", "aim"):
+                self.adjust(rows[self.lfocus], -1 if k == pygame.K_LEFT else 1)
+            elif k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self.lobby_act(rows[self.lfocus])
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            for bid, rect in self.rows:
+                if rect.collidepoint(e.pos):
+                    if bid[0] == "adj":
+                        key = rows[bid[1]]
+                        self.lfocus = bid[1]
+                        self.adjust(key, bid[2])
+                    else:
+                        self.lobby_act(bid[0])
+                    break
+
+    def update(self, dt):
+        pass
+
+    # -------------------------------------------------------------- draw
+    def draw(self, dst):
+        self.rows = []
+        dst.blit(self.bg, (0, 0))
+        dst.blit(self.dim, (0, 0))
+        st = self.state()
+        if st == "menu":
+            self.draw_menu(dst)
+        elif st == "lobby":
+            self.draw_lobby(dst)
+        else:
+            self.draw_status(dst, st)
+        ui.text(dst, "relay " + net.relay_url(), (W // 2, H - 14), 12, (120, 126, 146), anchor="midbottom")
+
+    def draw_menu(self, dst):
+        mouse = self.app.mouse
+        ui.text(dst, "Play Online", (90, 36), 42, INK, serif=True)
+        ui.text(dst, "Play anyone who has Craterline, on any network. Nobody opens a port.", (92, 94), 16, INK_DIM)
+        # name
+        r = pygame.Rect(90, 140, 520, 58)
+        focus = self.focus == 0
+        ui.panel(dst, r, PANEL_HI if focus else PANEL, ACCENT if focus else EDGE, 10, 2 if focus else 1)
+        ui.text(dst, "Your name", (r.x + 20, r.centery), 17, INK_DIM, bold=True, anchor="midleft")
+        nr = pygame.Rect(r.x + 200, r.y + 10, 300, 38)
+        if self.editing or nr.collidepoint(mouse):
+            pygame.draw.rect(dst, (12, 14, 22) if self.editing else (40, 46, 66), nr, border_radius=6)
+        if self.editing:
+            pygame.draw.rect(dst, ACCENT, nr, 1, border_radius=6)
+        name = self.app.settings["online_name"] + ("▌" if self.editing and int(time.time() * 2) % 2 == 0 else "")
+        ui.text(dst, name, (nr.x + 10, nr.centery), 20, INK, bold=True, anchor="midleft")
+        self.rows.append((("name",), r))
+        # host
+        hb = ui.Button((90, 226, 520, 60), "Host a game", "host", primary=True, size=22)
+        hb.focus = self.focus == 1
+        hb.draw(dst, mouse)
+        self.rows.append((("host",), hb.rect))
+        ui.text(dst, "You get a 6-letter code to give the others.", (100, 296), 14, INK_DIM)
+        # code
+        r = pygame.Rect(90, 340, 520, 84)
+        focus = self.focus == 2
+        ui.panel(dst, r, PANEL_HI if focus else PANEL, ACCENT if focus else EDGE, 10, 2 if focus else 1)
+        ui.text(dst, "Join with a code", (r.x + 20, r.y + 12), 15, INK_DIM, bold=True)
+        for i in range(net.CODE_LEN):
+            box = pygame.Rect(r.x + 200 + i * 50, r.y + 16, 42, 52)
+            pygame.draw.rect(dst, (12, 14, 22), box, border_radius=6)
+            edge = ACCENT if focus and i == len(self.code) else EDGE
+            pygame.draw.rect(dst, edge, box, 1, border_radius=6)
+            if i < len(self.code):
+                ui.text(dst, self.code[i], box.center, 28, INK, bold=True, anchor="center")
+        ui.text(dst, "type the letters", (r.x + 20, r.y + 50), 13, (120, 126, 146))
+        self.rows.append((("code",), r))
+        jb = ui.Button((90, 440, 520, 54), "Join", "join", primary=len(self.code) == net.CODE_LEN, size=20)
+        jb.focus = self.focus == 3
+        jb.draw(dst, mouse)
+        self.rows.append((("join",), jb.rect))
+        bb = ui.Button((90, H - 110, 160, 54), "Back", "back")
+        bb.focus = self.focus == 4
+        bb.draw(dst, mouse)
+        self.rows.append((("back",), bb.rect))
+        # how it works
+        hr = pygame.Rect(680, 140, 510, 354)
+        ui.panel(dst, hr, PANEL, EDGE, 10)
+        ui.text(dst, "HOW IT WORKS", (hr.x + 20, hr.y + 16), 13, ACCENT, bold=True)
+        tips = ["One player hosts and reads out the code.",
+                "The others choose Join and type it in.",
+                "The host sets rounds and ground, then starts.",
+                "Each crew aims on its own screen; every shot",
+                "plays out on all screens.",
+                "Shop between rounds at the same time.",
+                "If someone leaves, the computer takes over",
+                "their tank.",
+                "Games pass through a small relay that",
+                "stores nothing. Up to 6 crews."]
+        y = hr.y + 50
+        for s in tips:
+            cont = s[0].islower() or s in ("plays out on all screens.", "their tank.")
+            ui.text(dst, ("    " if cont else "·  ") + s, (hr.x + 20, y), 15, INK)
+            y += 28
+        ui.text(dst, "↑↓ choose · Enter select · Esc back", (90, H - 30), 14, INK_DIM, anchor="midleft")
+
+    def draw_lobby(self, dst):
+        s = self.session
+        mouse = self.app.mouse
+        rows = self.lobby_rows()
+        self.lfocus = min(self.lfocus, len(rows) - 1)
+        ui.text(dst, "Lobby", (90, 36), 42, INK, serif=True)
+        ui.text(dst, "Everyone in this game sees this screen.", (92, 94), 16, INK_DIM)
+        cr = pygame.Rect(90, 136, 520, 150)
+        ui.panel(dst, cr, PANEL, ACCENT_DK, 12, 2)
+        ui.text(dst, "GAME CODE", (cr.x + 20, cr.y + 16), 13, ACCENT, bold=True)
+        for i, ch in enumerate(s.code):
+            ui.text(dst, ch, (cr.x + 52 + i * 70, cr.y + 76), 60, INK, bold=True, anchor="center")
+        ui.text(dst, "Others choose Play Online → Join and type this code.", (cr.x + 20, cr.y + 120), 14, INK_DIM)
+        c = s.cfg
+        style = "Random" if c["style"] == 0 else STYLE_NAMES[c["style"] - 1]
+        vals = {"rounds": ("Rounds", str(c["rounds"])), "style": ("Ground", style), "aim": ("Aim help", AIM_HELP[c["aim"]])}
+        crews = s.crews()
+        if s.hosting:
+            for i, key in enumerate(("rounds", "style", "aim")):
+                stepper(dst, mouse, self.rows, i, rows[self.lfocus] == key, vals[key][0], vals[key][1],
+                        306 + i * 64, w=520)
+            if len(crews) < 2:
+                note = "Waiting for others to join…"
+            elif len(crews) > online.MAX_CREWS:
+                note = "Six crews at most: someone has to leave."
+            else:
+                note = "Start when everyone is in."
+            ui.text(dst, note, (100, 512), 15, INK_DIM)
+        else:
+            r = pygame.Rect(90, 306, 520, 180)
+            ui.panel(dst, r, PANEL, EDGE, 10)
+            for i, key in enumerate(("rounds", "style", "aim")):
+                ui.text(dst, vals[key][0], (r.x + 20, r.y + 22 + i * 40), 17, INK_DIM, bold=True)
+                ui.text(dst, vals[key][1], (r.right - 20, r.y + 22 + i * 40), 18, INK, bold=True, anchor="topright")
+            host = s.host_name()
+            ui.text(dst, ("Waiting for %s to start…" % host) if host else "Waiting for the host…",
+                    (r.x + 20, r.bottom - 36), 15, ACCENT)
+        # crews
+        pr = pygame.Rect(680, 136, 510, 74 + 66 * max(1, len(crews)))
+        ui.panel(dst, pr, PANEL, EDGE, 12)
+        ui.text(dst, "CREWS", (pr.x + 20, pr.y + 18), 13, ACCENT, bold=True)
+        ui.text(dst, "%d of %d" % (len(crews), online.MAX_CREWS), (pr.right - 20, pr.y + 18), 13, INK_DIM,
+                bold=True, anchor="topright")
+        for i, (pid, name, host) in enumerate(crews):
+            y = pr.y + 50 + i * 66
+            col = PLAYER_COLORS[i % len(PLAYER_COLORS)][0] if i < online.MAX_CREWS else INK_DIM
+            ui.draw_tank_icon(dst, pr.x + 50, y + 44, col, 1.4, 50)
+            ui.text(dst, name, (pr.x + 92, y + 12), 20, col, bold=True)
+            tags = []
+            if pid == s.me:
+                tags.append("you")
+            if host:
+                tags.append("host")
+            if tags:
+                ui.text(dst, " · ".join(tags), (pr.right - 20, y + 16), 14, INK_DIM, bold=True, anchor="topright")
+        # buttons
+        lb = ui.Button((W - 90 - 260 - 180, H - 92, 160, 58), "Leave", "leave")
+        lb.focus = rows[self.lfocus] == "leave"
+        lb.draw(dst, mouse)
+        self.rows.append((("leave",), lb.rect))
+        if s.hosting:
+            sb = ui.Button((W - 90 - 260, H - 92, 260, 58), "Start Battle", "start", primary=True, size=22,
+                           enabled=s.can_start())
+            sb.focus = rows[self.lfocus] == "start"
+            sb.draw(dst, mouse)
+            self.rows.append((("start",), sb.rect))
+        ui.text(dst, "↑↓ choose · ←→ change · Enter select · Esc leave", (90, H - 62), 14, INK_DIM, anchor="midleft")
+
+    def draw_status(self, dst, st):
+        s = self.session
+        r = pygame.Rect(0, 0, 640, 220)
+        r.center = (W // 2, H // 2 - 40)
+        ui.panel(dst, r, PANEL, ACCENT_DK, 14, 2)
+        if st == "connecting":
+            dots = "." * (1 + int(time.time() * 3) % 3)
+            ui.text(dst, "Connecting" + dots, (r.centerx, r.y + 34), 32, INK, anchor="midtop", serif=True)
+            ui.text(dst, "game %s" % s.code, (r.centerx, r.y + 90), 18, ACCENT, bold=True, anchor="midtop")
+            label = "Cancel"
+        else:
+            ui.text(dst, "Not connected", (r.centerx, r.y + 34), 32, INK, anchor="midtop", serif=True)
+            for i, line in enumerate(ui.wrap(s.error or "The connection closed.", 17, r.w - 60)[:2]):
+                ui.text(dst, line, (r.centerx, r.y + 88 + i * 24), 17, BAD, anchor="midtop")
+            label = "Back"
+        b = ui.Button((0, 0, 200, 50), label, "leave", primary=True)
+        b.rect.midbottom = (r.centerx, r.bottom - 20)
+        b.focus = True
+        b.draw(dst, self.app.mouse)
+        self.rows.append((("leave",), b.rect))

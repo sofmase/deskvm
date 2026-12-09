@@ -33,6 +33,9 @@ class Player:
         self.wins = self.kills = self.damage = self.deaths = 0
         self.cheat_unlimited = False  # self-test only
         self.god = False
+        self.peer = None            # online: the player's id at the relay
+        self.remote = False         # online: played on another machine
+        self.dropped = False        # online: left the game; the computer plays the seat
 
     @property
     def is_ai(self):
@@ -69,6 +72,7 @@ class Match:
         self.history = []
         self.flags = {}
         self.cheat_rounds = set()
+        self.online = None          # online.Session for a game over the relay
 
     def standings(self):
         return sorted(self.players, key=lambda p: (-p.wins, -p.kills, -p.damage, p.idx))
@@ -211,6 +215,7 @@ class Battle:
         self.drill_snd_t = 0.0
         self.fire_snd_t = 0.0
         self.deflections = 0
+        self.sync = None            # online.Session: owns turn ends and sees every shot
         self.weather = weather
         self._flakes = None
         self.drops = []
@@ -367,6 +372,8 @@ class Battle:
         if self.phase != "aim":
             return False
         t = self.cur
+        if self.sync is not None:
+            self.sync.fired(self, t)
         key = t.weapon if t.player.has(t.weapon) else "pebble"
         t.player.use(key)
         spec = WEAPON_BY_KEY[key]
@@ -776,15 +783,27 @@ class Battle:
     def sides_alive(self):
         return {self.side(t) for t in self.tanks if t.alive}
 
-    def next_turn(self):
+    def finish_turn(self):
+        if len(self.sides_alive()) <= 1 or self.turns >= TURN_CAP:
+            self.end_round()
+        else:
+            self.next_turn()
+
+    def next_turn(self, cur=None, wind=None):
+        """Pass the turn on. Online, the shooter's machine decided cur (tank index) and wind."""
         n = len(self.tanks)
-        i = self.tanks.index(self.cur)
-        for k in range(1, n + 1):
-            c = self.tanks[(i + k) % n]
-            if c.alive:
-                self.cur = c
-                break
-        if self.prng.random() < 0.15:
+        if cur is not None:
+            self.cur = self.tanks[cur]
+        else:
+            i = self.tanks.index(self.cur)
+            for k in range(1, n + 1):
+                c = self.tanks[(i + k) % n]
+                if c.alive:
+                    self.cur = c
+                    break
+        if wind is not None:
+            self.wind = float(wind)
+        elif self.prng.random() < 0.15:
             self.wind = float(self.prng.randint(-MAX_WIND, MAX_WIND))
         else:
             self.wind = float(max(-MAX_WIND, min(MAX_WIND, round(self.wind + self.prng.uniform(-3, 3)))))
@@ -880,10 +899,10 @@ class Battle:
             self.settle_t += dt
             if (not moving and not tanks_moving and not self.pending and not self.projectiles
                     and not self.fires and self.settle_t > (0.15 if self.fast else 0.55)):
-                if len(self.sides_alive()) <= 1 or self.turns >= TURN_CAP:
-                    self.end_round()
+                if self.sync is None:
+                    self.finish_turn()
                 else:
-                    self.next_turn()
+                    self.sync.settled(self)     # sends or waits for the shooter's result
         elif self.phase == "over":
             self.over_t += dt
 

@@ -1,0 +1,14 @@
+{
+  "name": "craterline-relay",
+  "private": true,
+  "description": "WebSocket relay for Craterline online games: one Durable Object per game code.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}
