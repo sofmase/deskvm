@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Craterline arsenal and ranges**: four new weapons, shared starting
+  ammo, an in-battle weapon gallery, impact feedback, and three target courses.
 - `done (2026-12-10)` **Craterline Quick Launch and sound**: open the game as a Mac
   window, keep the Teams layout fixed, and verify guest audio output.
 - `done (2026-12-10)` **Debian desktop and Quick Launch**: dedicated Quick Launch submenu, one
@@ -409,6 +411,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Craterline arsenal and target ranges** (`5b73f8e`, `9e0f6d6`, `bea2161`): Comet dives at
+  the apex, Echo Bell bursts twice, Faultline cuts a trench, and Prism Ward shields friendly
+  crews. The selectable weapon chip displays the equipped icon and opens the Arsenal with E.
+  Arrows or hover preview the focus, Enter or click equips, and the aim guide previews Comet
+  and Needle Beam using their flight logic. Added damage and shield cues, shot results, three
+  target courses, and a four-row Supply Depot. Verified the four-round game self-test, nine
+  focused weapon tests, six current-version relay scenarios covering 538 matched turn states,
+  and an older client as host and joiner covering 26 matched turn states with classic ammo.
+  Apple silicon QA checked Quick Launch, the picker, a Comet shot, and stereo output at the
+  guest VirtIO sink. The Mac's physical speakers were not measured.
 - **Craterline Quick Launch** (`04a1820`, `21a60bf`): open Craterline in a Mac window with
   VMs → Quick Launch. Create the Debian Quick Apps VM when necessary and hold its game launch
   until the bundle's version is installed. Render the title before building the demo and start
