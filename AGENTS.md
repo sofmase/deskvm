@@ -86,7 +86,15 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   compositing and animations are off for that reason.
 - **Mac keyboard**: ⌘ arrives in the guest as Meta, so ⌘V opened Klipper instead of pasting.
   The guest swaps Win and Ctrl (`ctrl:swap_lwin_lctl`).
-- **Sound**: Ubuntu's cloud kernel has no `virtio_snd`; install `linux-image-generic`.
+- **Sound**: VirtIO sound needs a driver for the exact running kernel, then a real PipeWire
+  sink. `/proc/asound/cards` must show `virtio-snd`; `wpctl status -n` should show a real
+  default instead of `auto_null`. Ubuntu cloud's `linux-virtual` omits the driver. Install
+  `linux-image-generic` in the retryable desktop transaction: cloud-init can mark a
+  once-per-instance package module as run even when provisioning stops partway through.
+  `linux-modules-extra-$(uname -r)` plus `modprobe virtio_snd` repairs a running Ubuntu guest.
+  Fedora's ARM64 `kernel-modules` contains the driver. If its exact package has aged out of the
+  mirror, install the current complete kernel before the first reboot. For prebuilt Debian,
+  check that the installed ARM64 kernel has the module and that PipeWire and WirePlumber are present.
 - **Clones on user networking keep the MAC**: the guest's netplan matches on it.
 - **Suspend** needs free Mac disk space of about memory + 1 GB; deskvm refuses otherwise.
 - **objc2**: callbacks can fire while an object is still being built (`windowDidResize` during
@@ -316,6 +324,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   is not tested by tools (the security policy blocks pbcopy; do not work around it).
 
 ### Guest
+- `done (2026-12-09)` **Sound on existing Ubuntu VMs**: repair the active guest's missing VirtIO
+  audio module and include the kernel dependencies in the retryable installer.
 - `done (2026-12-09)` **First install visible**: progress in the VM window's status bar ("Installing
   the desktop… 6 min (step: setting up packages, 812 of 1530, 58%)"), sidebar, header, Overview
   ("First setup" bar + last output line), `deskvm status`; overlay over the console with spinner
@@ -385,6 +395,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **VirtIO sound recovery** (`13f1667`): the Apple silicon MacBook Air's Ubuntu guest had a
+  VirtIO audio device but no driver after a partial cloud-init run. Installed its signed
+  matching package and loaded the module without restarting. The game's existing stream moved
+  from Dummy Output to the real 48 kHz stereo PCM device and its hardware pointer advanced.
+  Ubuntu's installer now retries the generic kernel and PipeWire packages with the desktop.
+  Fedora retries with the current complete kernel when it cannot install the running
+  kernel's sound modules. The Mac monitor checks existing guests after setup and can install
+  the running kernel's module on Ubuntu and Fedora. Verified the signed build, 17 Rust tests,
+  six mock audio recovery cases, and the Fedora ARM64 module in the official package header.
+  Physical speaker output and a fresh Fedora boot were not tested.
 - **Craterline practice and menu layout** (`e601f20`): keep selector values between their arrows,
   preview terrain in setup and practice with three targets, wind controls, full aim arc and last
   shot recall. Precompute background gradients and vectorize dirt settling. Verified the menu
