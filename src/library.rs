@@ -2591,6 +2591,7 @@ impl Manager {
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
+            "appstats" => apps::stats_text(),
             "mode" => match line.split_whitespace().nth(2) {
                 Some(m @ ("apps" | "desktop")) => {
                     apps::set_mode(&name, m == "apps", self.mtm());

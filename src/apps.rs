@@ -164,11 +164,37 @@ fn new_surface(w: usize, h: usize) -> Option<Surface> {
     unsafe { IOSurfaceRef::new(dict) }.map(Surface)
 }
 
-/// The surface of one window on the reader thread.
+/// Frame statistics: received/shown frames, bytes, time spent writing surfaces (µs).
+static STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+fn stat(i: usize, v: u64) {
+    STATS[i].fetch_add(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Take and reset the statistics: (received, shown, bytes, write µs, skipped).
+pub(crate) fn take_stats() -> [u64; 5] {
+    std::array::from_fn(|i| STATS[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The surfaces of one window on the reader thread: two, used in turn, so the layer always gets
+/// a different object to show (Core Animation then redraws for sure) and the one on screen is not
+/// written while it is shown. `carry` is the previous frame's damage, not yet in the back one.
 struct Pixels {
     w: usize,
     h: usize,
-    surface: Surface,
+    surfaces: [Surface; 2],
+    back: usize,
+    carry: Vec<(usize, usize, usize, usize)>,
+}
+
+/// Copy rectangles (pixels) from one locked surface to another of the same size.
+unsafe fn copy_rects(from: &IOSurfaceRef, to: &IOSurfaceRef, rects: &[(usize, usize, usize, usize)]) {
+    let (fs, ts) = (from.bytes_per_row(), to.bytes_per_row());
+    let (fb, tb) = (from.base_address().as_ptr() as *const u8, to.base_address().as_ptr() as *mut u8);
+    for &(x, y, w, h) in rects {
+        for row in y..y + h {
+            unsafe { std::ptr::copy_nonoverlapping(fb.add(row * fs + x * 4), tb.add(row * ts + x * 4), w * 4) };
+        }
+    }
 }
 
 fn reader(conn: u64, mut stream: std::fs::File) {
@@ -212,12 +238,24 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                     continue;
                 }
                 if pixels.get(&id).is_none_or(|p| p.w != bw || p.h != bh) {
-                    let Some(surface) = new_surface(bw, bh) else { continue };
-                    pixels.insert(id, Pixels { w: bw, h: bh, surface });
+                    let (Some(a), Some(b)) = (new_surface(bw, bh), new_surface(bw, bh)) else { continue };
+                    pixels.insert(id, Pixels { w: bw, h: bh, surfaces: [a, b], back: 0, carry: Vec::new() });
                 }
-                let p = &pixels[&id];
-                let sf = &p.surface.0;
+                let p = pixels.get_mut(&id).unwrap();
+                let sf = &p.surfaces[p.back].0;
+                let front = &p.surfaces[1 - p.back].0;
+                let t0 = Instant::now();
+                stat(0, 1);
+                stat(2, body.len() as u64);
                 unsafe { sf.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
+                if !p.carry.is_empty() {
+                    unsafe {
+                        front.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                        copy_rects(front, sf, &p.carry);
+                        front.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                    }
+                }
+                let mut damage = Vec::with_capacity(n as usize);
                 let stride = sf.bytes_per_row();
                 let base = sf.base_address().as_ptr() as *mut u8;
                 for _ in 0..n {
@@ -230,6 +268,7 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                     r.0 = rest;
                     // Clip to the buffer; a rect past the edge would be a guest bug.
                     let cw = w.min(bw.saturating_sub(x));
+                    damage.push((x, y, cw, h.min(bh.saturating_sub(y))));
                     for row in 0..h.min(bh.saturating_sub(y)) {
                         let src = &data[row * w * 4..row * w * 4 + cw * 4];
                         // SAFETY: (x + cw, y + row) is inside the surface, which is locked.
@@ -237,7 +276,12 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                     }
                 }
                 unsafe { sf.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
-                if LATEST.lock().unwrap().insert((conn, id), p.surface.clone()).is_some() {
+                stat(3, t0.elapsed().as_micros() as u64);
+                let shown = p.surfaces[p.back].clone();
+                p.carry = damage;
+                p.back = 1 - p.back;
+                if LATEST.lock().unwrap().insert((conn, id), shown).is_some() {
+                    stat(4, 1);
                     continue; // the main thread has not shown the previous one yet
                 }
                 Msg::Image { id }
@@ -343,6 +387,7 @@ fn on_main(conn: u64, msg: Msg) {
             Msg::Image { id } => {
                 let surface = LATEST.lock().unwrap().remove(&(conn, id));
                 if let (Some(v), Some(surface)) = (c.windows.get(&id), surface) {
+                    stat(1, 1);
                     v.show_surface(&surface.0);
                 }
             }
@@ -860,14 +905,8 @@ impl AppView {
             let layer: *mut AnyObject = msg_send![self, layer];
             let Some(layer) = layer.as_ref() else { return };
             let _: () = msg_send![layer, setContentsScale: self.window().backingScaleFactor()];
-            let cur: *const AnyObject = msg_send![layer, contents];
             let obj = surface as *const IOSurfaceRef as *const AnyObject;
-            if std::ptr::eq(cur, obj) && layer.class().responds_to(sel!(setContentsChanged)) {
-                // Same surface, new pixels: tell Core Animation to pick them up.
-                let _: () = msg_send![layer, setContentsChanged];
-            } else {
-                let _: () = msg_send![layer, setContents: obj];
-            }
+            let _: () = msg_send![layer, setContents: obj];
         }
     }
 
@@ -1556,4 +1595,20 @@ pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
     let mut out = String::new();
     walk(&menu, 0, &mut out);
     out
+}
+
+/// `appstats`: frames per second over the last interval (call twice, N seconds apart).
+pub(crate) fn stats_text() -> String {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let secs = LAST.lock().unwrap().replace(now).map(|t| (now - t).as_secs_f64()).unwrap_or(1.0).max(0.001);
+    let [rx, shown, bytes, us, skipped] = take_stats();
+    format!(
+        "{:.1} s: received {:.1}/s, shown {:.1}/s, skipped {skipped}, {:.1} MB/s, write {:.2} ms/frame\n",
+        secs,
+        rx as f64 / secs,
+        shown as f64 / secs,
+        bytes as f64 / secs / 1e6,
+        if rx > 0 { us as f64 / rx as f64 / 1000.0 } else { 0.0 }
+    )
 }
