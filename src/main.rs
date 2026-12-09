@@ -46,6 +46,7 @@ use objc2_foundation::{
     NSFileHandle, NSString, NSTimer, NSURL,
 };
 use objc2_virtualization::*;
+use sha_crypt::{PasswordHasher, ShaCrypt};
 
 const BAR_HEIGHT: f64 = 40.0;
 const FEDORA_URL: &str =
@@ -258,7 +259,7 @@ fn file_url(p: &Path) -> Retained<NSURL> {
 
 // ================================================================ creating a VM
 
-/// Progress of VMs being created, shown in the manager ("downloading…", "error: …").
+/// Progress of VMs being created, shown in the manager.
 static PREPARING: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 fn set_progress(name: &str, msg: &str) {
@@ -689,6 +690,25 @@ power_state:
     (user_data, meta, net)
 }
 
+fn guest_password_hash() -> Result<sha_crypt::PasswordHash, String> {
+    // Twelve bytes encode to 16 characters, the maximum SHA-crypt salt Linux accepts.
+    let mut salt = [0; 12];
+    getrandom::fill(&mut salt).map_err(|e| format!("could not generate the guest password salt: {e}"))?;
+    ShaCrypt::SHA512
+        .hash_password_with_salt(b"linux", &salt)
+        .map_err(|e| format!("could not generate the guest password hash: {e}"))
+}
+
+#[cfg(test)]
+#[test]
+fn guest_password_hash_uses_linux_compatible_salt() {
+    let hash = guest_password_hash().unwrap();
+    let fields: Vec<_> = hash.as_str().split('$').collect();
+    assert_eq!(&fields[..3], &["", "6", "rounds=5000"]);
+    assert_eq!(fields[3].len(), 16);
+    assert_ne!(hash.as_str(), guest_password_hash().unwrap().as_str());
+}
+
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
     let distro = if distro.eq_ignore_ascii_case("fedora") { "fedora" } else { "ubuntu" };
     // KDE Plasma on Wayland only: Apps mode mirrors KWin's windows, and deskvm has no X11.
@@ -744,8 +764,8 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             .arg("-f")
             .arg(dir.join("ssh_key")))?;
         let pubkey = std::fs::read_to_string(dir.join("ssh_key.pub")).map_err(|e| e.to_string())?;
-        let pw_hash = run(Command::new("openssl").args(["passwd", "-6", "linux"]))?;
-        let (user_data, meta, net) = cloud_init(&cfg, desktop, pubkey.trim(), pw_hash.trim());
+        let pw_hash = guest_password_hash()?;
+        let (user_data, meta, net) = cloud_init(&cfg, desktop, pubkey.trim(), pw_hash.as_str());
         let seed_dir = dir.join(".seed");
         std::fs::create_dir_all(&seed_dir).map_err(|e| e.to_string())?;
         std::fs::write(seed_dir.join("user-data"), user_data).map_err(|e| e.to_string())?;
@@ -771,15 +791,10 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
         }
         Ok(())
     })();
-    match &result {
-        Ok(()) => {
-            PREPARING.lock().unwrap().remove(name);
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            set_progress(name, &format!("error: {e}"));
-        }
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
     }
+    PREPARING.lock().unwrap().remove(name);
     result
 }
 
