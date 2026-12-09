@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Craterline Quick Launch and sound**: open the game as a Mac
+  window, keep the Teams layout fixed, and verify guest audio output.
 - `done (2026-12-10)` **Debian desktop and Quick Launch**: dedicated Quick Launch submenu, one
   Open app list per VM, and a small desktop launcher for Show Desktop.
 - `done (2026-12-09)` **Template disk cache**: prepare a reusable raw Debian base disk and use
@@ -407,6 +409,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Craterline Quick Launch** (`04a1820`, `21a60bf`): open Craterline in a Mac window with
+  VMs → Quick Launch. Create the Debian Quick Apps VM when necessary and hold its game launch
+  until the bundle's version is installed. Render the title before building the demo and start
+  the audio mixer on the first effect. The Teams value fits between the drawn arrows, and M
+  shows the game mute state. Verified from an empty VM root on Apple silicon: 21.94 s to the
+  first rendered game window, 0.48 s to reopen it on the running VM, Teams screenshot, Practice
+  input, and nonzero 48 kHz stereo PCM captured at the game VM's active VirtIO output. Also
+  verified all 20 Rust tests, the four-round offline game suite, a two-player loopback round,
+  and the developer DMG checksum. Physical speaker output was not measured.
 - **Default Cloudflare WARP and Debian desktop** (`a6a48ad`): new VMs detect the bundled
   `deskvm-net`; migrate existing macOS NAT VMs from Network while preserving their guest
   address and disk. WARP DNS handles all record types through the tunnel, and external ICMP
