@@ -261,7 +261,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-09)` Menu-bar icon menu (also the **VMs** menu in the menu bar): every VM; stopped →
   Start; running → mode, Show window, Apps mode switch, Shut down, Open app ▸ (guest programs);
   Open deskvm…. Control command `menu` prints it as text (verified).
-- `todo` Templates gallery (other distros).
+- `on hold` Templates gallery (other distros): the owner did not ask for more distros (a Debian 13
+  attempt was dropped on 2026-12-09: "apps mode should be perfect and thats it"). Ask first.
 - `done (2026-12-09)` **Export / import**: ⋯ → Export… (stopped VMs), New VM → Import…, CLI
   `deskvm export NAME FILE.deskvm` / `deskvm import FILE.deskvm [NAME]`. Apple Archive (`aa`,
   LZFSE) of disk, efi-vars, ssh key, machine-id and vm.conf with the private network cleared
@@ -349,7 +350,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
   network, disk growth, Plasma session, scale 2, resize follows the window, sound, Craterline.
 - `todo` Clipboard Mac ↔ guest in Desktop mode too (the Apps-mode agent carries it in Apps
-  mode); more distros (Debian, Arch), KDE on Wayland only.
+  mode). More distros: on hold, the owner decides.
 - `done (2026-12-08)` Craterline, an original artillery game, installed in the ubuntu VM
   (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
   installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
