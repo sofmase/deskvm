@@ -1106,6 +1106,8 @@ impl App {
         w.a_hints = hints;
         w.a_size = (i.client[2], i.client[3]);
         w.size_check = None;
+        w.cfgs = 0; // a new host window has sent no Configure yet
+        w.min_sent = false;
         w.in_flight = false;
         w.retries = 0;
         let mut st = Store::new(scale);

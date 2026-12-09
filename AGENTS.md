@@ -48,7 +48,8 @@ does not render when the window is on an asleep or secondary display, so prefer 
 Apps mode: `apps NAME` (mirrored windows with frame), `appstats`, `point NAME WINDOW X Y` (move the guest
 pointer in an app window, as the mouse would), `click`/`rclick NAME WINDOW X Y`, `key NAME WINDOW
 EVDEV...` (a chord: pressed in order, released in reverse), `close NAME WINDOW`, `wresize NAME
-WINDOW W H` (as dragging the edge), `cursor NAME` (the guest cursor as
+WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
+`.app-NAME-WINDOW.png`, in points), `cursor NAME` (the guest cursor as
 `.cursor-NAME.png` with size and hot spot), `clipcheck TOKEN`.
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
@@ -392,7 +393,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   kept its size and stretched the picture (seen once: a shrink KWin did not apply). New
   WindowSize (type 11) with a Configure count so stale reports are dropped. Verified on the
   Fedora test VM: a KWin-side resize to 640x420 frame → Mac 640x392, top-left kept; 5 rapid Mac
-  resizes end at the last one, no stray reports; grow/shrink cycles 6/6. Also checked with the
+  resizes end at the last one, no stray reports; grow/shrink cycles 6/6. After a reconnect the guest kept its Configure count while the new Mac
+  window started at 0, so reports were dropped (Firefox shown 1280x754 of 843): the count now
+  resets on announce; a window grown by the guest is kept on screen. Also checked with the
   new hooks: right-click menu as a child window at the click point, Configure dialog (Ctrl+Shift+,)
   centred and key, closed by Escape and by close request, second Konsole window cascaded and
   key, guest-side close removes the Mac window.

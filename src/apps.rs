@@ -995,6 +995,41 @@ impl AppView {
         w.setFrame_display(w.frameRectForContentRect(content), true);
     }
 
+    /// Test hook: the picture this window shows, as a PNG (half size: points, not pixels).
+    fn surface_png(&self, path: &std::path::Path) -> String {
+        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
+        unsafe {
+            let layer: *mut AnyObject = msg_send![self, layer];
+            let Some(layer) = layer.as_ref() else { return "no layer\n".into() };
+            let cur: *const IOSurfaceRef = msg_send![layer, contents];
+            let Some(sf) = cur.as_ref() else { return "no surface\n".into() };
+            sf.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            let (w, h, stride) = (sf.width(), sf.height(), sf.bytes_per_row());
+            let (ow, oh) = (w / 2, h / 2);
+            let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), ow as isize, oh as isize, 8, 4, true, false, NSDeviceRGBColorSpace, (ow * 4) as isize, 32,
+            );
+            let Some(rep) = rep else {
+                sf.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+                return "no bitmap\n".into();
+            };
+            let base = sf.base_address().as_ptr() as *const u8;
+            let dst = std::slice::from_raw_parts_mut(rep.bitmapData(), ow * oh * 4);
+            for y in 0..oh {
+                for x in 0..ow {
+                    let p = base.add(y * 2 * stride + x * 2 * 4);
+                    let d = &mut dst[(y * ow + x) * 4..][..4];
+                    d.copy_from_slice(&[*p.add(2), *p.add(1), *p, *p.add(3)]);
+                }
+            }
+            sf.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            let props = objc2_foundation::NSDictionary::new();
+            let png = rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props);
+            let ok = png.is_some_and(|d| d.writeToFile_atomically(&objc2_foundation::NSString::from_str(&path.to_string_lossy()), true));
+            if ok { format!("{} ({ow}x{oh})\n", path.display()) } else { "could not write\n".into() }
+        }
+    }
+
     /// "surface WxH px, N% non-black" for `apps` (checks that frames arrive without a screen).
     fn surface_info(&self) -> String {
         unsafe {
@@ -1056,7 +1091,18 @@ impl AppView {
         let top = cur.origin.y + cur.size.height;
         let (cw, ch) = (size.0 as f64, size.1 as f64);
         let content = NSRect::new(NSPoint::new(cur.origin.x, top - ch), NSSize::new(cw, ch));
-        w.setFrame_display(w.frameRectForContentRect(content), true);
+        let mut f = w.frameRectForContentRect(content);
+        // Grown past the screen's edge (below the Dock, off the right side): move it back in.
+        if let Some(vis) = w.screen().map(|s| s.visibleFrame()) {
+            if f.origin.y < vis.origin.y {
+                // Bottom on the Dock's edge; a window taller than the screen keeps its title bar.
+                f.origin.y = if f.size.height <= vis.size.height { vis.origin.y } else { vis.origin.y + vis.size.height - f.size.height };
+            }
+            if f.origin.x + f.size.width > vis.origin.x + vis.size.width {
+                f.origin.x = (vis.origin.x + vis.size.width - f.size.width).max(vis.origin.x);
+            }
+        }
+        w.setFrame_display(f, true);
         vm_log_name(&self.ivars().vm, &format!("app window {}: guest size {}x{}", self.ivars().id, size.0, size.1));
     }
 
@@ -1369,6 +1415,18 @@ pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
     let Some(v) = v else { return format!("{name}: no app window {id}\n") };
     v.window().setContentSize(NSSize::new(w, h));
     format!("{name}: window {id} resized to {w}x{h}\n")
+}
+
+/// Test hook: app window `id`'s picture as a PNG at `path`.
+pub(crate) fn test_png(name: &str, id: u32, path: &std::path::Path) -> String {
+    let v = STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|i| s.conns.get(i)).and_then(|c| c.windows.get(&id).cloned())
+    });
+    match v {
+        Some(v) => v.surface_png(path),
+        None => format!("{name}: no app window {id}\n"),
+    }
 }
 
 /// Test hook: ask the guest to close app window `id`, as the Mac close button does.
