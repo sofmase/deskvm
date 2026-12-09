@@ -149,6 +149,8 @@ struct Win {
     cfgs: u32,
     /// When to compare the size with `a_size` (after a change settles, or after a Configure).
     size_check: Option<Instant>,
+    /// Told the host about the current minimize (the guest window is being restored).
+    min_sent: bool,
     store: Arc<Mutex<Store>>,
     in_flight: bool,
     streaming: bool,
@@ -924,6 +926,7 @@ impl App {
                 a_size: (0, 0),
                 cfgs: 0,
                 size_check: None,
+                min_sent: false,
                 store: Arc::new(Mutex::new(Store::new(self.scale))),
                 in_flight: false,
                 streaming: false,
@@ -1022,7 +1025,10 @@ impl App {
         // Closing first, children before parents.
         for &(_, id) in order.iter().rev() {
             let w = &self.wins[&id];
-            let want = !w.info.minimized && self.placement(w).is_some_and(|(p, _, _)| p == 0 || self.wins.get(&p).is_some_and(|x| x.announced));
+            // A mirrored top-level window the app minimized stays: the Mac minimizes its window.
+            let top = self.placement(w).is_some_and(|(p, _, _)| p == 0);
+            let want = (!w.info.minimized || (w.announced && top))
+                && self.placement(w).is_some_and(|(p, _, _)| p == 0 || self.wins.get(&p).is_some_and(|x| x.announced));
             if w.announced && !want {
                 self.unannounce(id, true);
             }
@@ -1030,6 +1036,24 @@ impl App {
         for &(_, id) in &order {
             let w = &self.wins[&id];
             let Some((parent, kind, pos)) = self.placement(w) else { continue };
+            if w.info.minimized && w.announced && parent == 0 {
+                // There is no KDE desktop to restore it from in Apps mode: minimize the Mac window
+                // (the Dock brings it back) and restore the guest window so its picture stays.
+                if !w.min_sent {
+                    let uuid = w.info.uuid.clone();
+                    if self.verbose {
+                        eprintln!("deskvm-coherence: window {id} minimized by the app");
+                    }
+                    self.send(proto::window_minimize(id), None);
+                    self.command(json!({"op": "unminimize", "id": uuid}));
+                    self.wins.get_mut(&id).unwrap().min_sent = true;
+                }
+                continue;
+            }
+            if !w.info.minimized && w.min_sent {
+                self.wins.get_mut(&id).unwrap().min_sent = false;
+            }
+            let w = &self.wins[&id];
             if w.info.minimized || (parent != 0 && !self.wins.get(&parent).is_some_and(|x| x.announced)) {
                 continue;
             }

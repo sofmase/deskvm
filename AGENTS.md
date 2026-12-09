@@ -375,6 +375,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Apps mode: an app minimizing its own window no longer loses it.** A guest-side minimize
+  (a GTK app's title-bar button) unannounced the window, so its Mac window vanished until the
+  next mode switch. Now the guest sends WindowMinimize (type 12) and restores the KDE window;
+  the Mac window goes to the Dock. Verified with a KWin-script minimize: Mac `(minimized)`,
+  guest restored, frames still arriving.
 - **Apps mode: Mac windows follow guest size changes.** Nothing told the Mac when a guest window
   changed size by itself (app resizes, KWin moves, a Configure not followed), so the Mac window
   kept its size and stretched the picture (seen once: a shrink KWin did not apply). New
