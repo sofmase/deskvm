@@ -271,13 +271,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   on Wayland (Ubuntu 24.04 or Fedora 43). Clipboard comes from the Apps-mode guest agent, not
   SPICE. The VZ SPICE agent port stays on the host side (removing a device breaks resuming
   saved VM state). Do not add X11 paths back.
-- `todo` **Apps mode: install deskvm-coherence in every VM** (like `ensure_games`): embed the
-  crate, build in the guest and run `guest/deskvm-coherence/install.sh` (it also disables
-  deskvm-apps). Fedora: `dnf install rust cargo gcc clang-devel pipewire-devel
-  plasma-wayland-protocols`; Ubuntu 24.04: `apt install rustc-1.97 cargo-1.97 clang libclang-dev
-  libpipewire-0.3-dev plasma-wayland-protocols pkg-config` (Rust ≥ 1.89 for the current
-  Cargo.lock; plain `rustc` 1.75 is too old). Or prebuild per distro and embed the binary.
-- `in progress (2026-12-09)` **deskvm-coherence** (branch `deskvm-coherence`): Fedora verified
+- `done (2026-12-09)` **Apps mode: deskvm-coherence in every KDE VM**: `build.rs` embeds the
+  crate source (`deskvm-coherence.tar.gz`, `COHERENCE_VERSION`); `ops::ensure_apps` (SSH
+  monitor, once per VM per run) installs the distro's Rust and headers (Fedora `rust cargo gcc
+  clang-devel pipewire-devel plasma-wayland-protocols pkgconf-pkg-config`; Ubuntu
+  `rustc-1.97 cargo-1.97` with `RUSTC=rustc-1.97`, Rust ≥ 1.89 for the lockfile), builds in
+  `~/.cache/deskvm-coherence` and runs `install.sh` (retires deskvm-apps); marker
+  `/usr/local/lib/deskvm-coherence/.version`. Verified in fed (Fedora 43): first install ~12 min,
+  service connects (screencast, fake input, ext data control), `mode fed apps` + `app fed
+  konsole` gave a Mac window at 1822×1104 px with content, `mode fed desktop` removed it.
+- `in progress (2026-12-09)` **deskvm-coherence** (merged): Fedora verified
   with the TCP fake host (25/25). Open: Plasma 5.27 window streams after a resize (end, restart
   once, then stop) and their 1× resolution; Ubuntu's KDE scale on Wayland (was 1 at 2560×1600
   in the test VM: KDE logical ≠ Mac points until deskvm sets scale 2); Cursor shapes; images on
@@ -316,8 +319,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
-- **deskvm-coherence**, Apps mode guest agent (branch `deskvm-coherence`, worktree
-  `~/coh-work/deskvm`; not committed). Every KDE window, including ones opened inside KDE, is a
+- **deskvm-coherence**, Apps mode guest agent (merged to main; installed by `ensure_apps`). Every KDE window, including ones opened inside KDE, is a
   Mac window: KWin script → D-Bus (windows, stacking, commands), zkde_screencast per window →
   PipeWire SHM → diff → Frame, fake input, data-control clipboard, Launch via `systemd-run
   --user --scope`. Wire protocol v2 (WindowNew parent/x/y/kind, WindowMove, Clipboard, SetMode).
