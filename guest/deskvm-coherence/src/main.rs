@@ -37,6 +37,8 @@ pub enum Ev {
     Dirty(u32),
     /// Plasma 5.27: the window changed; take a screenshot at the display's scale.
     Shoot(u32),
+    /// Plasma 5.27: KWin says the window changed; `done` answers the script once the picture is in.
+    Damage { uuid: String, done: async_channel::Sender<()> },
     /// Screenshots do not work here; use the stream's pictures.
     HiresOff(u32),
     GuestClipboard(String),
@@ -65,6 +67,11 @@ struct Info {
     minimized: bool,
     min: [i32; 2],
     max: [i32; 2],
+    /// X11 window id (Xwayland clients), else 0.
+    x11: u32,
+    no_border: bool,
+    /// The whole screen in logical units (KWin's virtualScreenSize).
+    screen: [i32; 2],
 }
 
 impl Info {
@@ -116,6 +123,9 @@ impl Info {
             minimized: b("minimized"),
             min: p("minSize"),
             max: p("maxSize"),
+            x11: v.get("x11").and_then(Value::as_u64).unwrap_or(0) as u32,
+            no_border: b("noBorder"),
+            screen: p("screen"),
         })
     }
     fn app_id(&self) -> &str {
@@ -129,6 +139,47 @@ impl Info {
         let f = |x: i32| if x <= 0 || x >= 32767 { 0 } else { x };
         [f(self.min[0]), f(self.min[1]), f(self.max[0]), f(self.max[1])]
     }
+}
+
+/// Plasma 5.27 does not tell scripts where a decorated Xwayland window's content is (its
+/// `bufferGeometry` is the whole frame): ask the X server (`xwininfo`, X coordinates are device
+/// pixels when Xwayland apps scale themselves; the root's width says by how much).
+fn x11_client(i: &mut Info) -> bool {
+    if i.x11 == 0 || i.no_border || i.buffer != i.frame || i.screen[0] <= 0 {
+        return true;
+    }
+    let q = |args: &[&str]| -> Option<HashMap<String, i32>> {
+        let out = std::process::Command::new("xwininfo").args(args).stderr(std::process::Stdio::null()).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut m = HashMap::new();
+        for l in text.lines() {
+            if let Some((k, v)) = l.trim().split_once(':') {
+                if let Ok(n) = v.trim().parse::<i32>() {
+                    m.insert(k.trim().to_string(), n);
+                }
+            }
+        }
+        Some(m)
+    };
+    thread_local! { static ROOT_W: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+    let mut root_w = ROOT_W.with(|r| r.get());
+    if root_w <= 0 {
+        root_w = q(&["-root"]).and_then(|m| m.get("Width").copied()).unwrap_or(0);
+        ROOT_W.with(|r| r.set(root_w));
+    }
+    let Some(m) = q(&["-id", &i.x11.to_string()]) else { return false };
+    let (Some(&x), Some(&y), Some(&w), Some(&h)) = (m.get("Absolute upper-left X"), m.get("Absolute upper-left Y"), m.get("Width"), m.get("Height")) else {
+        return false;
+    };
+    let k = if root_w > 0 { root_w as f64 / i.screen[0] as f64 } else { 1.0 };
+    let c = [x as f64 / k, y as f64 / k, w as f64 / k, h as f64 / k].map(|v| v.round() as i32);
+    let f = i.frame;
+    // Only a rect inside the frame (a stale or odd answer keeps the script's guess).
+    if c[2] > 0 && c[3] > 0 && c[0] >= f[0] && c[1] >= f[1] && c[0] + c[2] <= f[0] + f[2] && c[1] + c[3] <= f[1] + f[3] {
+        i.client = c;
+        return true;
+    }
+    false
 }
 
 /// Plasma's own windows (panel, desktop, its popups) and KWin's are never mirrored.
@@ -409,23 +460,39 @@ impl App {
                     }
                 }
             }
+            Ev::Damage { uuid, done } => {
+                let w = self.by_uuid.get(&uuid).and_then(|id| self.wins.get(id));
+                match w {
+                    Some(w) if w.announced && w.store.lock().unwrap().hires => {
+                        self.shot.request(shot::Req { id: w.id, uuid, store: w.store.clone(), done: Some(done) })
+                    }
+                    _ => {
+                        let _ = done.try_send(());
+                    }
+                }
+            }
             Ev::Shoot(id) => {
                 if let Some(w) = self.wins.get_mut(&id) {
                     w.pic_at = Instant::now();
                     if w.announced {
-                        self.shot.request(shot::Req { id, uuid: w.info.uuid.clone(), store: w.store.clone() });
+                        self.shot.request(shot::Req { id, uuid: w.info.uuid.clone(), store: w.store.clone(), done: None });
                     }
                 }
             }
             Ev::HiresOff(id) => {
                 if self.hires_ok {
                     self.hires_ok = false;
+                    let ids: Vec<u32> = self.wins.values().filter(|w| w.announced).map(|w| w.id).collect();
                     for w in self.wins.values_mut() {
                         w.store.lock().unwrap().hires = false;
-                        // A new picture from the stream (it only sends one on a change).
-                        if w.announced {
-                            w.kick = Some((Instant::now(), 0));
-                        }
+                    }
+                    // Back to the (1x) window streams.
+                    for id in ids {
+                        let w = self.wins.get_mut(&id).unwrap();
+                        let uuid = w.info.uuid.clone();
+                        w.streaming = true;
+                        self.kwin.send(serde_json::json!({"op": "damage", "id": uuid.clone(), "on": false}));
+                        self.wl.send(wl::Cmd::Stream { id, uuid });
                     }
                 }
                 let _ = id;
@@ -621,7 +688,10 @@ impl App {
                     if !win.info.popup {
                         let c = win.info.client;
                         if c[2] != w || c[3] != h {
-                            self.command(json!({"op": "resize", "id": win.info.uuid, "w": w.max(1), "h": h.max(1)}));
+                            // The decoration around the content, as we know it (the script's own
+                            // guess is wrong for Xwayland windows on Plasma 5.27).
+                            let (f, c) = (win.info.frame, win.info.client);
+                            self.command(json!({"op": "resize", "id": win.info.uuid, "w": w.max(1), "h": h.max(1), "dw": f[2] - c[2], "dh": f[3] - c[3]}));
                         }
                     }
                 }
@@ -919,7 +989,17 @@ impl App {
         }
     }
 
-    fn upsert(&mut self, info: Info) {
+    fn upsert(&mut self, mut info: Info) {
+        if !self.k6 && !x11_client(&mut info) {
+            // Mid-move the X server may lag KWin: keep the decoration we last knew.
+            if let Some(old) = self.by_uuid.get(&info.uuid).and_then(|id| self.wins.get(id)).map(|w| (w.info.frame, w.info.client)) {
+                let (of, oc) = old;
+                if oc != of {
+                    let f = info.frame;
+                    info.client = [f[0] + oc[0] - of[0], f[1] + oc[1] - of[1], f[2] - (of[2] - oc[2]), f[3] - (of[3] - oc[3])];
+                }
+            }
+        }
         if let Some(id) = self.by_uuid.get(&info.uuid) {
             if let Some(w) = self.wins.get_mut(id) {
                 w.info = info;
@@ -1133,16 +1213,24 @@ impl App {
         w.retries = 0;
         let mut st = Store::new(scale);
         st.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer, kids: Default::default() };
-        // Plasma 5.27 streams windows at 1x: take the pictures from screenshots (shot.rs).
-        st.hires = !self.k6 && scale > 1 && self.hires_ok;
+        // Plasma 5.27 streams windows at 1x: take the pictures from screenshots (shot.rs) when
+        // KWin says the window changed (the script's `Damage`); no stream at all.
+        let hires = !self.k6 && scale > 1 && self.hires_ok;
+        st.hires = hires;
         w.store = Arc::new(Mutex::new(st));
-        w.streaming = true;
+        w.streaming = !hires;
         let uuid = w.info.uuid.clone();
+        let store = w.store.clone();
         self.send(msg, None);
         if hints != [0; 4] {
             self.send(proto::size_hints(id, hints), None);
         }
-        self.wl.send(wl::Cmd::Stream { id, uuid });
+        if hires {
+            self.kwin.send(serde_json::json!({"op": "damage", "id": uuid.clone(), "on": true}));
+            self.shot.request(shot::Req { id, uuid, store, done: None });
+        } else {
+            self.wl.send(wl::Cmd::Stream { id, uuid });
+        }
     }
 
     fn unannounce(&mut self, id: u32, tell: bool) {
@@ -1160,6 +1248,9 @@ impl App {
     fn stop_stream(&mut self, id: u32) {
         if let Some(w) = self.wins.get_mut(&id) {
             w.streaming = false;
+            if !self.k6 {
+                self.kwin.send(serde_json::json!({"op": "damage", "id": w.info.uuid.clone(), "on": false}));
+            }
         }
         self.wl.send(wl::Cmd::Unstream { id });
         self.pw.send(pw::Cmd::Disconnect { id });
