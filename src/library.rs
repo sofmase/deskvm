@@ -256,6 +256,17 @@ define_class!(
             self.save_hardware();
         }
 
+        #[unsafe(method(toggleMacAudio:))]
+        fn toggle_mac_audio(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(cfg) = self.sel_cfg() else { return };
+            let enabled = button.state() == objc2_app_kit::NSControlStateValueOn;
+            if let Err(err) = self.set_mac_audio(cfg, enabled) {
+                self.alert("Could not save audio", &err);
+                self.rebuild();
+            }
+        }
+
         #[unsafe(method(growDisk:))]
         fn grow_disk_action(&self, _sender: Option<&AnyObject>) {
             self.grow_disk();
@@ -1394,6 +1405,28 @@ impl Manager {
         p.buttons.insert("save", b[0].clone());
         p.labels.insert("hw_status", status);
         f.note("Changes take effect the next time the VM starts. Use ⋯ → Restart to apply them now.");
+        f.section("Audio");
+        let check = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns("Play Linux audio through Mac Speakers"), Some(self), Some(sel!(toggleMacAudio:)), f.mtm,
+            )
+        };
+        check.setState(if cfg.mac_audio { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        check.setFrame(rect(Form::X, f.y, f.width - 2.0 * Form::X, 20.0));
+        f.view.addSubview(&check);
+        f.y += 26.0;
+        f.note("Switches the Linux sound output while the VM is running.");
+    }
+
+    fn set_mac_audio(&self, mut cfg: Config, enabled: bool) -> Result<(), String> {
+        cfg.mac_audio = enabled;
+        cfg.save().map_err(|err| err.to_string())?;
+        if enabled && self.is_up(&cfg.name) {
+            audio::ensure(&cfg);
+        } else {
+            audio::stop(&cfg.name);
+        }
+        Ok(())
     }
 
     fn hardware_changed(&self) {
@@ -2804,6 +2837,20 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "audio" => match Config::load(&name) {
+                Ok(cfg) => match parts.next() {
+                    None | Some("status") => format!("{}\n", audio::status(&cfg)),
+                    Some(mode @ ("on" | "off")) => match self.set_mac_audio(cfg, mode == "on") {
+                        Ok(()) => {
+                            self.rebuild();
+                            format!("Mac Speakers {}\n", if mode == "on" { "enabled" } else { "disabled" })
+                        }
+                        Err(err) => format!("{err}\n"),
+                    },
+                    _ => "usage: audio NAME [status|on|off]\n".into(),
+                },
+                Err(err) => format!("{err}\n"),
+            },
             "quick-app" => match debian::App::parse(&name) {
                 Some(app) => match self.open_quick_app(app, false) {
                     Ok(status) => format!("{status}\n"),

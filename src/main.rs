@@ -11,6 +11,7 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod audio;
 mod certs;
 mod debian;
 mod firstboot;
@@ -121,6 +122,8 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
+    /// Route the guest's default Linux audio to Mac Speakers.
+    mac_audio: bool,
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
     autostart: bool,
 }
@@ -188,6 +191,7 @@ impl Config {
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",
+            mac_audio: get("mac_audio", "1") == "1",
             autostart: get("autostart", "0") == "1",
             dir,
         })
@@ -200,7 +204,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nautostart={au}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nmac_audio={ma}\nautostart={au}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -222,6 +226,7 @@ impl Config {
             ou = self.overlay_url,
             op = if self.overlay_paused { 1 } else { 0 },
             gm = if self.games { 1 } else { 0 },
+            ma = if self.mac_audio { 1 } else { 0 },
             au = if self.autostart { 1 } else { 0 },
         );
         let tmp = self.dir.join("vm.conf.tmp");
@@ -792,6 +797,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             overlay_url: String::new(),
             overlay_paused: false,
             games: true,
+            mac_audio: true,
             autostart: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
@@ -2426,7 +2432,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {

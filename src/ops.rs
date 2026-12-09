@@ -166,6 +166,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
         AUDIO_CHECKED.lock().unwrap().remove(gone);
+        crate::audio::stop(gone);
         GAMES.lock().unwrap().remove(gone);
         close_ssh(gone);
     }
@@ -661,6 +662,11 @@ pub(crate) fn start_monitor() {
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
                 if info.install.is_none() && !crate::firstboot::settling(&name) {
                     ensure_guest_audio(&cfg, &info.kernel);
+                    if WATCH.lock().unwrap().contains(&name) {
+                        if let Ok(current) = Config::load(&name) {
+                            crate::audio::ensure(&current);
+                        }
+                    }
                     certs::ensure(&cfg);
                     if cfg.games {
                         ensure_games(&cfg);

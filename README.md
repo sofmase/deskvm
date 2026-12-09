@@ -91,6 +91,14 @@ In the **Target Range**, try any weapon with unlimited ammo across three courses
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
 Online games with an older client use the original arsenal for everyone in that match.
 
+### Guest audio
+
+DeskVM plays the Linux desktop's audio on the Mac's current output device. In the guest this
+appears as **Mac Speakers**. It uses the existing private SSH connection and works for both
+Desktop mode and Quick Launch. The VM's **Hardware → Audio** checkbox switches back to the
+Virtualization framework's VirtIO output. Both modes leave guest-selected external audio devices
+available.
+
 ### Build a DMG
 
 On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
