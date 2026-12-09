@@ -30,6 +30,7 @@ type wireguardOverlay struct {
 	st      Status
 	started bool
 	bind    conn.Bind // nil: the default UDP bind
+	hint    string    // shown while no handshake has ever arrived
 }
 
 type wgConfig struct {
@@ -262,6 +263,11 @@ func (w *wireguardOverlay) refresh() {
 		st.State = "connected"
 	} else if newest == 0 {
 		st.Detail = "waiting for the server's handshake"
+		w.mu.Lock()
+		if w.hint != "" {
+			st.Detail = w.hint
+		}
+		w.mu.Unlock()
 	}
 	st.Detail = strings.TrimSpace(fmt.Sprintf("%s %s in, %s out", st.Detail, human(rx), human(tx)))
 	w.mu.Lock()

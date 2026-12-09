@@ -297,6 +297,9 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		}
 		if wg.Status().State == "connected" {
 			waited = 0
+			wg.mu.Lock()
+			wg.hint = ""
+			wg.mu.Unlock()
 			if r.Endpoint != current {
 				r.Endpoint = current
 				if out, err := json.MarshalIndent(r, "", "  "); err == nil {
@@ -325,6 +328,14 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		if err := dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", pub, next)); err == nil {
 			log.Printf("cloudflare: no answer on %s, trying %s", current, next)
 			current = next
+			if i >= len(cfPorts) {
+				wg.mu.Lock()
+				if wg.hint == "" {
+					log.Printf("cloudflare: no answer on any port; UDP to Cloudflare looks blocked")
+				}
+				wg.hint = "no Cloudflare server answers on any port: this network, or a VPN on the Mac, blocks WARP's UDP"
+				wg.mu.Unlock()
+			}
 		}
 	}
 }
