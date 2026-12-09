@@ -10,6 +10,7 @@ DEFAULTS = {
     "weather": True,
     "shake": True,
     "setup": None,         # last New Game setup
+    "online_name": "",     # name shown to other players online
 }
 
 
@@ -72,7 +73,7 @@ def record_match(match):
     scores = load_scores()
     new = []
     for p in match.players:
-        if p.is_ai:
+        if p.is_ai or p.remote:
             continue
         e = {"name": p.name, "score": score_of(p), "wins": p.wins, "kills": p.kills,
              "damage": p.damage, "rounds": match.rounds, "date": time.strftime("%Y-%m-%d"),

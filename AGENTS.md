@@ -29,6 +29,9 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
 | `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary; `ops::ensure_games` installs or updates it in every VM over SSH (after cloud-init, apt or dnf for pygame), marker `/opt/craterline/.deskvm-version`. `games=0` in `vm.conf` turns it off. |
+| `games/craterline/craterline/net.py`, `online.py` | Online play: stdlib WebSocket client on a thread (`net.Connection`, RFC 6455 codec shared with the local relay); `online.Session` = lobby + "shooter decides" sync (snapshots, leader, dropouts). `scenes.OnlineScene` is the Play Online menu and lobby. |
+| `games/craterline/tools/` | `relay_local.py` (the relay in plain Python, same protocol, optional TLS), `online_test.py` (headless matches between game processes through a relay; needs pygame, so run it in a VM). |
+| `relay/` | Craterline relay: Cloudflare Worker + one Durable Object per game code (`src/index.js`, `wrangler.toml`, protocol tests in `test/`). Deploy steps and protocol: `relay/README.md`. |
 | `build.sh` | Build + codesign (Virtualization.framework requires the entitlement). Signs a copy and moves it, so a running deskvm is safe. |
 | `ROADMAP.md` | Feature comparison with Lima, UTM, Tart, OrbStack. |
 
@@ -93,6 +96,17 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Screen capture** of the Mac (`screencapture`) is blocked on the owner's machine; use `dump`.
 - **No outside apps**: the owner does not want deskvm to depend on other VM apps (UTM was tried
   and removed).
+- **Craterline online tests need pygame**: pip on the Mac gets 401 from the org's Artifactory
+  (`PIP_INDEX_URL`), so run game tests in the fed VM (pygame from dnf): tar `games/craterline`
+  over SSH to `/tmp`. The VM reaches services on the Mac's loopback at `192.168.127.254`.
+  `npm install` in `relay/` works through Artifactory (install scripts not approved; wrangler
+  and workerd still run).
+- **Wrangler**: a Worker module may export only handlers and classes; an exported constant fails
+  at start ("Incorrect type for map entry"). Node's `fetch` refuses an `Upgrade` header; the relay
+  tests use `node:http` for status checks. A socket closed by the DO takes ~14 s to fire `close`
+  in Node's WebSocket under wrangler dev (Python client: immediate).
+- **Craterline sync digests**: a tank resting on the ground has an int `y` on the machine that
+  simulated it and a float after a snap; snapshots cast to float/int so JSON (and the hash) agree.
 - **deskvm-apps (guest compositor)**: Smithay 0.7.0 builds on Fedora's Rust 1.100 with
   `default-features = false, features = ["wayland_frontend", "desktop"]` (no renderer features:
   compositing is our own blit from `RendererSurfaceState` + `shm::with_buffer_contents`).
@@ -227,7 +241,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
   wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
   user unit. Or prebuild per distro and embed the binary.
-- `todo` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
+- `done (2026-12-09)` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
   - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
     Cloudflare account; he runs `wrangler login` once). Players dial out over WebSocket
@@ -240,6 +254,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
     snap to it. No determinism needed (physics uses a frame-dependent `dt`, app.py:179).
     Later: lockstep (send only weapon/angle/power) with a fixed step and per-turn state hash.
   - A player who drops is taken over by `ai.py`. Hot-seat and Tailscale direct play stay.
+  - Built: see Progress log 2026-12-09. Left: `todo` deploy the relay (Udi: `npx wrangler login`,
+    `npx wrangler deploy`, then set `RELAY_URL` in `net.py`); `todo` rejoin after a drop (the
+    relay already lets the same id replace its old socket); `todo` turn timer (an AFK player
+    stalls everyone; the relay drops a game after 30 min of silence); `todo` lockstep later.
 - `done (2026-12-08)` **Fedora 43** (`distro=fedora`, New VM menu, `--distro fedora`):
   `cloud_init_fedora` (wheel group, dnf, NetworkManager, KDE Plasma on Wayland, sddm autologin,
   `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
@@ -256,6 +274,28 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Craterline online multiplayer** (branch `craterline-online`). Relay `relay/`: Worker + one
+  SQLite-backed Durable Object per game, hibernation API, `ping`→`pong` auto-response, caps
+  256 KB/message, 8 players/game, 600 msgs/10 s, idle 30 min (alarm). Same protocol in plain
+  Python: `games/craterline/tools/relay_local.py`. Game: title → **Play Online** (name, Host a
+  game → 6-letter code, Join with a code) → lobby (host sets rounds/ground/aim help, Start).
+  Seats sorted by random player id. Shooter decides: the machine playing the turn sends `shot`
+  (pre-fire tank + inventory, angle, power, weapon), live `aim`/`steer`, and after settling a
+  `result` (terrain mask packbits+zlib, tanks, players, next turn + wind or round over); others
+  replay the shot and snap (`Battle.sync` hooks `fired`/`settled`; 6 s grace, then force).
+  Leader (lowest connected id) runs dropped seats with `ai.py` and starts every round (seed,
+  ground, conditions, state) once all connected crews shopped (shopping is simultaneous).
+  Cheats are off online. Transport: own stdlib WebSocket client (Ubuntu 24.04's
+  python3-websockets 10.4 has no sync client, Fedora's is a different API), so `ensure_games`
+  needs no new package. Verified: `--selftest` passes in fed (now also visits Play Online);
+  relay protocol tests 8/8 against `wrangler dev` (real workerd) and 8/8 against
+  `relay_local.py`; `tools/online_test.py` in fed, 2 crews × 3-4 rounds + 3 crews with one
+  hard-exiting mid-match: every turn's state digest equal on all machines, 5 runs via
+  `relay_local.py` and 2 via `wrangler dev` on the Mac (VM → `ws://192.168.127.254:8787`); wss
+  path checked with a self-signed `relay_local.py --cert` (200 KB message OK, bad cert reported).
+  Screens checked from headless PNGs (menu, both lobby views, remote turn, dropout toast, error).
+  Not verified: a deployed Worker (no Cloudflare account here), two humans on real screens, the
+  Ubuntu VM (not running; numpy differences are covered by the mask snap at round start).
 - Apps mode (Parallels Coherence-like), no terminal needed: an **Apps** menu in the menu bar and
   the same menu behind a menu-bar icon (`macwindow.on.rectangle`) list each running VM with its
   mode switch and an "Open app" submenu (the guest's `.desktop` programs, read over SSH, cached

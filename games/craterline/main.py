@@ -15,6 +15,16 @@ def main():
             out = args[args.index("--out") + 1]
         from craterline.app import selftest
         sys.exit(selftest(out))
+    if "--online-bot" in args:      # headless online test player (tools/online_test.py)
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+        def opt(name, default):
+            return args[args.index(name) + 1] if name in args else default
+        from craterline.app import online_bot
+        sys.exit(online_bot(opt("--online-bot", "join"), opt("--code", "AAAAAA"), opt("--out", "/tmp/bot.json"),
+                            rounds=int(opt("--rounds", "3")), crews=int(opt("--crews", "2")),
+                            quit_after=int(opt("--quit-after", "0")), timeout=float(opt("--timeout", "300"))))
     if "--make-icon" in args:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         import pygame
