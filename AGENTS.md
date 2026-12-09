@@ -419,8 +419,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   target courses, and a four-row Supply Depot. Verified the four-round game self-test, nine
   focused weapon tests, six current-version relay scenarios covering 538 matched turn states,
   and an older client as host and joiner covering 26 matched turn states with classic ammo.
-  Apple silicon QA checked Quick Launch, the picker, a Comet shot, and stereo output at the
-  guest VirtIO sink. The Mac's physical speakers were not measured.
+  Apple silicon QA checked Quick Launch, the picker, a Comet shot, stereo output at the
+  guest VirtIO sink, and fractional scaling after a window resize. The Mac's physical
+  speakers were not measured.
 - **Craterline Quick Launch** (`04a1820`, `21a60bf`): open Craterline in a Mac window with
   VMs → Quick Launch. Create the Debian Quick Apps VM when necessary and hold its game launch
   until the bundle's version is installed. Render the title before building the demo and start

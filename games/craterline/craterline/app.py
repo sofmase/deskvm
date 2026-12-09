@@ -52,6 +52,9 @@ class App:
         os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "craterline")
         # keep KWin compositing on while the game window is up
         os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
+        quality = os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
+        # Pygame 2.6 reads this literal hint to decide whether to round the window scale.
+        os.environ.setdefault("SDL_HINT_RENDER_SCALE_QUALITY", "0" if quality in ("0", "nearest") else "1")
         pygame.display.init()
         pygame.font.init()
         pygame.display.set_caption(TITLE)
