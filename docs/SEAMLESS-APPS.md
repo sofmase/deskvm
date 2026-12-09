@@ -112,6 +112,9 @@ v1 plus: HostHello and Hello `version=2`;
   content size settles (150 ms) away from the size the host has, or 400 ms after a Configure
   it did not follow; `cfgs` = Configures the guest had received for it. The host resizes its
   window (content top-left kept) unless it has sent a later Configure or the user is dragging.
+- Guest → host 12 WindowMinimize: `u32 id`. The app minimized a mirrored top-level window (its
+  own title-bar button): the host minimizes its window to the Dock and the guest restores the
+  KDE window at once (no KDE desktop to bring it back from; a minimized window has no picture).
 - Host → guest 110 SetMode: `u32 apps` (after the guest's Hello and on every switch; 0 = the
   guest closes all mirrored windows, the connection stays for the clipboard).
 The host reads v1 WindowNew from a v1 guest.

@@ -388,6 +388,18 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   only system directories on `PATH` and validated both cloud-init hashes against OpenSSL 3.
   The fix is ready for the next release. The original `v0.1.0` release can create a VM via its
   CLI with OpenSSL 3 on `PATH` for that invocation.
+- **Apps mode: the guest screen fits any Mac window.** The guest display stayed at the hidden
+  desktop window's size (1280x800 pt), so a bigger Mac app window (zoom, full screen, a drag)
+  reached past the guest screen or under the Plasma panel, where input cannot reach it. Apps mode
+  now sizes the display to the largest Mac screen plus 80 pt for the panel (`fit_display`,
+  `apps_display_target`; not saved as the boot size); Desktop mode goes back to the window size.
+  Verified: 1512x982 Mac screen → guest 3024x2124 px at scale 2, back to 2560x1600 in Desktop
+  mode, again in Apps mode; a 1500x843 app window fits the guest work area.
+- **Apps mode: an app minimizing its own window no longer loses it.** A guest-side minimize
+  (a GTK app's title-bar button) unannounced the window, so its Mac window vanished until the
+  next mode switch. Now the guest sends WindowMinimize (type 12) and restores the KDE window;
+  the Mac window goes to the Dock. Verified with a KWin-script minimize: Mac `(minimized)`,
+  guest restored, frames still arriving.
 - **Apps mode: Mac windows follow guest size changes.** Nothing told the Mac when a guest window
   changed size by itself (app resizes, KWin moves, a Configure not followed), so the Mac window
   kept its size and stretched the picture (seen once: a shrink KWin did not apply). New

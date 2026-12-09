@@ -46,6 +46,7 @@ const WINDOW_MOVE: u16 = 8;
 const CLIPBOARD_FROM_GUEST: u16 = 9;
 const CURSOR_IMAGE: u16 = 10;
 const WINDOW_SIZE: u16 = 11;
+const WINDOW_MINIMIZE: u16 = 12;
 
 // ------------------------------------------------------------------ codec
 
@@ -124,6 +125,8 @@ enum Msg {
     Hints { id: u32, min: (i32, i32), max: (i32, i32) },
     /// The guest window's content size changed on its own; `cfgs` = our Configures it had seen.
     Size { id: u32, w: i32, h: i32, cfgs: u32 },
+    /// The app minimized its window in the guest.
+    Minimize { id: u32 },
     Cursor(u32),
     /// The guest's cursor as pixels (BGRA premultiplied, guest pixels); w = 0: hidden.
     CursorImage { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
@@ -235,6 +238,7 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                 Msg::New { id, w, h, title, app_id, parent, x, y, kind }
             }
             WINDOW_MOVE => Msg::Move { id: r.u32(), x: r.i32(), y: r.i32() },
+            WINDOW_MINIMIZE => Msg::Minimize { id: r.u32() },
             WINDOW_SIZE => Msg::Size { id: r.u32(), w: r.i32(), h: r.i32(), cfgs: r.u32() },
             CLIPBOARD_FROM_GUEST => Msg::Clip(r.str()),
             WINDOW_TITLE => Msg::Title { id: r.u32(), title: r.str() },
@@ -389,6 +393,11 @@ fn on_main(conn: u64, msg: Msg) {
                 view.open(w, h, &title, &app_id, nth, parent.as_deref(), (x, y), kind);
                 if let Some(old) = c.windows.insert(id, view) {
                     closing.push(old);
+                }
+            }
+            Msg::Minimize { id } => {
+                if let Some(v) = c.windows.get(&id) {
+                    v.window().miniaturize(None);
                 }
             }
             Msg::Size { id, w, h, cfgs } => {
@@ -596,7 +605,7 @@ pub(crate) fn list(name: &str) -> String {
                 f.origin.x as i32,
                 f.origin.y as i32,
                 w.title(),
-                if w.isKeyWindow() { "\t(key)" } else { "" },
+                if w.isKeyWindow() { "\t(key)" } else if w.isMiniaturized() { "\t(minimized)" } else { "" },
                 v.surface_info()
             );
         }
