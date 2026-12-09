@@ -406,6 +406,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+### 2026-12-10
+- **Default Cloudflare WARP and Debian desktop** (`a6a48ad`): new VMs detect the bundled
+  `deskvm-net`; migrate existing macOS NAT VMs from Network while preserving their guest
+  address and disk. WARP DNS handles all record types through the tunnel, and external ICMP
+  does not use the host directly. Added a separate Quick Launch submenu and a small Debian
+  desktop with Waybar, swaybg, and Fuzzel. Verified migration and SSH on the isolated builder,
+  a fresh bundled Debian VM with `warp=on`, a tunneled TXT response, the two Mac app windows,
+  Desktop mode, and the background installation on an older Debian template. All 20 Rust
+  tests and the Go networking tests passed. Other providers' account sign-in was not tested.
+
 ### 2026-12-09
 - **Debian 13 Quick Apps** (`e33d410`, `8b8cd40`): a 1.24 GB ARM64 template with standalone KWin,
   Firefox ESR, Konsole, Dolphin, and preinstalled Craterline dependencies. Existing DeskVM
