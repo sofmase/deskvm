@@ -242,10 +242,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Registration is kept in `overlay-state/cloudflare.json`. Free WARP verified live; team
   enrollment not yet (needs a Cloudflare One team).
 ### Engines
-- `todo` **GPU engine** without outside apps: embed libkrun-efi (Hypervisor.framework) with
-  virtio-gpu Venus → MoltenVK → Metal; guest desktop on Zink. Start with a feasibility spike:
-  boot the Ubuntu disk with libkrun-efi, then get a Venus context, then a scanout in a deskvm
-  window.
+- `todo` **GPU for Linux guests**: research spike done (2026-12-09), see `docs/GPU.md`.
+  Recommendation changed from "embed libkrun-efi": macOS 27's `VZCustomVirtioDevice` lets
+  deskvm add its own virtio-gpu inside VZ (keeps suspend, Rosetta, sound, virtiofs, vsock);
+  VirGL (OpenGL via virglrenderer + ANGLE) first for KWin/Firefox, Venus (Vulkan) later.
+  libkrun would replace VZ and lose suspend, Rosetta and sound. Next: the one-day device probe
+  in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
@@ -358,6 +360,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **GPU research spike** (branch `gpu-spike`): `docs/GPU.md` compares VZ as is, an own
+  virtio-gpu as a VZ custom device (macOS 27), libkrun and QEMU, with versions, dates and
+  sources. Nothing built, installed or run; findings come from Apple's docs, the projects'
+  source and release data. Left: the device probe described there.
 - **`mode NAME apps` from a script no longer opens a modal** when the guest agent is not
   connected (it blocked the control socket until clicked); it answers "not available yet".
   Verified with the installed app (fed stopped): answer in 14 ms.
