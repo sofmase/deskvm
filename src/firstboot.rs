@@ -319,6 +319,12 @@ const DESKTOP_WAIT: Duration = Duration::from_secs(300);
 /// The monitor's result for one poll of VM `name`: `Ok((report, desktop session up))` when the
 /// guest answered. `console` is asked once, while the guest does not answer yet. Returns lines
 /// for the VM's log.
+/// Between the first install and the desktop being ready (the install seen, ready not yet):
+/// installers that SSH in would be cut by the install's sshd restart or the reboot.
+pub(crate) fn settling(name: &str) -> bool {
+    TRACK.lock().unwrap().get(name).is_some_and(|t| t.seen && t.ready_at.is_none())
+}
+
 pub(crate) fn observe(name: &str, answer: Result<(Option<Report>, bool), ()>, console: impl FnOnce() -> Console) -> Vec<&'static str> {
     let mut log = Vec::new();
     let mut all = TRACK.lock().unwrap();

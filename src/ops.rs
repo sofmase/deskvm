@@ -546,7 +546,7 @@ pub(crate) fn start_monitor() {
                 }
                 // Not while the first install runs: its package upgrades restart sshd, which
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
-                if info.install.is_none() {
+                if info.install.is_none() && !crate::firstboot::settling(&name) {
                     certs::ensure(&cfg);
                     if cfg.games {
                         ensure_games(&cfg);

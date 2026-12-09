@@ -1214,6 +1214,8 @@ struct VmIvars {
     fullscreen: Cell<bool>,
     /// Leaving full screen because the VM stopped, not because the user asked: don't remember it.
     quiet_fs: Cell<bool>,
+    /// What the VM view was last told about capturing system keys (full screen).
+    captures_keys: Cell<bool>,
     close_when_stopped: Cell<bool>,
     last_error: RefCell<Option<String>>,
     gvproxy: RefCell<Option<std::process::Child>>,
@@ -1379,6 +1381,7 @@ impl VmWindow {
             buttons: OnceCell::new(),
             fullscreen: Cell::new(false),
             quiet_fs: Cell::new(false),
+            captures_keys: Cell::new(false),
             close_when_stopped: Cell::new(false),
             last_error: RefCell::new(None),
             gvproxy: RefCell::new(gvproxy),
@@ -1509,7 +1512,11 @@ impl VmWindow {
         bar.setHidden(fs);
         let y = if fs { 0.0 } else { BAR_HEIGHT };
         view.setFrame(NSRect::new(NSPoint::new(0.0, y), NSSize::new(size.width, size.height - y)));
-        unsafe { view.setCapturesSystemKeys(fs) };
+        // Only on a change: every set reconnects Virtualization's EventTap helper, and churning
+        // it (a set per layout and resize) made the helper trap (crash reports, 48 of them).
+        if self.ivars().captures_keys.replace(fs) != fs {
+            unsafe { view.setCapturesSystemKeys(fs) };
+        }
         window.makeFirstResponder(Some(view));
     }
 
