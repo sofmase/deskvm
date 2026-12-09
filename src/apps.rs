@@ -45,6 +45,7 @@ const CURSOR: u16 = 7;
 const WINDOW_MOVE: u16 = 8;
 const CLIPBOARD_FROM_GUEST: u16 = 9;
 const CURSOR_IMAGE: u16 = 10;
+const WINDOW_SIZE: u16 = 11;
 
 // ------------------------------------------------------------------ codec
 
@@ -121,6 +122,8 @@ enum Msg {
     Image { id: u32 },
     Close { id: u32 },
     Hints { id: u32, min: (i32, i32), max: (i32, i32) },
+    /// The guest window's content size changed on its own; `cfgs` = our Configures it had seen.
+    Size { id: u32, w: i32, h: i32, cfgs: u32 },
     Cursor(u32),
     /// The guest's cursor as pixels (BGRA premultiplied, guest pixels); w = 0: hidden.
     CursorImage { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
@@ -232,6 +235,7 @@ fn reader(conn: u64, mut stream: std::fs::File) {
                 Msg::New { id, w, h, title, app_id, parent, x, y, kind }
             }
             WINDOW_MOVE => Msg::Move { id: r.u32(), x: r.i32(), y: r.i32() },
+            WINDOW_SIZE => Msg::Size { id: r.u32(), w: r.i32(), h: r.i32(), cfgs: r.u32() },
             CLIPBOARD_FROM_GUEST => Msg::Clip(r.str()),
             WINDOW_TITLE => Msg::Title { id: r.u32(), title: r.str() },
             FRAME => {
@@ -385,6 +389,11 @@ fn on_main(conn: u64, msg: Msg) {
                 view.open(w, h, &title, &app_id, nth, parent.as_deref(), (x, y), kind);
                 if let Some(old) = c.windows.insert(id, view) {
                     closing.push(old);
+                }
+            }
+            Msg::Size { id, w, h, cfgs } => {
+                if let Some(v) = c.windows.get(&id) {
+                    v.follow((w, h), cfgs);
                 }
             }
             Msg::Move { id, x, y } => {
@@ -581,9 +590,11 @@ pub(crate) fn list(name: &str) -> String {
             let w = v.window();
             let f = w.contentRectForFrameRect(w.frame());
             out += &format!(
-                "{id}\t{}x{}\t{}{}\t{}\n",
+                "{id}\t{}x{}+{}+{}\t{}{}\t{}\n",
                 f.size.width as i32,
                 f.size.height as i32,
+                f.origin.x as i32,
+                f.origin.y as i32,
                 w.title(),
                 if w.isKeyWindow() { "\t(key)" } else { "" },
                 v.surface_info()
@@ -683,6 +694,8 @@ pub(crate) struct AppIvars {
     closed: Cell<bool>,
     /// Last size sent in a Configure, to skip repeats.
     size: Cell<(i32, i32)>,
+    /// Configures sent (the guest echoes its count in WindowSize; an older count is stale).
+    cfgs: Cell<u32>,
 }
 
 define_class!(
@@ -862,6 +875,7 @@ impl AppView {
             mods: Cell::new(0),
             closed: Cell::new(false),
             size: Cell::new((0, 0)),
+            cfgs: Cell::new(0),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -1013,8 +1027,28 @@ impl AppView {
         let r = w.contentRectForFrameRect(w.frame());
         let size = (r.size.width.round() as i32, r.size.height.round() as i32);
         if size != self.ivars().size.replace(size) {
+            self.ivars().cfgs.set(self.ivars().cfgs.get() + 1);
             self.send(Out::new(CONFIGURE).u32(self.ivars().id).i32(size.0).i32(size.1));
         }
+    }
+
+    /// Take the size the guest window has (it changed by itself or did not follow our Configure),
+    /// keeping the content's top-left corner where it is, as the guest does.
+    fn follow(&self, size: (i32, i32), cfgs: u32) {
+        let Some(w) = self.ivars().window.get() else { return };
+        if cfgs != self.ivars().cfgs.get() || w.inLiveResize() || size.0 < 1 || size.1 < 1 {
+            return; // a Configure the guest has not seen yet, or the user is dragging
+        }
+        if size == self.ivars().size.get() {
+            return;
+        }
+        self.ivars().size.set(size);
+        let cur = w.contentRectForFrameRect(w.frame());
+        let top = cur.origin.y + cur.size.height;
+        let (cw, ch) = (size.0 as f64, size.1 as f64);
+        let content = NSRect::new(NSPoint::new(cur.origin.x, top - ch), NSSize::new(cw, ch));
+        w.setFrame_display(w.frameRectForContentRect(content), true);
+        vm_log_name(&self.ivars().vm, &format!("app window {}: guest size {}x{}", self.ivars().id, size.0, size.1));
     }
 
     /// The mouse is over this window's content now.
@@ -1283,6 +1317,58 @@ pub(crate) fn test_pointer(name: &str, id: u32, x: f64, y: f64) -> String {
         }
         let _ = c.tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
         format!("{name}: pointer to {x},{y} in window {id}\n")
+    })
+}
+
+/// Test hook: click (press + release) `button` (evdev code: 0x110 left, 0x111 right) at (x, y)
+/// points in app window `id`.
+pub(crate) fn test_input(name: &str, id: u32, x: f64, y: f64, code: u32) -> String {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
+        if !c.windows.contains_key(&id) {
+            return format!("{name}: no app window {id}\n");
+        }
+        let _ = c.tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
+        let _ = c.tx.send(Out::new(BUTTON).u32(id).u32(code).u32(1).done());
+        let _ = c.tx.send(Out::new(BUTTON).u32(id).u32(code).u32(0).done());
+        format!("{name}: button {code:#x} at {x},{y} in window {id}\n")
+    })
+}
+
+/// Test hook: a key chord in app window `id`: press the evdev codes in order, release in reverse.
+pub(crate) fn test_keys(name: &str, id: u32, codes: &[u32]) -> String {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
+        for &k in codes {
+            let _ = c.tx.send(Out::new(KEY).u32(id).u32(k).u32(1).done());
+        }
+        for &k in codes.iter().rev() {
+            let _ = c.tx.send(Out::new(KEY).u32(id).u32(k).u32(0).done());
+        }
+        format!("{name}: keys {codes:?} in window {id}\n")
+    })
+}
+
+/// Test hook: resize app window `id` to w × h points of content, as dragging its edge would.
+pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
+    let v = STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|i| s.conns.get(i)).and_then(|c| c.windows.get(&id).cloned())
+    });
+    let Some(v) = v else { return format!("{name}: no app window {id}\n") };
+    v.window().setContentSize(NSSize::new(w, h));
+    format!("{name}: window {id} resized to {w}x{h}\n")
+}
+
+/// Test hook: ask the guest to close app window `id`, as the Mac close button does.
+pub(crate) fn test_close(name: &str, id: u32) -> String {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
+        let _ = c.tx.send(Out::new(CLOSE_REQUEST).u32(id).done());
+        format!("{name}: close asked for window {id}\n")
     })
 }
 

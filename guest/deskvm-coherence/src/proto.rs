@@ -15,6 +15,7 @@ pub const T_SIZE_HINTS: u16 = 6;
 pub const T_WINDOW_MOVE: u16 = 8;
 pub const T_CLIPBOARD: u16 = 9;
 pub const T_CURSOR_IMAGE: u16 = 10;
+pub const T_WINDOW_SIZE: u16 = 11;
 
 /// WindowNew kinds.
 pub const KIND_NORMAL: u32 = 0;
@@ -173,6 +174,11 @@ pub fn window_new(id: u32, w: i32, h: i32, title: &str, app_id: &str, parent: u3
 }
 pub fn window_move(id: u32, x: i32, y: i32) -> Vec<u8> {
     Msg::new(T_WINDOW_MOVE).u32(id).i32(x).i32(y).finish()
+}
+/// The window's content size changed on its own (or did not follow a Configure): `cfgs` is how
+/// many Configures for it the guest had seen, so the host can drop a report it has overtaken.
+pub fn window_size(id: u32, w: i32, h: i32, cfgs: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_SIZE).u32(id).i32(w).i32(h).u32(cfgs).finish()
 }
 pub fn window_title(id: u32, title: &str) -> Vec<u8> {
     Msg::new(T_WINDOW_TITLE).u32(id).str(title).finish()

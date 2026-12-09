@@ -108,6 +108,10 @@ v1 plus: HostHello and Hello `version=2`;
   premultiplied (guest pixels; the host divides by the scale it sent in HostHello). Taken from
   the PipeWire SPA_META_Cursor of the window streams (pointer mode "metadata"), sent only when it
   changes; w = 0 hides the cursor. The host shows it while the pointer is over that VM's windows.
+- Guest → host 11 WindowSize: `u32 id, i32 w, i32 h, u32 cfgs` (points). Sent when a window's
+  content size settles (150 ms) away from the size the host has, or 400 ms after a Configure
+  it did not follow; `cfgs` = Configures the guest had received for it. The host resizes its
+  window (content top-left kept) unless it has sent a later Configure or the user is dragging.
 - Host → guest 110 SetMode: `u32 apps` (after the guest's Hello and on every switch; 0 = the
   guest closes all mirrored windows, the connection stays for the clipboard).
 The host reads v1 WindowNew from a v1 guest.

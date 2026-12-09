@@ -143,6 +143,12 @@ struct Win {
     a_parent: u32,
     a_pos: (i32, i32),
     a_hints: [i32; 4],
+    /// The content size the host has (announced, asked for in a Configure, or reported).
+    a_size: (i32, i32),
+    /// Configures received for this window (WindowSize carries it).
+    cfgs: u32,
+    /// When to compare the size with `a_size` (after a change settles, or after a Configure).
+    size_check: Option<Instant>,
     store: Arc<Mutex<Store>>,
     in_flight: bool,
     streaming: bool,
@@ -483,6 +489,22 @@ impl App {
                 eprintln!("deskvm-coherence: {e}");
             }
         }
+        let due: Vec<u32> = self.wins.values().filter(|w| w.size_check.is_some_and(|t| t <= now)).map(|w| w.id).collect();
+        for id in due {
+            let w = self.wins.get_mut(&id).unwrap();
+            w.size_check = None;
+            let size = (w.info.client[2], w.info.client[3]);
+            if w.announced && size != w.a_size && size.0 >= 4 && size.1 >= 4 {
+                w.a_size = size;
+                let cfgs = w.cfgs;
+                if self.verbose {
+                    eprintln!("deskvm-coherence: WindowSize {id} {}x{} (after {cfgs} configures)", size.0, size.1);
+                }
+                if self.connected() {
+                    self.send(proto::window_size(id, size.0, size.1, cfgs), None);
+                }
+            }
+        }
         let kicks: Vec<(u32, u8)> = self.wins.values().filter_map(|w| w.kick.filter(|k| k.0 <= now).map(|k| (w.id, k.1))).collect();
         for (id, phase) in kicks {
             let w = self.wins.get_mut(&id).unwrap();
@@ -586,6 +608,13 @@ impl App {
                 }
             }
             HostMsg::Configure { id, w, h } => {
+                if let Some(win) = self.wins.get_mut(&id) {
+                    // Report back if the window does not end up at this size (the app keeps a
+                    // minimum, KWin keeps it on screen, a resize got lost).
+                    win.a_size = (w, h);
+                    win.cfgs += 1;
+                    win.size_check = Some(Instant::now() + Duration::from_millis(400));
+                }
                 if let Some(win) = self.wins.get(&id) {
                     if !win.info.popup {
                         let c = win.info.client;
@@ -892,6 +921,9 @@ impl App {
                 a_parent: 0,
                 a_pos: (0, 0),
                 a_hints: [0; 4],
+                a_size: (0, 0),
+                cfgs: 0,
+                size_check: None,
                 store: Arc::new(Mutex::new(Store::new(self.scale))),
                 in_flight: false,
                 streaming: false,
@@ -1023,6 +1055,11 @@ impl App {
                 self.send(proto::size_hints(id, hints), None);
             }
             let w = self.wins.get_mut(&id).unwrap();
+            let size = (w.info.client[2], w.info.client[3]);
+            if size != w.a_size && w.size_check.is_none() {
+                // Let a resize settle (apps resize in steps) before telling the host.
+                w.size_check = Some(Instant::now() + Duration::from_millis(150));
+            }
             w.a_title = title;
             w.a_pos = pos;
             w.a_hints = hints;
@@ -1043,6 +1080,8 @@ impl App {
         w.a_parent = parent;
         w.a_pos = pos;
         w.a_hints = hints;
+        w.a_size = (i.client[2], i.client[3]);
+        w.size_check = None;
         w.in_flight = false;
         w.retries = 0;
         let mut st = Store::new(scale);

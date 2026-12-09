@@ -2599,6 +2599,19 @@ impl Manager {
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
             "appstats" => apps::stats_text(),
+            "click" | "rclick" | "key" | "close" | "wresize" => {
+                let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
+                match (cmd, &n[..]) {
+                    ("click", [id, x, y]) => apps::test_input(&name, *id as u32, *x, *y, 0x110),
+                    ("rclick", [id, x, y]) => apps::test_input(&name, *id as u32, *x, *y, 0x111),
+                    ("key", [id, codes @ ..]) if !codes.is_empty() => {
+                        apps::test_keys(&name, *id as u32, &codes.iter().map(|c| *c as u32).collect::<Vec<_>>())
+                    }
+                    ("close", [id]) => apps::test_close(&name, *id as u32),
+                    ("wresize", [id, w, h]) => apps::test_resize(&name, *id as u32, *w, *h),
+                    _ => "usage: click|rclick NAME WINDOW X Y, key NAME WINDOW EVDEV..., close NAME WINDOW, wresize NAME WINDOW W H\n".into(),
+                }
+            }
             "point" => {
                 let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
                 match n[..] {
