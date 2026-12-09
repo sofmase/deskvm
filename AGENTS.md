@@ -23,7 +23,8 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/ops.rs` | Work that is not UI: SSH (`ssh_run`, one shared connection per VM: `ssh_control_path`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
 | `src/firstboot.rs` | The first install: `install_script` (`/usr/local/sbin/deskvm-install-desktop`, run by cloud-init and by Retry), the progress block of the monitor's stats script (`GUEST_SCRIPT`), the Mac-side state (`observe`, `state`, `status_line`), the overlay over the VM display, `retry`. |
 | `src/apps.rs` | Seamless guest apps, Mac side: vsock listener on port 7100 (`listen`, after start/resume), protocol v1 codec, one `AppView` NSWindow per guest toplevel (frames → layer contents, newest frame only), keyboard (Mac → evdev, ⌘ = Ctrl, ⌃ = Meta), mouse, scroll, resize, close. Control commands `app NAME COMMAND…`, `apps NAME`. Design and wire protocol: `docs/SEAMLESS-APPS.md`. |
-| `guest/deskvm-apps` | Seamless guest apps, guest side: a Smithay Wayland compositor that sends each toplevel to the Mac. |
+| `guest/deskvm-coherence` | Apps mode, guest side (replaces `guest/deskvm-apps`): systemd user service in the KDE Plasma Wayland session (KWin 6 and 5.27), wire protocol v2 over vsock 7100. `kwin.js` (KWin script: windows → our D-Bus service `org.deskvm.Coherence`, commands back by long poll), `kwin.rs`, `wl.rs` (zkde_screencast per window, fake input, ext/wlr data control), `pw.rs` (PipeWire SHM frames), `frame.rs` (diff → Frame), `main.rs` (mode, windows, input). `install.sh`, `.service`, `.desktop` (KWin authorization), `tools/fake_host.py` (TCP test host, run in the guest). |
+| `guest/deskvm-apps` | Old guest side (a private Smithay compositor). Replaced by `deskvm-coherence`: single-instance apps (Firefox) crossed between the two sessions. |
 | `tools/fake_guest.py` | Stand-in for the guest compositor (Python, vsock): one test window, logs input. Run it in a VM to test the Mac side alone. |
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
@@ -118,6 +119,39 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   (caret blink 2 MB → 544 bytes). In the fed VM `connect(AF_VSOCK, CID 2)` fails with ENODEV
   until the VM has a virtio-socket device. A killed compositor leaves
   `$XDG_RUNTIME_DIR/<socket>` + `.lock` behind (harmless, reused on next start).
+
+- **deskvm-coherence (Apps mode agent)**:
+  - KWin gives `zkde_screencast_unstable_v1` and `org_kde_kwin_fake_input` only to a client whose
+    `/proc/PID/exe` equals the `Exec=` of an installed `.desktop` with
+    `X-KDE-Wayland-Interfaces=` (works with `NoDisplay=true`; same on 5.27 and 6.7). Run the
+    agent from `/usr/local/bin/deskvm-coherence` when testing, or the globals are missing.
+  - Bind screencast at version ≤ 5: v6 replaces `created(node)` with an object serial. Cap
+    every bind at the XML's version (`Interface::interface().version`): Ubuntu's XML is v3 and
+    wayland-client panics on a higher bind range.
+  - Plasma 6.7 has **no `zwlr_data_control`**, only `ext_data_control_v1`; 5.27 has only wlr.
+    wl-clipboard then falls back to a 1×1 focus window (it showed up as a KDE window, and
+    `wl-paste` hung). Test the clipboard through Klipper (`qdbus-qt6 org.kde.klipper /klipper
+    …getClipboardContents / setClipboardContents`).
+  - A **locked KDE screen** takes every injected key (focus goes to a full-screen `kwin_wayland`
+    window). Plasma's idle lock fires even with autologin. SetMode(1) runs
+    `loginctl unlock-session` for the user's Wayland session and holds
+    `org.freedesktop.ScreenSaver.Inhibit` while Apps mode is on.
+  - The guest's xkb swaps Win/Ctrl; the host sends ⌘ as KEY_LEFTCTRL, so the agent sends 125
+    for 29 (and 126 for 97) when `kxkbrc` has the swap options, or every ⌘ shortcut is Meta.
+  - KWin scripts: plain JS objects are accepted for rects (`w.frameGeometry = {x,y,width,height}`).
+    Un-maximizing is a round trip with the app that ends at the app's old size: resize after the
+    next `frameGeometryChanged`. `callDBus` with a callback never calls it on a D-Bus error or
+    timeout (25 s), so the long poll answers within 10 s and the agent reloads the script when
+    polls stop.
+  - KWin 5.27 scripting has no `clientGeometry`/`clientPos`/`maximizeMode`: the content is
+    frame ∩ `bufferGeometry` (SSD: buffer inside frame; CSD: frame inside buffer + shadow).
+    5.27's window stream is the surface only, at **logical** size (640×520 px for a 640×520
+    window at scale 2: blurry on Retina), and it ends (PipeWire node gone) on every resize.
+  - KWin 6.7 window streams: client area at device pixels, first frame on connect, none while
+    idle, a new size renegotiates in place. Popups/menus/tooltips are their own KWin windows
+    (`popupWindow`, `transientFor` = parent), so they stream separately.
+  - `pkill -f PATTERN` over SSH kills the SSH shell too when its command line contains PATTERN:
+    use `pkill -f "[f]irefox"`.
 
 - **First install, what the guest says**: `/var/lib/cloud/instances/*/sem/config_power_state_change`
   is cloud-init's last per-instance module (our reboot): written during this boot = install over,
@@ -237,10 +271,18 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   on Wayland (Ubuntu 24.04 or Fedora 43). Clipboard comes from the Apps-mode guest agent, not
   SPICE. The VZ SPICE agent port stays on the host side (removing a device breaks resuming
   saved VM state). Do not add X11 paths back.
-- `todo` **Seamless apps: install deskvm-apps in every VM** (like `ensure_games`): embed the
-  crate source, build it in the guest (Fedora: `rust cargo gcc libxkbcommon-devel pixman-devel
-  wayland-devel`; Ubuntu 24.04's rustc may be too old for Smithay 0.7), install the binary and the
-  user unit. Or prebuild per distro and embed the binary.
+- `todo` **Apps mode: install deskvm-coherence in every VM** (like `ensure_games`): embed the
+  crate, build in the guest and run `guest/deskvm-coherence/install.sh` (it also disables
+  deskvm-apps). Fedora: `dnf install rust cargo gcc clang-devel pipewire-devel
+  plasma-wayland-protocols`; Ubuntu 24.04: `apt install rustc-1.97 cargo-1.97 clang libclang-dev
+  libpipewire-0.3-dev plasma-wayland-protocols pkg-config` (Rust ≥ 1.89 for the current
+  Cargo.lock; plain `rustc` 1.75 is too old). Or prebuild per distro and embed the binary.
+- `in progress (2026-12-09)` **deskvm-coherence** (branch `deskvm-coherence`): Fedora verified
+  with the TCP fake host (25/25). Open: Plasma 5.27 window streams after a resize (end, restart
+  once, then stop) and their 1× resolution; Ubuntu's KDE scale on Wayland (was 1 at 2560×1600
+  in the test VM: KDE logical ≠ Mac points until deskvm sets scale 2); Cursor shapes; images on
+  the clipboard; windows bigger than the guest screen (input can only reach what is on screen);
+  hover over a window covered by the Plasma panel; end-to-end with the Mac side over vsock.
 - `done (2026-12-09)` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
   - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
@@ -274,6 +316,25 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **deskvm-coherence**, Apps mode guest agent (branch `deskvm-coherence`, worktree
+  `~/coh-work/deskvm`; not committed). Every KDE window, including ones opened inside KDE, is a
+  Mac window: KWin script → D-Bus (windows, stacking, commands), zkde_screencast per window →
+  PipeWire SHM → diff → Frame, fake input, data-control clipboard, Launch via `systemd-run
+  --user --scope`. Wire protocol v2 (WindowNew parent/x/y/kind, WindowMove, Clipboard, SetMode).
+  Verified in a throwaway Fedora 43 VM (`DESKVM_ROOT=~/vms-coh`, VM `coh`, Plasma 6.7.6; deleted afterwards) with
+  `tools/fake_host.py` over TCP, 25/25: Konsole and Firefox stream with titles, typing a URL
+  loads the page, scroll, Configure 1000×700 (also from maximized), right-click menu as kind 2
+  with parent and position, Konsole settings as kind 1 with
+  parent, a tooltip as kind 2, clipboard both ways with no echo, Ctrl+C in Firefox reaches the
+  host, SetMode 0/1, Firefox started from KDE (`kioclient exec`) appears, CloseRequest; PNGs
+  checked by eye. Locked screen + SetMode 1 → unlocked and typing works. Traffic: idle 0;
+  Konsole typing ~4.6 KB/frame; Firefox URL typing ~0.9 MB/frame (dropdown); scrolling a
+  2000×1400 px page 2–4 MB/frame. CPU: agent 0% idle, 3–11% busy; KWin 1% idle, ~290% while
+  scrolling with streams vs ~140% without (llvmpipe renders each stream). Ubuntu 24.04 (Plasma
+  5.27 Wayland, VM `ubu`, since deleted by the owner): builds with apt `rustc-1.97`, KWin 5.27
+  authorizes both interfaces the same way, clipboard both ways, mode switch, typing and the
+  page load, a right-click menu (kind 2, parent, 500,233) passed; resize/scroll frames after a
+  resize and the KDE-launched Firefox did not (see Backlog).
 - **Craterline online multiplayer** (branch `craterline-online`). Relay `relay/`: Worker + one
   SQLite-backed Durable Object per game, hibernation API, `ping`→`pong` auto-response, caps
   256 KB/message, 8 players/game, 600 msgs/10 s, idle 30 min (alarm). Same protocol in plain

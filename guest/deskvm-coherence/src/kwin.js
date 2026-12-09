@@ -10,12 +10,18 @@ function active() { return K6 ? workspace.activeWindow : workspace.activeClient;
 function setActive(w) { if (K6) workspace.activeWindow = w; else workspace.activeClient = w; }
 function idOf(w) { return w ? String(w.internalId) : ""; }
 function r4(g) { return g ? [Math.round(g.x), Math.round(g.y), Math.round(g.width), Math.round(g.height)] : [0, 0, 0, 0]; }
+// The window's content (no server-side decoration, no client-side shadow), in logical units.
 function clientRect(w) {
     if (w.clientGeometry !== undefined && w.clientGeometry !== null) return r4(w.clientGeometry);
-    var f = w.frameGeometry, p = w.clientPos, s = w.clientSize;
-    if (p !== undefined && s !== undefined && p !== null && s !== null)
-        return [Math.round(f.x + p.x), Math.round(f.y + p.y), Math.round(s.width), Math.round(s.height)];
-    return r4(f);
+    // KWin 5.27 has no clientGeometry: the frame minus the decoration is where the frame and the
+    // surface (bufferGeometry) overlap. Server-side decoration: the buffer is inside the frame;
+    // client-side decoration: the frame is inside the buffer (which adds the shadow).
+    var f = r4(w.frameGeometry), b = r4(w.bufferGeometry);
+    if (b[2] <= 0 || b[3] <= 0) return f;
+    var x0 = Math.max(f[0], b[0]), y0 = Math.max(f[1], b[1]);
+    var x1 = Math.min(f[0] + f[2], b[0] + b[2]), y1 = Math.min(f[1] + f[3], b[1] + b[3]);
+    if (x1 <= x0 || y1 <= y0) return f;
+    return [x0, y0, x1 - x0, y1 - y0];
 }
 function sz(s) { return s ? [Math.round(s.width), Math.round(s.height)] : [0, 0]; }
 
@@ -37,7 +43,7 @@ function info(w) {
         stack: w.stackingOrder === undefined ? 0 : w.stackingOrder,
         minimized: !!w.minimized, deleted: !!w.deleted, managed: w.managed === undefined ? true : !!w.managed,
         minSize: sz(w.minSize), maxSize: sz(w.maxSize), area: area,
-        active: active() === w
+        active: active() === w, internal: !!w.internalWindow, skipTaskbar: !!w.skipTaskbar, type: w.windowType
     };
 }
 
@@ -103,6 +109,14 @@ function onScreen(w) {
     if (x !== f.x || y !== f.y) w.frameGeometry = { x: x, y: y, width: f.width, height: f.height };
 }
 
+function isMax(w) {
+    if (w.maximizeMode !== undefined) return w.maximizeMode !== 0;
+    try {
+        var a = workspace.clientArea(KWin.MaximizeArea, w), f = w.frameGeometry;
+        return f.x === a.x && f.y === a.y && f.width === a.width && f.height === a.height;
+    } catch (e) { return false; }
+}
+
 function run(c) {
     var w = c.id ? find(c.id) : null;
     if (c.op === "list") { sendAll(); return; }
@@ -115,12 +129,23 @@ function run(c) {
         if (typeof workspace.raiseWindow === "function") workspace.raiseWindow(w);
         else setActive(w);
     } else if (c.op === "resize") {
-        try { if (w.setMaximize) w.setMaximize(false, false); } catch (e) { }
         if (w.fullScreen) w.fullScreen = false;
         var f = w.frameGeometry, cl = clientRect(w);
-        var nw = c.w + (f.width - cl[2]), nh = c.h + (f.height - cl[3]);
-        w.frameGeometry = { x: f.x, y: f.y, width: nw, height: nh };
-        onScreen(w);
+        var g = { x: f.x, y: f.y, width: c.w + (f.width - cl[2]), height: c.h + (f.height - cl[3]) };
+        if (isMax(w)) {
+            // Un-maximizing is a round trip with the app, and it ends at the app's old size:
+            // resize once that has happened.
+            var once = function () {
+                w.frameGeometryChanged.disconnect(once);
+                w.frameGeometry = g;
+                onScreen(w);
+            };
+            w.frameGeometryChanged.connect(once);
+            w.setMaximize(false, false);
+        } else {
+            w.frameGeometry = g;
+            onScreen(w);
+        }
     } else if (c.op === "unminimize") {
         w.minimized = false;
     } else if (c.op === "close") {

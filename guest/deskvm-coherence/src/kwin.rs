@@ -85,6 +85,35 @@ impl Kwin {
         Ok(())
     }
 
+    /// Keep KDE from locking or blanking the screen (Apps mode: there is no KDE screen to
+    /// unlock from the Mac). Held until `uninhibit` or until we exit.
+    pub fn inhibit(&self) -> Option<u32> {
+        let r = self.conn.call_method(
+            Some("org.freedesktop.ScreenSaver"),
+            "/org/freedesktop/ScreenSaver",
+            Some("org.freedesktop.ScreenSaver"),
+            "Inhibit",
+            &("deskvm-coherence", "deskvm Apps mode: KDE windows are shown on the Mac"),
+        );
+        match r.and_then(|m| m.body().deserialize::<u32>()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("deskvm-coherence: ScreenSaver.Inhibit: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn uninhibit(&self, cookie: u32) {
+        let _ = self.conn.call_method(
+            Some("org.freedesktop.ScreenSaver"),
+            "/org/freedesktop/ScreenSaver",
+            Some("org.freedesktop.ScreenSaver"),
+            "UnInhibit",
+            &(cookie,),
+        );
+    }
+
     pub fn unload_script(&self) {
         self.send(serde_json::json!({"op": "quit"}));
         std::thread::sleep(Duration::from_millis(100));

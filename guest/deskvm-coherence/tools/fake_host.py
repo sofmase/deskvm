@@ -335,7 +335,8 @@ def serve_page(port):
 
 
 def firefox_profile():
-    profile = tempfile.mkdtemp(prefix="deskvm-ffprof-")
+    # In $HOME, not /tmp: Ubuntu's Firefox is a snap with its own /tmp.
+    profile = tempfile.mkdtemp(prefix="deskvm-ffprof-", dir=os.path.expanduser("~"))
     with open(os.path.join(profile, "user.js"), "w") as f:
         for k, v in [
             ("browser.aboutwelcome.enabled", "false"),
@@ -349,6 +350,15 @@ def firefox_profile():
         ]:
             f.write(f'user_pref("{k}", {v});\n')
     return profile
+
+
+QDBUS = next((q for q in ["qdbus-qt6", "qdbus6", "qdbus"] if shutil.which(q)), "qdbus")
+
+
+def klipper(method, *args):
+    """KDE's clipboard (Klipper, in plasmashell) over D-Bus: an independent view of the clipboard."""
+    r = subprocess.run([QDBUS, "org.kde.klipper", "/klipper", f"org.kde.klipper.klipper.{method}", *args], capture_output=True, text=True, timeout=5)
+    return r.stdout.rstrip("\n")
 
 
 def composite(h, wid):
@@ -404,12 +414,13 @@ def main():
     h.send(SET_MODE, struct.pack("<I", 1))
     time.sleep(2.0)
     print("      windows at start:", {k: (v["title"], v["app_id"], v["kind"]) for k, v in h.windows.items()})
+    start = set(h.windows)
 
     # ---- Konsole ----
     t0 = time.time()
     h.send(LAUNCH, pstr("konsole"))
     try:
-        kid = h.wait(lambda: next((k for k, v in h.windows.items() if "konsole" in v["app_id"].lower()), None), 30, "Konsole WindowNew")
+        kid = h.wait(lambda: next((k for k, v in h.windows.items() if k not in start and "konsole" in v["app_id"].lower()), None), 30, "Konsole WindowNew")
         h.wait(lambda: any(f[1] == kid for f in h.frames), 15, "Konsole Frame")
         first = [f for f in h.frames if f[1] == kid][0]
         k = h.windows[kid]
@@ -432,7 +443,7 @@ def main():
     t0 = time.time()
     h.send(LAUNCH, pstr(f"firefox --new-instance --profile {profile} about:blank"))
     try:
-        fid = h.wait(lambda: next((k for k, v in h.windows.items() if "firefox" in v["app_id"].lower() and v["kind"] == 0), None), 60, "Firefox WindowNew")
+        fid = h.wait(lambda: next((k for k, v in h.windows.items() if k not in start and "firefox" in v["app_id"].lower() and v["kind"] == 0), None), 60, "Firefox WindowNew")
         h.wait(lambda: any(f[1] == fid for f in h.frames), 20, "Firefox Frame")
         first = [f for f in h.frames if f[1] == fid][0]
         f = h.windows[fid]
@@ -529,12 +540,12 @@ def main():
     nclips = len(h.clips)
     h.send(CLIPBOARD_TO_GUEST, pstr(text))
     time.sleep(1.0)
-    got = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=5).stdout
-    ck.check("clipboard host -> guest", got == text, f"wl-paste: {got!r}")
+    got = klipper("getClipboardContents")
+    ck.check("clipboard host -> guest", got == text, f"Klipper: {got!r}")
     time.sleep(0.5)
     ck.check("no echo of host clipboard", len(h.clips) == nclips, str(h.clips[nclips:]))
     text2 = f"from KDE ✓ {token}"
-    subprocess.Popen(["wl-copy", text2])
+    klipper("setClipboardContents", text2)
     try:
         h.wait(lambda: any(c[1] == text2 for c in h.clips), 5, "Clipboard")
         ck.check("clipboard guest -> host", True, repr(text2))

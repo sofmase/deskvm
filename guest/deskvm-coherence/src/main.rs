@@ -170,6 +170,7 @@ struct App {
     /// Last pointer target window and global position.
     pointer: Option<(u32, f64, f64)>,
     last_clip: Option<String>,
+    inhibit: Option<u32>,
     last_poll: Instant,
     script_loaded: Instant,
     stats: (u64, u64, u64, Instant),
@@ -249,6 +250,7 @@ fn main() {
         held: VecDeque::new(),
         pointer: None,
         last_clip: None,
+        inhibit: None,
         last_poll: Instant::now(),
         script_loaded: Instant::now(),
         stats: (0, 0, 0, Instant::now()),
@@ -351,14 +353,21 @@ impl App {
                         eprintln!("deskvm-coherence: window {id} ({}) stream ended: {why}", w.info.title);
                         w.streaming = false;
                         self.pw.send(pw::Cmd::Disconnect { id });
+                        // Plasma 5.27 ends a window's stream when the window is resized: start a
+                        // new one at once (a full Frame follows anyway, the size changed).
                         if w.announced && w.retries < 5 {
+                            w.retry_at = Some(Instant::now() + Duration::from_millis(50 + 500 * w.retries as u64));
                             w.retries += 1;
-                            w.retry_at = Some(Instant::now() + Duration::from_millis(500 * w.retries as u64));
                         }
                     }
                 }
             }
-            Ev::Dirty(id) => self.flush(id),
+            Ev::Dirty(id) => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.retries = 0;
+                }
+                self.flush(id)
+            }
             Ev::GuestClipboard(text) => {
                 if self.last_clip.as_deref() == Some(text.as_str()) {
                     return;
@@ -517,6 +526,9 @@ impl App {
     fn command(&mut self, mut c: Value) -> u64 {
         self.seq += 1;
         c["seq"] = json!(self.seq);
+        if self.verbose {
+            eprintln!("deskvm-coherence: KWin command {c}");
+        }
         self.kwin.send(c);
         self.seq
     }
@@ -724,6 +736,9 @@ impl App {
             }
             "active" => {
                 self.active = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if self.verbose {
+                    eprintln!("deskvm-coherence: KWin active window {:?}", self.by_uuid.get(&self.active));
+                }
             }
             "stack" => {
                 if let Some(a) = v.get("s").and_then(Value::as_array) {
@@ -736,6 +751,9 @@ impl App {
                 }
             }
             "ack" => {
+                if self.verbose {
+                    eprintln!("deskvm-coherence: KWin ack {:?}", v.get("seqs"));
+                }
                 if let (Some((seq, _)), Some(a)) = (self.waiting, v.get("seqs").and_then(Value::as_array)) {
                     if a.iter().any(|x| x.as_u64() == Some(seq)) {
                         self.waiting = None;
@@ -759,7 +777,7 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         if self.verbose {
-            eprintln!("deskvm-coherence: KWin window {id} {:?} class={} kind(normal={} dialog={} popup={} shell={}) parent={}", info.title, info.cls, info.normal, info.dialog, info.popup, info.shell, info.parent);
+            eprintln!("deskvm-coherence: KWin window {id} {info:?}");
         }
         self.by_uuid.insert(info.uuid.clone(), id);
         self.wins.insert(
@@ -811,7 +829,8 @@ impl App {
     }
 
     fn mirrored(&self, i: &Info) -> bool {
-        if i.shell || i.client[2] <= 0 || i.client[3] <= 0 {
+        // Tiny windows are helpers (wl-clipboard's 1x1 focus window), not something to show.
+        if i.shell || i.client[2] < 4 || i.client[3] < 4 {
             return false;
         }
         if i.popup {
@@ -957,6 +976,11 @@ impl App {
         if on {
             if !self.apps {
                 eprintln!("deskvm-coherence: Apps mode on");
+                // A locked KDE screen would take all input, and nobody can unlock it from the Mac.
+                unlock_session();
+                if self.inhibit.is_none() {
+                    self.inhibit = self.kwin.inhibit();
+                }
             }
             self.apps = true;
             // Minimized windows have no picture; in Apps mode there is no KDE desktop to restore
@@ -975,6 +999,9 @@ impl App {
             if self.apps {
                 eprintln!("deskvm-coherence: Apps mode off");
             }
+            if let Some(c) = self.inhibit.take() {
+                self.kwin.uninhibit(c);
+            }
             self.apps = false;
             let ids: Vec<u32> = self.wins.values().filter(|w| w.announced).map(|w| w.id).collect();
             for id in ids {
@@ -990,17 +1017,36 @@ impl App {
             return;
         }
         let t0 = Instant::now();
-        let msg = w.store.lock().unwrap().encode(id);
+        let mut st = w.store.lock().unwrap();
+        let msg = st.encode(id);
+        let rects: Vec<(i32, i32, i32, i32)> = if self.verbose { st.last_rects.iter().take(6).map(|r| (r.x, r.y, r.w, r.h)).collect() } else { Vec::new() };
+        drop(st);
         let Some(msg) = msg else { return };
         w.in_flight = true;
         if self.verbose {
-            eprintln!("deskvm-coherence: Frame {id} {} bytes, encode {:.1} ms", msg.len(), t0.elapsed().as_secs_f64() * 1000.0);
+            eprintln!("deskvm-coherence: Frame {id} {} bytes {rects:?}, encode {:.1} ms", msg.len(), t0.elapsed().as_secs_f64() * 1000.0);
         }
         self.stats.2 += 1;
         if !self.send(msg, Some(id)) {
             if let Some(w) = self.wins.get_mut(&id) {
                 w.in_flight = false;
             }
+        }
+    }
+}
+
+/// Unlock this user's graphical (Wayland) login sessions, as `loginctl unlock-session` does.
+fn unlock_session() {
+    let uid = unsafe { libc::getuid() };
+    let out = std::process::Command::new("loginctl").args(["show-user", &uid.to_string(), "-p", "Sessions", "--value"]).output();
+    let Ok(out) = out else { return };
+    for s in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        let t = std::process::Command::new("loginctl").args(["show-session", s, "-p", "Type", "-p", "LockedHint"]).output();
+        let Ok(t) = t else { continue };
+        let t = String::from_utf8_lossy(&t.stdout);
+        if t.contains("Type=wayland") && t.contains("LockedHint=yes") {
+            eprintln!("deskvm-coherence: unlocking session {s} for Apps mode");
+            let _ = std::process::Command::new("loginctl").args(["unlock-session", s]).status();
         }
     }
 }

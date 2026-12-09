@@ -128,8 +128,15 @@ fn connect(
             if ud.verbose {
                 eprintln!("deskvm-coherence: stream {}: {old:?} -> {new:?}", ud.id);
             }
-            if let pw::stream::StreamState::Error(e) = new {
-                let _ = ud.ev.send(Ev::StreamGone { id: ud.id, why: format!("PipeWire stream error: {e}") });
+            match new {
+                pw::stream::StreamState::Error(e) => {
+                    let _ = ud.ev.send(Ev::StreamGone { id: ud.id, why: format!("PipeWire stream error: {e}") });
+                }
+                // The producer node went away (KWin 5.27 does that on every window resize).
+                pw::stream::StreamState::Unconnected if matches!(old, pw::stream::StreamState::Paused | pw::stream::StreamState::Streaming) => {
+                    let _ = ud.ev.send(Ev::StreamGone { id: ud.id, why: "PipeWire node gone".into() });
+                }
+                _ => {}
             }
         })
         .param_changed(|_, ud, pid, param| {
