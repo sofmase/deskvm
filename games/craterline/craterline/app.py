@@ -526,6 +526,13 @@ def _selftest(outdir):
             break
     assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
     assert sc.impact is not None and sc.impact[0] == "pebble"
+    assert len(b.trace_points) > 5, "the actual shot's trail should remain after impact"
+    _key(pygame.K_v)
+    frames(1)
+    assert app.settings["shot_trail"] is False
+    _key(pygame.K_v)
+    frames(1)
+    assert app.settings["shot_trail"] is True
     b.cur.angle, b.cur.power = 12.0, 23.0
     _key(pygame.K_w)
     _key(pygame.K_t)
@@ -652,9 +659,12 @@ def _selftest(outdir):
     assert cfg["n"] == 4 and cfg["rounds"] == 4 and cfg["teams"] == 2, cfg
     assert cfg["kinds"][:4] == [0, 3, 2, 1], cfg["kinds"]
     assert cfg["colors"][1] != 1, "repaint"
-    _key(pygame.K_RETURN)
+    _click((750, 148 + 31))                  # leave the rename box active
+    frames(1)
+    assert sc.editing == 0
+    _click(next(rect.center for action, rect in sc.rows if action == ("start",)))
     frames(2)
-    assert isinstance(app.scene, scenes.GameScene), "Enter on setup should start a match"
+    assert isinstance(app.scene, scenes.GameScene), "Start Battle should also work while renaming"
     game = app.scene
     match = game.match
     assert [p.team for p in match.players] == [0, 1, 0, 1]

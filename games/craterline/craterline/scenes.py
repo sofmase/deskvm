@@ -21,6 +21,7 @@ CONTROLS = [
     ("Space", "fire  (or right-click, or FIRE)"),
     ("E · Tab · 1–0", "open arsenal · cycle · quick slots"),
     ("Drag", "left-drag on the field to aim"),
+    ("V", "show or hide the latest shot trail"),
     ("B / H / K", "shield / patch kit / lodestone"),
     ("`", "cheat console"),
     ("M · F11", "mute · fullscreen"),
@@ -512,20 +513,23 @@ class SetupScene:
         self.app.start_match(specs, c["rounds"], style, teams=c["teams"] if c["n"] > c["teams"] else 0,
                              aim_help=c["aim"])
 
+    def finish_rename(self):
+        if self.editing is None:
+            return
+        i = self.editing
+        if not self.cfg["names"][i].strip():
+            self.cfg["names"][i] = PALETTE[self.cfg["colors"][i]][1]
+        self.editing = None
+
     def handle(self, e):
-        if self.editing is not None:
-            if e.type == pygame.KEYDOWN:
-                names = self.cfg["names"]
-                if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE, pygame.K_TAB):
-                    if not names[self.editing].strip():
-                        names[self.editing] = PALETTE[self.cfg["colors"][self.editing]][1]
-                    self.editing = None
-                elif e.key == pygame.K_BACKSPACE:
-                    names[self.editing] = names[self.editing][:-1]
-                elif e.unicode and e.unicode.isprintable() and len(names[self.editing]) < 12:
-                    names[self.editing] += e.unicode
-            elif e.type == pygame.MOUSEBUTTONDOWN:
-                self.editing = None
+        if self.editing is not None and e.type == pygame.KEYDOWN:
+            names = self.cfg["names"]
+            if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE, pygame.K_TAB):
+                self.finish_rename()
+            elif e.key == pygame.K_BACKSPACE:
+                names[self.editing] = names[self.editing][:-1]
+            elif e.unicode and e.unicode.isprintable() and len(names[self.editing]) < 12:
+                names[self.editing] += e.unicode
             return
         if e.type == pygame.KEYDOWN:
             if e.key == pygame.K_ESCAPE:
@@ -550,6 +554,7 @@ class SetupScene:
                 else:
                     self.adjust(self.focus, 1)
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            self.finish_rename()
             for bid, rect in self.rows:
                 if rect.collidepoint(e.pos):
                     kind = bid[0]
@@ -698,6 +703,7 @@ class GameScene:
         self.impact_t = 0.0
         self.vitals = [(t.hp, t.shield) for t in self.battle.tanks] if self.battle is not None else []
         self.hit_pulses = {}
+        self.trace_key_down = False
 
     def control(self, tank):
         """Who plays this tank's turn: 'human' (this keyboard), 'ai' (run here) or 'remote'."""
@@ -749,6 +755,8 @@ class GameScene:
                 and self.control(b.cur) == "human")
 
     def handle(self, e):
+        if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_v):
+            self.trace_key_down = False
         if self.online is not None and e.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
             self.online.activity()          # an away player is back
         if self.pause:
@@ -765,6 +773,14 @@ class GameScene:
         if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
             self.pause = PauseMenu(self.app)
             self.dragging = False
+            return
+        if e.type == pygame.KEYDOWN and e.key == pygame.K_v:
+            if not self.trace_key_down:
+                self.trace_key_down = True
+                visible = not self.app.settings["shot_trail"]
+                self.app.settings["shot_trail"] = visible
+                store.save_settings(self.app.settings)
+                self.app.toast("Shot trail shown" if visible else "Shot trail hidden", "")
             return
         if e.type == pygame.KEYDOWN and e.key in (pygame.K_LEFT, pygame.K_RIGHT):
             self.held.add(e.key)
@@ -1169,7 +1185,7 @@ class GameScene:
             self.draw_waiting(dst)
             return
         human = self.human_turn()
-        b.draw(dst, show_aim=human and self.aim_mode() == 0)
+        b.draw(dst, show_aim=human and self.aim_mode() == 0, show_trace=self.app.settings["shot_trail"])
         if self.hit_pulses:
             self.draw_hit_pulses(dst)
         if human and self.aim_mode():
@@ -1402,7 +1418,7 @@ class GameScene:
             ui.panel(dst, note, PANEL, EDGE, 9)
             dst.blit(weapon_badge(t.weapon, 34), (note.x + 10, note.y + 11))
             ui.text(dst, spec[2], (note.x + 54, note.y + 9), 15, INK, bold=True, max_width=note.w - 66)
-            ui.text(dst, "Drag to aim  ·  Space fire  ·  E arsenal  ·  Tab cycle",
+            ui.text(dst, "Drag to aim  ·  Space fire  ·  E arsenal  ·  V shot trail",
                     (note.x + 54, note.y + 32), 13, INK_DIM)
         elif self.shot is not None and b.phase == "flight":
             guided = any(q.kind == "guided" for q in b.projectiles)
