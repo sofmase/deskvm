@@ -98,8 +98,12 @@ pub fn start(ev: Sender<Ev>) -> Result<(Wl, Caps), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("Wayland: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("Wayland registry: {e}"))?;
     let qh = queue.handle();
-    let screencast: Option<ZkdeScreencastUnstableV1> = globals.bind(&qh, 1..=5, ()).ok();
-    let fake: Option<OrgKdeKwinFakeInput> = globals.bind(&qh, 4..=6, ()).ok();
+    // Capped by the XML we were built with (Plasma 5.27 ships older protocol files). Version 6
+    // of the screencast replaces `created(node)` with an object serial: stay at 5.
+    let sc_max = ZkdeScreencastUnstableV1::interface().version.min(5);
+    let fi_max = OrgKdeKwinFakeInput::interface().version.min(6);
+    let screencast: Option<ZkdeScreencastUnstableV1> = globals.bind(&qh, 1..=sc_max, ()).ok();
+    let fake: Option<OrgKdeKwinFakeInput> = globals.bind(&qh, 4..=fi_max, ()).ok();
     let seat: Option<WlSeat> = globals.bind(&qh, 1..=8, ()).ok();
     let ext: Option<ext_dc::manager::ExtDataControlManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let wlr: Option<wlr_dc::manager::ZwlrDataControlManagerV1> =
@@ -176,7 +180,12 @@ fn run(
             return Err(e.to_string());
         }
         if fds[0].revents != 0 {
-            guard.read().map_err(|e| e.to_string())?;
+            match guard.read() {
+                Ok(_) => {}
+                // Spurious wakeup (another reader took the events): not an error.
+                Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.to_string()),
+            }
         } else {
             drop(guard);
         }
@@ -208,6 +217,15 @@ const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/
 
 impl State {
     fn command(&mut self, c: Cmd, qh: &QueueHandle<State>) {
+        if std::env::var_os("DESKVM_COH_DEBUG").is_some() {
+            match &c {
+                Cmd::Key { code, pressed } => eprintln!("wl: key {code} {pressed}"),
+                Cmd::Motion { x, y } => eprintln!("wl: motion {x} {y}"),
+                Cmd::Button { button, pressed } => eprintln!("wl: button {button} {pressed}"),
+                Cmd::Axis { axis, value } => eprintln!("wl: axis {axis} {value}"),
+                _ => {}
+            }
+        }
         match c {
             Cmd::Stream { id, uuid } => {
                 let Some(sc) = &self.screencast else {
@@ -294,6 +312,8 @@ impl Dispatch<ZkdeScreencastStreamUnstableV1, u32> for State {
     fn event(st: &mut Self, s: &ZkdeScreencastStreamUnstableV1, e: zkde_screencast_stream_unstable_v1::Event, id: &u32, _: &Connection, _: &QueueHandle<Self>) {
         let id = *id;
         let ours = st.streams.get(&id).map(|x| x.id() == s.id()).unwrap_or(false);
+        // Plasma 5.27's protocol has no other events: `_` is unreachable there.
+        #[allow(unreachable_patterns)]
         match e {
             zkde_screencast_stream_unstable_v1::Event::Created { node } => {
                 if ours {

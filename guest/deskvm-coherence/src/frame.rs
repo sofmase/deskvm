@@ -78,6 +78,8 @@ pub struct Store {
     /// Pixels per point, from HostHello (KDE runs at the same scale).
     pub scale: i32,
     pub frames_in: u64,
+    /// Rectangles of the last encoded Frame (for logs).
+    pub last_rects: Vec<R>,
 }
 
 const MAX_RECTS: usize = 16;
@@ -177,6 +179,7 @@ impl Store {
         if rects.is_empty() {
             return None;
         }
+        self.last_rects = rects.clone();
         let total: i64 = rects.iter().map(|r| r.area()).sum();
         let mut msg = proto::Msg::with_capacity(proto::T_FRAME, 16 + rects.len() * 16 + (total * 4) as usize)
             .u32(id)
@@ -214,10 +217,8 @@ pub fn diff(cur: &[u8], old: &[u8], w: i32, h: i32) -> Vec<R> {
             let (a, b) = row(y);
             if a != b {
                 last = y;
-                let first = a.chunks_exact(4).zip(b.chunks_exact(4)).position(|(p, q)| p != q).unwrap();
-                let end = a.chunks_exact(4).zip(b.chunks_exact(4)).rposition(|(p, q)| p != q).unwrap() + 1;
-                x0 = x0.min(first);
-                x1 = x1.max(end);
+                x0 = x0.min(first_diff(a, b) / 4);
+                x1 = x1.max(last_diff(a, b) / 4 + 1);
             }
             y += 1;
         }
@@ -225,6 +226,25 @@ pub fn diff(cur: &[u8], old: &[u8], w: i32, h: i32) -> Vec<R> {
         y = last + 1;
     }
     out
+}
+
+/// Index of the first differing byte (the slices differ). Compares 64-byte blocks first
+/// (memcmp), then bytes.
+fn first_diff(a: &[u8], b: &[u8]) -> usize {
+    let mut i = 0;
+    while i + 64 <= a.len() && a[i..i + 64] == b[i..i + 64] {
+        i += 64;
+    }
+    i + a[i..].iter().zip(&b[i..]).position(|(p, q)| p != q).unwrap_or(0)
+}
+
+/// Index of the last differing byte (the slices differ).
+fn last_diff(a: &[u8], b: &[u8]) -> usize {
+    let mut j = a.len();
+    while j >= 64 && a[j - 64..j] == b[j - 64..j] {
+        j -= 64;
+    }
+    a[..j].iter().zip(&b[..j]).rposition(|(p, q)| p != q).unwrap_or(0)
 }
 
 /// Merge a damage list into a few rectangles: union touching ones; past `max`, one bounding box.
