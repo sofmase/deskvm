@@ -382,6 +382,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Apps mode: open menus no longer change their window's picture.** KWin draws a window's
+  popups into its stream, which grows to hold them (Firefox ☰ menu: 1280x843 → 1280x902), and
+  the crop found no matching rect, so the whole stream went out (a menu above or left of the
+  window would have shifted the picture). The store now knows the union of its popups' rects
+  and crops the window out of the larger stream. Verified: Firefox with the menu open stays
+  2560x1686 px; the menu is its own child window at the right place.
 - **VM creation on stock macOS** (`785fab5`): the `v0.1.0` bundle failed creating Ubuntu and
   Fedora because system `openssl passwd` rejects `-6`. Generate the same Linux-compatible
   SHA-512-crypt hash in Rust and clear creation state before surfacing errors. Built the

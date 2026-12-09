@@ -60,6 +60,30 @@ pub struct Geo {
     pub client: [i32; 4],
     pub frame: [i32; 4],
     pub buffer: [i32; 4],
+    /// Unions of the client, frame and buffer rects of the popups on this window (menus are
+    /// drawn into their window's stream, which then grows to hold them); w = 0: none.
+    pub kids: [[i32; 4]; 3],
+}
+
+fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    if b[2] <= 0 || b[3] <= 0 {
+        return a;
+    }
+    if a[2] <= 0 || a[3] <= 0 {
+        return b;
+    }
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
+impl Geo {
+    /// Add a popup's rects to `kids`.
+    pub fn add_kid(&mut self, client: [i32; 4], frame: [i32; 4], buffer: [i32; 4]) {
+        for (k, r) in self.kids.iter_mut().zip([client, frame, buffer]) {
+            *k = union(*k, r);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,10 +130,21 @@ impl Store {
                 scales.push(s);
             }
         }
-        for s in scales {
+        for s in &scales {
             for o in [self.geo.client, self.geo.frame, self.geo.buffer] {
                 if o[2] > 0 && o[2] * s == bw && o[3] * s == bh {
                     return R::new((c[0] - o[0]) * s, (c[1] - o[1]) * s, c[2] * s, c[3] * s).intersect(&all);
+                }
+            }
+        }
+        // The stream holds the window and its open menus: find the window inside it.
+        for s in &scales {
+            for o in [self.geo.client, self.geo.frame, self.geo.buffer] {
+                for k in self.geo.kids {
+                    let u = union(o, k);
+                    if k[2] > 0 && u[2] * s == bw && u[3] * s == bh {
+                        return R::new((c[0] - u[0]) * s, (c[1] - u[1]) * s, c[2] * s, c[3] * s).intersect(&all);
+                    }
                 }
             }
         }

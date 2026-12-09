@@ -896,6 +896,27 @@ impl App {
             }
             _ => {}
         }
+        self.refresh_kids();
+    }
+
+    /// Give each window's store the rects of the popups drawn into its stream (all popups below it).
+    fn refresh_kids(&mut self) {
+        let mut kids: HashMap<u32, Geo> = HashMap::new();
+        for w in self.wins.values().filter(|w| w.info.popup) {
+            let mut at = self.parent_of(&w.info);
+            for _ in 0..16 {
+                let Some(p) = at else { break };
+                kids.entry(p).or_default().add_kid(w.info.client, w.info.frame, w.info.buffer);
+                at = self.wins.get(&p).filter(|x| x.info.popup).and_then(|x| self.parent_of(&x.info));
+            }
+        }
+        for w in self.wins.values() {
+            let k = kids.get(&w.id).map(|g| g.kids).unwrap_or_default();
+            let mut s = w.store.lock().unwrap();
+            if s.geo.kids != k {
+                s.geo.kids = k;
+            }
+        }
     }
 
     fn upsert(&mut self, info: Info) {
@@ -903,7 +924,7 @@ impl App {
             if let Some(w) = self.wins.get_mut(id) {
                 w.info = info;
                 let mut s = w.store.lock().unwrap();
-                s.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer };
+                s.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer, kids: s.geo.kids };
             }
             return;
         }
@@ -1111,7 +1132,7 @@ impl App {
         w.in_flight = false;
         w.retries = 0;
         let mut st = Store::new(scale);
-        st.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer };
+        st.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer, kids: Default::default() };
         // Plasma 5.27 streams windows at 1x: take the pictures from screenshots (shot.rs).
         st.hires = !self.k6 && scale > 1 && self.hires_ok;
         w.store = Arc::new(Mutex::new(st));
