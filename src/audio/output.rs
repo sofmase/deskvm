@@ -2,12 +2,14 @@
 use std::ffi::c_void;
 use std::io::{self, Read};
 use std::ptr::{self, NonNull};
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::Mutex;
 
 const BUFFER_COUNT: usize = 3;
 const FRAME_BYTES: usize = 4;
 const CHUNK: usize = 960 * FRAME_BYTES; // 20 milliseconds
+const PREFILL: usize = 3 * CHUNK;
+const MAX_QUEUED: usize = 9 * CHUNK;
 
 #[repr(C)]
 struct AudioFormat {
@@ -55,10 +57,54 @@ unsafe extern "C" {
     fn AudioQueueDispose(queue: QueueRef, immediate: u8) -> i32;
 }
 
-/// The queue returns each completed buffer for reuse. The callback never reads from the guest.
-unsafe extern "C" fn recycle(context: *mut c_void, _queue: QueueRef, buffer: *mut AudioBuffer) {
-    let sender = unsafe { &*context.cast::<SyncSender<usize>>() };
-    let _ = sender.try_send(buffer as usize);
+struct Samples {
+    pending: VecDeque<u8>,
+    playing: bool,
+}
+
+impl Samples {
+    fn new() -> Self {
+        Self { pending: VecDeque::with_capacity(MAX_QUEUED), playing: false }
+    }
+
+    fn push(&mut self, input: &[u8; CHUNK]) {
+        if self.pending.len() == MAX_QUEUED {
+            self.pending.drain(..CHUNK);
+        }
+        self.pending.extend(input);
+    }
+
+    fn fill(&mut self, output: &mut [u8; CHUNK]) {
+        if !self.playing && self.pending.len() >= PREFILL {
+            self.playing = true;
+        }
+        if self.playing && self.pending.len() >= CHUNK {
+            let (a, b) = self.pending.as_slices();
+            let split = a.len().min(CHUNK);
+            output[..split].copy_from_slice(&a[..split]);
+            output[split..].copy_from_slice(&b[..CHUNK - split]);
+            self.pending.drain(..CHUNK);
+        } else {
+            self.playing = false;
+            output.fill(0);
+        }
+    }
+}
+
+// Queue another buffer even during silence. Guest packet timing and SSH pauses
+// must never drain the hardware queue and prevent later effects from playing.
+unsafe extern "C" fn replenish(context: *mut c_void, queue: QueueRef, buffer: *mut AudioBuffer) {
+    let samples = unsafe { &*context.cast::<Mutex<Samples>>() };
+    let frames = unsafe { &mut *(*buffer).data.cast::<[u8; CHUNK]>() };
+    if let Ok(mut samples) = samples.try_lock() {
+        samples.fill(frames);
+    } else {
+        frames.fill(0);
+    }
+    unsafe {
+        (*buffer).size = CHUNK as u32;
+        AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null());
+    }
 }
 
 fn check(status: i32, operation: &str) -> io::Result<()> {
@@ -71,15 +117,13 @@ fn check(status: i32, operation: &str) -> io::Result<()> {
 
 struct Queue {
     queue: NonNull<c_void>,
-    free: Receiver<usize>,
-    // Audio Toolbox can still call `recycle` until the queue has been disposed.
-    _sender: Box<SyncSender<usize>>,
+    // The hardware callback can still refer to this allocation until disposal.
+    samples: Box<Mutex<Samples>>,
 }
 
 impl Queue {
     fn new() -> io::Result<Self> {
-        let (sender, free) = mpsc::sync_channel(BUFFER_COUNT);
-        let mut sender = Box::new(sender);
+        let mut samples = Box::new(Mutex::new(Samples::new()));
         let format = AudioFormat {
             sample_rate: 48_000.0,
             format: u32::from_be_bytes(*b"lpcm"),
@@ -92,32 +136,33 @@ impl Queue {
             reserved: 0,
         };
         let mut raw = ptr::null_mut();
-        check(unsafe {
-            AudioQueueNewOutput(&format, recycle, ptr::from_mut(&mut *sender).cast(),
-                                ptr::null(), ptr::null(), 0, &mut raw)
-        }, "create audio output")?;
+        check(
+            unsafe {
+                AudioQueueNewOutput(&format, replenish, ptr::from_mut(&mut *samples).cast(),
+                                    ptr::null(), ptr::null(), 0, &mut raw)
+            },
+            "create audio output",
+        )?;
         let queue = NonNull::new(raw).ok_or_else(|| io::Error::other("no audio output queue"))?;
-        let output = Self { queue, free, _sender: sender };
+        let output = Self { queue, samples };
         for _ in 0..BUFFER_COUNT {
             let mut buffer = ptr::null_mut();
             check(unsafe { AudioQueueAllocateBuffer(raw, CHUNK as u32, &mut buffer) }, "allocate audio buffer")?;
             if buffer.is_null() {
                 return Err(io::Error::other("no audio buffer was allocated"));
             }
-            output._sender.try_send(buffer as usize)
-                .map_err(|_| io::Error::other("could not initialize audio buffers"))?;
+            unsafe {
+                ptr::write_bytes((*buffer).data, 0, CHUNK);
+                (*buffer).size = CHUNK as u32;
+                check(AudioQueueEnqueueBuffer(raw, buffer, 0, ptr::null()), "queue audio")?;
+            }
         }
+        check(unsafe { AudioQueueStart(raw, ptr::null()) }, "start audio output")?;
         Ok(output)
     }
 
-    fn enqueue(&self, chunk: &[u8]) -> io::Result<()> {
-        let buffer = self.free.recv_timeout(Duration::from_secs(2))
-            .map_err(|_| io::Error::other("Mac audio output stopped receiving data"))? as *mut AudioBuffer;
-        unsafe {
-            ptr::copy_nonoverlapping(chunk.as_ptr(), (*buffer).data, chunk.len());
-            (*buffer).size = chunk.len() as u32;
-            check(AudioQueueEnqueueBuffer(self.queue.as_ptr(), buffer, 0, ptr::null()), "queue audio")
-        }
+    fn push(&self, chunk: &[u8; CHUNK]) {
+        self.samples.lock().unwrap().push(chunk);
     }
 }
 
@@ -129,13 +174,38 @@ impl Drop for Queue {
 
 pub(super) fn play(mut pcm: impl Read) -> io::Result<()> {
     let mut chunk = [0; CHUNK];
-    // PipeWire only sends frames when a guest application starts playback.
     pcm.read_exact(&mut chunk)?;
     let output = Queue::new()?;
-    output.enqueue(&chunk)?;
-    check(unsafe { AudioQueueStart(output.queue.as_ptr(), ptr::null()) }, "start audio output")?;
     loop {
+        output.push(&chunk);
         pcm.read_exact(&mut chunk)?;
-        output.enqueue(&chunk)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_recovers_after_a_gap_without_losing_the_next_onset() {
+        let mut samples = Samples::new();
+        let mut output = [0; CHUNK];
+        for value in 1..=3 {
+            samples.push(&[value; CHUNK]);
+        }
+        for value in 1..=3 {
+            samples.fill(&mut output);
+            assert_eq!(output, [value; CHUNK]);
+        }
+        samples.fill(&mut output);
+        assert_eq!(output, [0; CHUNK]);
+        samples.push(&[4; CHUNK]);
+        samples.fill(&mut output);
+        assert_eq!(output, [0; CHUNK]);
+        for value in 5..=6 {
+            samples.push(&[value; CHUNK]);
+        }
+        samples.fill(&mut output);
+        assert_eq!(output, [4; CHUNK]);
     }
 }

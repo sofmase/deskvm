@@ -413,6 +413,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Audio after a pause**: the owner's installed build produced an opening click and then
+  went quiet. A 760 Hz diagnostic still reached the guest's playback monitor. Keep the
+  Mac hardware queue fed while the guest is silent and refill a small PCM buffer before
+  resuming playback. The owner heard both beeps through the buffered route and a game
+  explosion in the sound test. Reworked Craterline's firing, impact, bounce and landing
+  samples to carry more energy in the midrange.
 - **Linux playback and Craterline refresh** (`7d48aa5`, `5bf2c5e`, `b6bd146`): the
   owner's Mac played a native tone but was silent on the VirtIO tone. A transient PipeWire
   playback sink now sends stereo PCM through DeskVM's existing guest SSH session and plays
