@@ -23,7 +23,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/ops.rs` | Work that is not UI: SSH (`ssh_run`, one shared connection per VM: `ssh_control_path`), guest monitor thread (stats, auto port forwarding, hostname, guest settings hook), snapshots, clones, disk growth. |
 | `src/firstboot.rs` | The first install: `install_script` (`/usr/local/sbin/deskvm-install-desktop`, run by cloud-init and by Retry), the progress block of the monitor's stats script (`GUEST_SCRIPT`), the Mac-side state (`observe`, `state`, `status_line`), the overlay over the VM display, `retry`. |
 | `src/apps.rs` | Seamless guest apps, Mac side: vsock listener on port 7100 (`listen`, after start/resume), protocol v1 codec, one `AppView` NSWindow per guest toplevel (frames → layer contents, newest frame only), keyboard (Mac → evdev, ⌘ = Ctrl, ⌃ = Meta), mouse, scroll, resize, close. Control commands `app NAME COMMAND…`, `apps NAME`. Design and wire protocol: `docs/SEAMLESS-APPS.md`. |
-| `guest/deskvm-coherence` | Apps mode, guest side (replaces `guest/deskvm-apps`): systemd user service in the KDE Plasma Wayland session (KWin 6 and 5.27), wire protocol v2 over vsock 7100. `kwin.js` (KWin script: windows → our D-Bus service `org.deskvm.Coherence`, commands back by long poll), `kwin.rs`, `wl.rs` (zkde_screencast per window, fake input, ext/wlr data control), `pw.rs` (PipeWire SHM frames), `frame.rs` (diff → Frame), `main.rs` (mode, windows, input). `install.sh`, `.service`, `.desktop` (KWin authorization), `tools/fake_host.py` (TCP test host, run in the guest). |
+| `guest/deskvm-coherence` | Apps mode, guest side (replaces `guest/deskvm-apps`): systemd user service in the KDE Plasma Wayland session (KWin 6 and 5.27), wire protocol v2 over vsock 7100. `kwin.js` (KWin script: windows → our D-Bus service `org.deskvm.Coherence`, commands back by long poll), `kwin.rs`, `wl.rs` (zkde_screencast per window, fake input, ext/wlr data control), `pw.rs` (PipeWire SHM frames), `shot.rs` (Plasma 5.27: window pictures at 2× from KWin's ScreenShot2), `frame.rs` (diff → Frame), `main.rs` (mode, windows, input). `install.sh`, `.service`, `.desktop` (KWin authorization), `tools/fake_host.py` (TCP test host, run in the guest). |
 | `guest/deskvm-apps` | Old guest side (a private Smithay compositor). Replaced by `deskvm-coherence`: single-instance apps (Firefox) crossed between the two sessions. |
 | `tools/fake_guest.py` | Stand-in for the guest compositor (Python, vsock): one test window, logs input. Run it in a VM to test the Mac side alone. |
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
@@ -156,8 +156,16 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
     polls stop.
   - KWin 5.27 scripting has no `clientGeometry`/`clientPos`/`maximizeMode`: the content is
     frame ∩ `bufferGeometry` (SSD: buffer inside frame; CSD: frame inside buffer + shadow).
-    5.27's window stream is the surface only, at **logical** size (640×520 px for a 640×520
-    window at scale 2: blurry on Retina), and it ends (PipeWire node gone) on every resize.
+    5.27's window stream is the client area at **1×** (KWin 5.27 renders it with
+    `setRenderTargetScale(1.0)`; blurry on Retina). So on 5.27 the stream only says "changed" and
+    `shot.rs` takes the picture with `org.kde.KWin.ScreenShot2.CaptureWindow`
+    (`native-resolution`): 2× pixels. ScreenShot2 is restricted like the Wayland globals:
+    `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2` in the same `.desktop`.
+  - KWin 5.27 after a resize renegotiates the stream size (we get the new Format) but then never
+    sends again: its renegotiation sets `m_streaming = false` and only a stream **state change**
+    sets it back. The agent pauses and resumes its side (`pw_stream_set_active`) 30/100 ms after
+    a new size and re-kicks if no picture came within 600 ms. (Earlier "the stream ends on
+    resize" was our own retry tearing it down.)
   - KWin 6.7 window streams: client area at device pixels, first frame on connect, none while
     idle, a new size renegotiates in place. Popups/menus/tooltips are their own KWin windows
     (`popupWindow`, `transientFor` = parent), so they stream separately.
@@ -187,6 +195,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   handle-power-key inhibitor and then does nothing (`powerButtonAction=8` works on X11 only), so
   Shut down hung. `/etc/systemd/logind.conf.d/deskvm-power.conf` (`HandlePowerKey=poweroff`,
   `PowerKeyIgnoreInhibited=yes`) fixes it from the next boot (a logind SIGHUP was not enough).
+- **The monitor's guest script must exit 0**: its last line was `pgrep plasmashell || pgrep
+  gnome-shell && echo desktop=1`, which fails until the desktop runs, so `ssh_run` returned an
+  error on every poll of the first install and the status stayed "starting the first boot" for
+  the whole install (Ubuntu, 15 min). `GUEST_SCRIPT` now ends with `exit 0`.
 - **The first-boot reboot is quick and stays in the same VZ run** (VM state stays Running; SSH
   is back ~10 s later, before Plasma). "Desktop ready" waits for `plasmashell`/`gnome-shell`
   (`desktop=1` in the stats script), or 5 minutes.
@@ -304,12 +316,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `/usr/local/lib/deskvm-coherence/.version`. Verified in fed (Fedora 43): first install ~12 min,
   service connects (screencast, fake input, ext data control), `mode fed apps` + `app fed
   konsole` gave a Mac window at 1822×1104 px with content, `mode fed desktop` removed it.
-- `in progress (2026-12-09)` **deskvm-coherence** (merged): Fedora verified
-  with the TCP fake host (25/25). Open: Plasma 5.27 window streams after a resize (end, restart
-  once, then stop) and their 1× resolution; Ubuntu's KDE scale on Wayland (was 1 at 2560×1600
-  in the test VM: KDE logical ≠ Mac points until deskvm sets scale 2); Cursor shapes; images on
-  the clipboard; windows bigger than the guest screen (input can only reach what is on screen);
-  hover over a window covered by the Plasma panel; end-to-end with the Mac side over vsock.
+- `in progress (2026-12-09)` **deskvm-coherence**: Fedora 25/25 and Ubuntu 24.04 (Plasma 5.27)
+  25/25 with the TCP fake host; end to end with the Mac side on both. Ubuntu fixes on branch
+  `coherence-ubuntu` (see Progress log). Open: Cursor shapes; images on the clipboard; windows
+  bigger than the guest screen (input can only reach what is on screen); hover over a window
+  covered by the Plasma panel; on 5.27 every change costs a 1× stream render plus a 2×
+  screenshot (KWin ~195% CPU while scrolling Firefox); Fedora not re-tested live after the
+  5.27 changes (they are behind `k6 == false`, and `.desktop` gained one key).
 - `done (2026-12-09)` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
   - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
@@ -375,6 +388,31 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   READY IN. Not verified: `wrangler dev` / a deployed Worker (relay code unchanged, so its
   tests were not rerun), two humans on real screens, a real network blip (cut via socket
   shutdown), the Ubuntu VM.
+
+- **Apps mode on Ubuntu 24.04 (Plasma 5.27 Wayland)**, branch `coherence-ubuntu`. Fixes:
+  (1) window streams stall after a resize: pause/resume our side so KWin 5.27 streams again
+  (`Ev::Renegotiated`, `Win::kick`); (2) 1× pictures: `shot.rs`, ScreenShot2 `CaptureWindow`
+  at native resolution, triggered by the stream; (3) first-install progress never showed
+  (`GUEST_SCRIPT` exit status, see Gotchas); (4) with progress working, certs/games/apps
+  installers started during the install and were cut by its sshd restart: the monitor now runs
+  them only once the first install is over. KDE scale 2 and Firefox started from KDE (snap)
+  already worked on a fresh VM; the earlier failures came from the hand-converted test VM.
+  Verified in two fresh VMs (`DESKVM_ROOT=~/vms-ubu`, `--distro ubuntu`, both deleted):
+  first install 14-15 min; with fix (3) the status showed every step ("downloading packages,
+  350 of 880, 22%") from 5 s after start; `ensure_apps` built and installed the agent by itself
+  in 3 min 49 s (first VM) and 5 min 7 s (second, with fixes, after games) after the desktop;
+  `deskvm-display` set scale 2 at 2560×1600. Fix (4) built and unit-tested, not watched live. `tools/fake_host.py` 25/25: Konsole first Frame 1560×1000 px for 780×500 pt,
+  Firefox 2560×1512, Configure 1000×700 → 2000×1400 in 0.55 s, six Configure resizes in a row
+  each followed by typing (all 2× frames), typing loads the page, scroll, menu kind 2 at
+  (499,232), clipboard both ways + no echo, Ctrl+C, SetMode 0/1, snap Firefox from
+  `kioclient exec` appears in 4.9 s, CloseRequest. Traffic/CPU: idle 0 frames, agent 0%,
+  KWin 1%; typing in Firefox 1.25 MB/frame (URL dropdown), agent 5%, KWin 256%; scrolling
+  4 MB/frame, KWin 195%. PNGs checked: text sharp at 2×. Real Mac side: `mode ubu apps`,
+  `app ubu konsole` → `apps ubu` shows `surface 1560x1000 px`, Firefox `2560x1512 px`; on the
+  second fresh VM (agent from `ensure_apps`) Konsole `911x524` → `surface 1822x1048 px`.
+  Craterline (Xwayland) came at 2560×1456 for a 1280×756 window: Xwayland client rect on 5.27
+  is still off.
+  Fedora: not re-tested live (fed was shut down).
 - **deskvm-coherence**, Apps mode guest agent (merged to main; installed by `ensure_apps`). Every KDE window, including ones opened inside KDE, is a
   Mac window: KWin script → D-Bus (windows, stacking, commands), zkde_screencast per window →
   PipeWire SHM → diff → Frame, fake input, data-control clipboard, Launch via `systemd-run

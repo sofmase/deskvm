@@ -55,8 +55,11 @@ elif [ -e /run/cloud-init/status.json ] && [ ! -e /run/cloud-init/result.json ];
   echo "install_stage=$(grep -o '"stage": *"[^"]*"' /run/cloud-init/status.json | head -n1 | cut -d'"' -f4)"
   progress_
 fi
-# The desktop session is up (Plasma or GNOME): "Desktop ready" waits for it after the reboot.
-pgrep -x plasmashell >/dev/null || pgrep -x gnome-shell >/dev/null && echo "desktop=1"
+# The desktop session is up (Plasma): "Desktop ready" waits for it after the reboot. Exit 0
+# either way: a failing last command fails the whole ssh call, and the monitor then took the
+# guest for silent (no progress during the whole first install).
+if pgrep -x plasmashell >/dev/null; then echo "desktop=1"; fi
+exit 0
 "#;
 
 /// The desktop packages for a distro and desktop.

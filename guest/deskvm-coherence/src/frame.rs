@@ -77,6 +77,8 @@ pub struct Store {
     pub geo: Geo,
     /// Pixels per point, from HostHello (KDE runs at the same scale).
     pub scale: i32,
+    /// Pictures come from window screenshots (shot.rs); the stream only signals changes.
+    pub hires: bool,
     pub frames_in: u64,
     /// Rectangles of the last encoded Frame (for logs).
     pub last_rects: Vec<R>,

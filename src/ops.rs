@@ -544,11 +544,15 @@ pub(crate) fn start_monitor() {
                 if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());
                 }
-                certs::ensure(&cfg);
-                if cfg.games {
-                    ensure_games(&cfg);
+                // Not while the first install runs: its package upgrades restart sshd, which
+                // cut these sessions ("not installed: exit status 255") and they waited anyway.
+                if info.install.is_none() {
+                    certs::ensure(&cfg);
+                    if cfg.games {
+                        ensure_games(&cfg);
+                    }
+                    ensure_apps(&cfg);
                 }
-                ensure_apps(&cfg);
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();
                     if ssh_run(&cfg, &format!("sudo hostnamectl set-hostname {h} && sudo sed -i 's/^127.0.1.1.*/127.0.1.1 {h}/' /etc/hosts"), Duration::from_secs(10)).is_ok() {
