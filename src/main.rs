@@ -17,6 +17,7 @@ mod firstboot;
 mod login;
 mod ops;
 mod qcow2;
+mod template_disk;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -756,8 +757,15 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
     }
     let result = (|| -> Result<(), String> {
         let img = base_image(name, distro)?;
-        set_progress(name, "unpacking the disk image");
-        qcow2::convert_to_raw(&img, &dir.join("disk"), disk_gib << 30)?;
+        let disk = dir.join("disk");
+        if distro == "debian" {
+            set_progress(name, "preparing the template disk");
+            let cache = vms_root().join(".cache/template-disks-v1");
+            template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
+        } else {
+            set_progress(name, "unpacking the disk image");
+            qcow2::convert_to_raw(&img, &disk, disk_gib << 30)?;
+        }
 
         let cfg = Config {
             name: name.to_string(),

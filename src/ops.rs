@@ -715,8 +715,8 @@ pub(crate) fn when(secs: u64) -> String {
     run(Command::new("date").args(["-r", &secs.to_string(), "+%d %b %Y, %H:%M"])).unwrap_or_default().trim().to_string()
 }
 
-/// APFS clone (copy-on-write): instant, and shares blocks until either side changes.
-fn clone_file(src: &Path, dst: &Path) -> Result<(), String> {
+/// Copy-on-write on APFS, with `cp`'s copy fallback on other volumes.
+pub(crate) fn clone_file(src: &Path, dst: &Path) -> Result<(), String> {
     run(Command::new("cp").arg("-c").arg(src).arg(dst)).map(|_| ())
 }
 

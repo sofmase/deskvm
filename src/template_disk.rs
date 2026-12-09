@@ -1,0 +1,163 @@
+//! Prepare one raw disk per QCOW2 template and clone it for new VMs.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+fn image_key(input: &File) -> io::Result<String> {
+    let m = input.metadata()?;
+    // A replacement changes the file identity. An in-place update changes its change time,
+    // even when the replacement has the same length and retains the old modification time.
+    Ok(format!("{:x}-{:x}-{:x}-{:x}-{:x}", m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
+}
+
+pub(crate) fn create(
+    image: &Path,
+    cache_root: &Path,
+    disk: &Path,
+    min_size: u64,
+    progress: impl Fn(&str),
+) -> Result<(), String> {
+    let name = image.file_name().ok_or("Template image has no filename")?;
+    let cache = cache_root.join(name);
+    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+
+    // `deskvm create` can run in multiple processes. Keep extraction and cloning under the
+    // same lock so a newer template cannot remove the cached base while another VM clones it.
+    let lock = OpenOptions::new().write(true).create(true).truncate(false)
+        .open(cache.join("lock")).map_err(|e| e.to_string())?;
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(format!("Cannot lock the template cache: {error}"));
+        }
+    }
+
+    let mut input = File::open(image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let key = image_key(&input).map_err(|e| e.to_string())?;
+    let base = cache.join(format!("{key}.raw"));
+    if !base.is_file() {
+        progress("unpacking the template for first use");
+        if let Err(error) = crate::qcow2::convert_open_image(&mut input, &base, 0) {
+            let _ = fs::remove_file(base.with_extension("part"));
+            return Err(error);
+        }
+        if image_key(&input).ok().as_deref() != Some(key.as_str()) {
+            let _ = fs::remove_file(&base);
+            return Err("The template image changed while it was being unpacked. Try again.".into());
+        }
+    }
+
+    progress("cloning the template disk");
+    crate::ops::clone_file(&base, disk)?;
+    let output = OpenOptions::new().write(true).open(disk).map_err(|e| e.to_string())?;
+    if output.metadata().map_err(|e| e.to_string())?.len() < min_size {
+        output.set_len(min_size).map_err(|e| e.to_string())?;
+    }
+
+    // Finished VMs own their clones, so removing an outdated base leaves their disks intact.
+    // An interrupted extraction leaves only a temporary file.
+    if let Ok(entries) = fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let extension = path.extension().and_then(|ext| ext.to_str());
+            if path != base && matches!(extension, Some("raw" | "part")) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Workspace(PathBuf);
+
+    impl Workspace {
+        fn new() -> Self {
+            let test_dir = std::env::temp_dir().join(format!("deskvm-template-{:016x}", getrandom::u64().unwrap()));
+            fs::create_dir(&test_dir).unwrap();
+            Self(test_dir)
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_image(path: &Path, first_byte: u8) {
+        // Header, L1 table, L2 table and one mapped data cluster, with a 1 KiB virtual disk.
+        let mut image = [0u8; 2048];
+        image[..4].copy_from_slice(b"QFI\xfb");
+        image[4..8].copy_from_slice(&2u32.to_be_bytes());
+        image[20..24].copy_from_slice(&9u32.to_be_bytes());
+        image[24..32].copy_from_slice(&1024u64.to_be_bytes());
+        image[36..40].copy_from_slice(&1u32.to_be_bytes());
+        image[40..48].copy_from_slice(&512u64.to_be_bytes());
+        image[512..520].copy_from_slice(&1024u64.to_be_bytes());
+        image[1024..1032].copy_from_slice(&1536u64.to_be_bytes());
+        image[1536] = first_byte;
+        fs::write(path, image).unwrap();
+    }
+
+    #[test]
+    fn concurrent_creates_share_a_base_but_have_independent_disks() {
+        let workspace = Workspace::new();
+        let cache = workspace.0.join("cache");
+        let image = workspace.0.join("template.qcow2");
+        let first = workspace.0.join("first");
+        let second = workspace.0.join("second");
+        write_image(&image, b'a');
+
+        let conversions = AtomicUsize::new(0);
+        let progress = |message: &str| {
+            if message.starts_with("unpacking") {
+                conversions.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        std::thread::scope(|threads| {
+            threads.spawn(|| create(&image, &cache, &first, 2048, progress).unwrap());
+            threads.spawn(|| create(&image, &cache, &second, 0, progress).unwrap());
+        });
+        assert_eq!(conversions.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::metadata(&first).unwrap().len(), 2048);
+        assert_eq!(fs::metadata(&second).unwrap().len(), 1024);
+
+        use std::os::unix::fs::FileExt;
+        OpenOptions::new().write(true).open(first).unwrap().write_all_at(b"b", 0).unwrap();
+        assert_eq!(fs::read(&second).unwrap()[0], b'a');
+        let third = workspace.0.join("third");
+        create(&image, &cache, &third, 0, progress).unwrap();
+        assert_eq!(fs::read(third).unwrap()[0], b'a');
+        assert_eq!(conversions.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn replacing_template_refreshes_cache_without_changing_existing_disks() {
+        let workspace = Workspace::new();
+        let cache = workspace.0.join("cache");
+        let image = workspace.0.join("template.qcow2");
+        let first = workspace.0.join("first");
+        let second = workspace.0.join("second");
+        write_image(&image, b'a');
+        create(&image, &cache, &first, 0, |_| {}).unwrap();
+
+        let replacement = workspace.0.join("replacement");
+        write_image(&replacement, b'b');
+        fs::rename(replacement, &image).unwrap();
+        create(&image, &cache, &second, 0, |_| {}).unwrap();
+        assert_eq!(fs::read(first).unwrap()[0], b'a');
+        assert_eq!(fs::read(second).unwrap()[0], b'b');
+        let cache = cache.join(image.file_name().unwrap());
+        let names: Vec<_> = fs::read_dir(cache).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 2, "one base disk and the lock should remain: {names:?}");
+    }
+}

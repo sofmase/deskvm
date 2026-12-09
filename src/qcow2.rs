@@ -13,8 +13,13 @@ fn be32(b: &[u8], o: usize) -> u32 {
 }
 
 pub fn convert_to_raw(src: &Path, dst: &Path, min_size: u64) -> Result<(), String> {
+    let mut input = File::open(src).map_err(|e| e.to_string())?;
+    convert_open_image(&mut input, dst, min_size)
+}
+
+/// Convert an open image so the caller can identify the exact file being read.
+pub(crate) fn convert_open_image(f: &mut File, dst: &Path, min_size: u64) -> Result<(), String> {
     let e = |m: &str| m.to_string();
-    let mut f = File::open(src).map_err(|x| x.to_string())?;
     let mut h = [0u8; 112];
     f.read_exact(&mut h[..72]).map_err(|x| x.to_string())?;
     if &h[0..4] != b"QFI\xfb" {
