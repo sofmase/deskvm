@@ -21,6 +21,13 @@ one click instead of a config file.
 - **Suspend and resume**: quitting saves running VMs' memory; the next start resumes.
 - Disk caching is Cached + Fsync, as in Lima: the default corrupts ext4 on Apple silicon.
 
+## Install on macOS
+
+Download `deskvm-<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/sofmase/deskvm/releases),
+open it, and drag `deskvm.app` to Applications. The DMG includes the networking helper and runs on
+Apple silicon. These prereleases are ad hoc signed and macOS Gatekeeper may require approval
+because they have not been notarized by Apple.
+
 ## Build
 
 ```sh
@@ -31,6 +38,13 @@ one click instead of a config file.
 Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net` (in `net/`),
 the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
 gvisor-tap-vsock) if it is installed, without private networks.
+
+### Build a DMG
+
+On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
+checksum go in `target/release/`. For a GitHub prerelease, push a `v<version>` tag that matches
+the version in `Cargo.toml`, such as `v0.1.0`. Running the **macOS DMG** workflow on a branch
+builds the same installer as an Actions artifact without publishing a release.
 
 ## Command line
 
