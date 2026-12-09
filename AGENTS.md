@@ -250,6 +250,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-09)` **macOS DMG releases**: package the signed Apple silicon app and
+  `deskvm-net` and publish version tags through GitHub Releases.
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
   (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
   signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
