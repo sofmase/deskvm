@@ -258,6 +258,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-09)` **VM creation on stock macOS**: generate the guest's password hash
+  without the host OpenSSL command and clear failed creation entries.
 - `blocked (Apple signing credentials)` **Developer ID and notarization**: the `v0.1.1` release
   script is ready for a Developer ID Application identity and an Apple notary profile in Keychain.
   Publish after the signed DMG passes notarization and Gatekeeper checks.
