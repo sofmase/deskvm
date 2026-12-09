@@ -25,6 +25,9 @@ rm -rf target/release/deskvm.app.new
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
 [ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
+if [ -n "${DESKVM_DEBIAN_TEMPLATE:-}" ]; then
+  cp "$DESKVM_DEBIAN_TEMPLATE" "$APP/Contents/Resources/deskvm-debian13-arm64.qcow2"
+fi
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

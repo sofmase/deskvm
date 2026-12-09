@@ -263,6 +263,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
+  Firefox and Terminal launch in Mac app windows.
+- `done (2026-12-09)` **Craterline polish and practice**: fitted team options, live terrain preview,
+  a practice range, faster background rendering and dirt settling.
 - `done (2026-12-09)` **VM creation on stock macOS**: generate the guest's password hash in Rust
   and clear failed creation entries.
 - `blocked (Apple signing credentials)` **Developer ID and notarization**: the `v0.1.1` release
@@ -282,8 +286,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-09)` Menu-bar icon menu (also the **VMs** menu in the menu bar): every VM; stopped →
   Start; running → mode, Show window, Apps mode switch, Shut down, Open app ▸ (guest programs);
   Open deskvm…. Control command `menu` prints it as text (verified).
-- `on hold` Templates gallery (other distros): the owner did not ask for more distros (a Debian 13
-  attempt was dropped on 2026-12-09: "apps mode should be perfect and thats it"). Ask first.
+- `on hold` Templates gallery for additional distros. Debian 13 ships as a Quick Apps template.
 - `done (2026-12-09)` **Export / import**: ⋯ → Export… (stopped VMs), New VM → Import…, CLI
   `deskvm export NAME FILE.deskvm` / `deskvm import FILE.deskvm [NAME]`. Apple Archive (`aa`,
   LZFSE) of disk, efi-vars, ssh key, machine-id and vm.conf with the private network cleared
@@ -382,6 +385,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Craterline practice and menu layout** (`e601f20`): keep selector values between their arrows,
+  preview terrain in setup and practice with three targets, wind controls, full aim arc and last
+  shot recall. Precompute background gradients and vectorize dirt settling. Verified the menu
+  screenshot, headless self-tests on macOS and Ubuntu, six local multiplayer scenarios, and
+  exact output hashes across 138 backgrounds and 1,516 terrain checkpoints. Paired Ubuntu
+  medians improved 15–24% for backgrounds and 56% for 30 dirt-settling steps.
 - **Apps mode: open menus no longer change their window's picture.** KWin draws a window's
   popups into its stream, which grows to hold them (Firefox ☰ menu: 1280x843 → 1280x902), and
   the crop found no matching rect, so the whole stream went out (a menu above or left of the

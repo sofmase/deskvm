@@ -825,15 +825,15 @@ mod tests {
 }
 
 /// `DESKVM_DUMP_CLOUD_INIT=DIR cargo test dump_cloud_init`: write the user-data deskvm generates
-/// (Ubuntu KDE, Fedora) to DIR, to check it with a YAML parser.
+/// (Ubuntu, Fedora, Debian) to DIR, to check it with a YAML parser.
 #[cfg(test)]
 mod dump {
     use super::*;
 
     #[test]
     fn dump_cloud_init() {
-        let Ok(dir) = std::env::var("DESKVM_DUMP_CLOUD_INIT") else { return };
-        for (distro, desktop) in [("ubuntu", "kde"), ("fedora", "kde")] {
+        let dir = std::env::var("DESKVM_DUMP_CLOUD_INIT").ok();
+        for (distro, desktop) in [("ubuntu", "kde"), ("fedora", "kde"), ("debian", "kde")] {
             let cfg = Config {
                 name: "t1".into(),
                 dir: PathBuf::from("/tmp/t1"),
@@ -860,8 +860,17 @@ mod dump {
                 games: true,
                 autostart: false,
             };
-            let (user, _, _) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
-            std::fs::write(format!("{dir}/{distro}-{desktop}.yaml"), user).unwrap();
+            let (user, _, net) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
+            if distro == "debian" {
+                assert!(user.contains("/etc/greetd/config.toml"));
+                assert!(net.contains("accept-ra: false"));
+                for step in ["package_update:", "\npackages:", "deskvm-install-desktop", "power_state:"] {
+                    assert!(!user.contains(step), "unexpected provisioning step: {step}");
+                }
+            }
+            if let Some(dir) = &dir {
+                std::fs::write(format!("{dir}/{distro}-{desktop}.yaml"), user).unwrap();
+            }
         }
     }
 }

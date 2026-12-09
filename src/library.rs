@@ -9,7 +9,7 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWorkspace,
 };
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SIDEBAR_W: f64 = 248.0;
 const ROW_H: f64 = 54.0;
@@ -23,6 +23,13 @@ enum Pending {
     Snapshot(String),
     Restore(String),
     Restart,
+}
+
+struct QuickLaunch {
+    vm: String,
+    apps: Vec<debian::App>,
+    deadline: Option<Instant>,
+    notify: bool,
 }
 
 struct Row {
@@ -68,6 +75,7 @@ pub(crate) struct ManagerIvars {
     tab: Cell<usize>,
     pane: RefCell<Pane>,
     pending: RefCell<HashMap<String, Pending>>,
+    quick_launch: RefCell<Option<QuickLaunch>>,
     pub(crate) running: RefCell<HashMap<String, Retained<VmWindow>>>,
     quitting: Cell<bool>,
     quit_deadline: Cell<u32>,
@@ -676,6 +684,7 @@ impl Manager {
             tab: Cell::new(0),
             pane: RefCell::new(Pane::default()),
             pending: RefCell::new(HashMap::new()),
+            quick_launch: RefCell::new(None),
             running: RefCell::new(HashMap::new()),
             quitting: Cell::new(false),
             quit_deadline: Cell::new(0),
@@ -1065,9 +1074,14 @@ impl Manager {
             );
         }
         if let Ok(c) = Config::load(&name) {
-            let fallback = if c.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" };
+            let fallback = c.distro_title();
             let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| fallback.into());
-            parts.push(format!("{os} · {}", if c.desktop == "gnome" { "GNOME" } else { "KDE Plasma" }));
+            let session = match (c.distro.as_str(), c.desktop.as_str()) {
+                ("debian", _) => "KWin Wayland",
+                (_, "gnome") => "GNOME",
+                _ => "KDE Plasma",
+            };
+            parts.push(format!("{os} · {session}"));
         }
         let free = ops::host_free_bytes();
         if free < (6 << 30) {
@@ -2061,7 +2075,7 @@ impl Manager {
                     }
                     _ => {
                         let waiting = if up { "waiting for the VM…" } else { dash };
-                        set("os", if up { waiting } else if cfg.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" });
+                        set("os", if up { waiting } else { cfg.distro_title() });
                         set("uptime", if up { waiting } else { "not running" });
                         for k in ["cpu", "mem", "disk"] {
                             meter(k, 0.0);
@@ -2192,10 +2206,16 @@ impl Manager {
     }
 
     pub(crate) fn start_vm(&self, name: &str) -> String {
+        self.start_vm_with_desktop(name, true)
+    }
+
+    fn start_vm_with_desktop(&self, name: &str, show_desktop: bool) -> String {
         let existing = self.ivars().running.borrow().get(name).cloned();
         if let Some(w) = existing {
             if !is_down(w.raw_state()) {
-                w.show();
+                if show_desktop {
+                    w.show();
+                }
                 return "already running".into();
             }
             // Stopped: build it again so settings and networking start fresh.
@@ -2209,7 +2229,7 @@ impl Manager {
         };
         match VmWindow::new(cfg, self.mtm()) {
             Ok(w) => {
-                w.start();
+                w.start(show_desktop);
                 self.ivars().running.borrow_mut().insert(name.to_string(), w);
                 self.refresh_header();
                 "starting".into()
@@ -2219,10 +2239,117 @@ impl Manager {
                     crate::vm_log(&cfg, &format!("cannot start: {e}"));
                 }
                 // No modal from a script (the control socket would hang until it is clicked).
-                if !self.ivars().quiet_start.get() {
+                if show_desktop && !self.ivars().quiet_start.get() {
                     self.alert(&format!("Cannot start {name}"), &e);
                 }
                 e
+            }
+        }
+    }
+
+    pub(crate) fn open_quick_app_from_menu(&self, app: debian::App) {
+        if let Err(error) = self.open_quick_app(app, true) {
+            self.alert("Could not open the Debian app", &error);
+        }
+    }
+
+    fn open_quick_app(&self, app: debian::App, notify: bool) -> Result<String, String> {
+        if self.ivars().quitting.get() {
+            return Err("DeskVM is quitting.".into());
+        }
+        if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            if !request.apps.contains(&app) {
+                request.apps.push(app);
+            }
+            request.notify |= notify;
+            return Ok(format!("Opening {} in {}", app.name(), request.vm));
+        }
+        let vm = self.sel_cfg().filter(|c| c.distro == "debian").map(|c| c.name).or_else(|| {
+            list_vms().into_iter()
+                .filter(|n| Config::load(n).is_ok_and(|c| c.distro == "debian"))
+                .max_by_key(|n| self.is_up(n))
+        });
+        let create = vm.is_none();
+        let (cpus, memory, disk) = debian::QUICK_RESOURCES;
+        let vm = match vm {
+            Some(n) => n,
+            None => {
+                debian::image()?;
+                check_limits(cpus, memory, disk)?;
+                (1..).map(|i| if i == 1 { "debian".into() } else { format!("debian-{i}") })
+                    .find(|n| !vm_path(n).exists() && !PREPARING.lock().unwrap().contains_key(n))
+                    .unwrap()
+            }
+        };
+        *self.ivars().quick_launch.borrow_mut() = Some(QuickLaunch {
+            vm: vm.clone(), apps: vec![app], deadline: None, notify,
+        });
+        if create {
+            set_progress(&vm, "copying the Debian template");
+            *self.ivars().selected.borrow_mut() = Some(vm.clone());
+            self.rebuild();
+            let name = vm.clone();
+            std::thread::spawn(move || {
+                let result = create_vm(&name, cpus, memory, disk, "kde", "debian");
+                DispatchQueue::main().exec_async(move || MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.rebuild();
+                        match result {
+                            Ok(()) => m.start_quick_vm(&name),
+                            Err(error) => m.fail_quick_launch(&error),
+                        }
+                    }
+                }));
+            });
+        } else {
+            self.start_quick_vm(&vm);
+        }
+        Ok(format!("Opening {} in {vm}", app.name()))
+    }
+
+    fn start_quick_vm(&self, vm: &str) {
+        if self.ivars().quitting.get() {
+            self.ivars().quick_launch.borrow_mut().take();
+            return;
+        }
+        let status = self.start_vm_with_desktop(vm, false);
+        if status != "starting" && status != "already running" {
+            self.fail_quick_launch(&status);
+            return;
+        }
+        if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            request.deadline = Some(Instant::now() + Duration::from_secs(90));
+        }
+        self.check_quick_launch();
+    }
+
+    fn check_quick_launch(&self) {
+        let pending = self.ivars().quick_launch.borrow();
+        let Some(request) = pending.as_ref() else { return };
+        let Some(deadline) = request.deadline else { return };
+        let ready = apps::ready_for_quick_launch(&request.vm);
+        if !ready && Instant::now() < deadline {
+            return;
+        }
+        drop(pending);
+        if ready {
+            let request = self.ivars().quick_launch.borrow_mut().take().unwrap();
+            apps::quick_launch(&request.vm, &request.apps, self.mtm());
+        } else {
+            self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+        }
+    }
+
+    fn fail_quick_launch(&self, error: &str) {
+        let request = self.ivars().quick_launch.borrow_mut().take();
+        if let Some(request) = request {
+            if let Ok(cfg) = Config::load(&request.vm) {
+                vm_log(&cfg, &format!("quick launch: {error}"));
+            } else {
+                eprintln!("{}: {error}", request.vm);
+            }
+            if request.notify {
+                self.alert("Could not open the Debian app", error);
             }
         }
     }
@@ -2329,6 +2456,9 @@ impl Manager {
             !gone
         });
         self.run_pending();
+        if !self.ivars().quitting.get() {
+            self.check_quick_launch();
+        }
         let up: BTreeSet<String> = self
             .ivars()
             .running
@@ -2433,9 +2563,9 @@ impl Manager {
             default = format!("ubuntu-{n}");
         }
         let a = NSAlert::new(mtm);
-        a.setMessageText(&ns("New Ubuntu 24.04 VM"));
+        a.setMessageText(&ns("New Linux VM"));
         a.setInformativeText(&ns(
-            "The first start installs the desktop (about 10 minutes) and restarts by itself. You are signed in automatically; the password is \"linux\".",
+            "Debian includes a ready-to-use session for individual apps. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));
@@ -2461,6 +2591,7 @@ impl Manager {
         let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(122.0, 0.0, 216.0, 26.0), false);
         popup.addItemWithTitle(&ns("Ubuntu 24.04 · KDE Plasma"));
         popup.addItemWithTitle(&ns("Fedora 43 · KDE Plasma"));
+        popup.addItemWithTitle(&ns("Debian 13 · Quick Apps"));
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
         a.window().setInitialFirstResponder(Some(&fields[0]));
@@ -2475,10 +2606,17 @@ impl Manager {
         let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
         let (distro, desktop) = match popup.indexOfSelectedItem() {
             1 => ("fedora", "kde"),
+            2 => ("debian", "kde"),
             _ => ("ubuntu", "kde"),
         };
         let (distro, desktop) = (distro.to_string(), desktop.to_string());
         let name = v[0].clone();
+        if distro == "debian" {
+            if let Err(error) = debian::image() {
+                self.alert("Debian template unavailable", &error);
+                return;
+            }
+        }
         let (Ok(cpus), Ok(mem), Ok(disk)) = (v[1].parse::<usize>(), v[2].parse::<u64>(), v[3].parse::<u64>()) else {
             self.alert("Invalid values", "CPUs, memory and disk must be whole numbers.");
             return;
@@ -2487,7 +2625,7 @@ impl Manager {
             self.alert("Invalid values", &e);
             return;
         }
-        if !valid_name(&name) || vm_path(&name).exists() {
+        if !valid_name(&name) || vm_path(&name).exists() || PREPARING.lock().unwrap().contains_key(&name) {
             self.alert("Invalid name", "Use a new name made of letters, digits, - or _.");
             return;
         }
@@ -2587,7 +2725,15 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "quick-app" => match debian::App::parse(&name) {
+                Some(app) => match self.open_quick_app(app, false) {
+                    Ok(status) => format!("{status}\n"),
+                    Err(error) => format!("{error}\n"),
+                },
+                None => "usage: quick-app firefox|terminal\n".into(),
+            },
             "retry-install" => match Config::load(&name) {
+                Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),
                 Ok(cfg) if self.is_up(&name) => {
                     self.retry_install_for(cfg);
                     "retrying the desktop install\n".into()

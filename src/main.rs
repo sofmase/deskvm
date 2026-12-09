@@ -12,6 +12,7 @@
 
 mod apps;
 mod certs;
+mod debian;
 mod firstboot;
 mod login;
 mod ops;
@@ -98,7 +99,7 @@ struct Config {
     ssh_user: String,
     /// "kde" (VMs made by older versions may say "gnome"; informational).
     desktop: String,
-    /// Linux distribution: "ubuntu" (24.04) or "fedora" (43).
+    /// Linux distribution: "ubuntu" (24.04), "fedora" (43) or "debian" (13).
     distro: String,
     /// Forward the guest's listening TCP ports to the same port on 127.0.0.1.
     autoforward: bool,
@@ -131,6 +132,14 @@ struct Share {
 }
 
 impl Config {
+    fn distro_title(&self) -> &'static str {
+        match self.distro.as_str() {
+            "debian" => "Debian 13",
+            "fedora" => "Fedora 43",
+            _ => "Ubuntu 24.04",
+        }
+    }
+
     fn load(name: &str) -> Result<Config, String> {
         let dir = vm_path(name);
         let text = std::fs::read_to_string(dir.join("vm.conf"))
@@ -280,6 +289,9 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 
 /// The Ubuntu 24.04 arm64 cloud image (qcow2), cached in ~/vms/.cache.
 fn base_image(name: &str, distro: &str) -> Result<PathBuf, String> {
+    if distro == "debian" {
+        return debian::image();
+    }
     let cache = vms_root().join(".cache");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     if distro == "fedora" {
@@ -441,15 +453,36 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     }
     let user = &cfg.ssh_user;
     let tz = host_timezone();
-    // Plasma on Wayland (as on Fedora; seamless apps use KWin's Wayland protocols), the display
-    // follows the window through kscreen-doctor. deskvm has no X11 desktops.
+    let prebuilt = cfg.distro == "debian";
+    // Both sessions use KWin's Wayland protocols and follow the window through kscreen-doctor.
     let _ = desktop;
+    let session_files = if prebuilt {
+        format!(r#"  - path: /etc/greetd/config.toml
+    content: |
+      [terminal]
+      vt = 7
+      [default_session]
+      command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"
+      user = "_greetd"
+      [initial_session]
+      command = "/usr/local/bin/deskvm-session"
+      user = "{user}"
+  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
+  - path: /etc/xdg/menus/applications.menu
+    content: |
+      <Menu>
+        <Name>Applications</Name>
+        <DefaultAppDirs/>
+        <Include><All/></Include>
+      </Menu>
+"#)
+    } else {
+        format!("  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
+         \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n")
+    };
     let desktop_files = format!(
-        "  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
-         # Tells deskvm-settings this guest is Plasma on Wayland.\n\
-         \x20 - path: /etc/deskvm-wayland\n    content: |\n      plasma\n\
-         \x20 - path: /usr/local/bin/deskvm-display\n    permissions: \"0755\"\n    content: |\n{display}\
-         \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n",
+        "{session_files}  - path: /etc/deskvm-wayland\n    content: |\n      kwin\n\
+         \x20 - path: /usr/local/bin/deskvm-display\n    permissions: \"0755\"\n    content: |\n{display}",
         display = indent(DISPLAY_SCRIPT),
     );
     let (gw, dns) = if cfg.network == "user" {
@@ -459,7 +492,15 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     };
     let settings_script = indent(GUEST_SETTINGS_SCRIPT);
     let settings_unit = indent(GUEST_SETTINGS_UNIT);
-    let install_script = indent(&firstboot::install_script("ubuntu", desktop));
+    let (packages, installer_file, installer_tasks) = if prebuilt {
+        (String::new(), String::new(), "  - systemctl enable --now deskvm-settings.service\n")
+    } else {
+        (
+            "package_update: true\npackages:\n  - openssh-server\n  # The generic kernel provides virtio_snd.\n  - linux-image-generic\n  - pulseaudio-utils\n  # Dependencies for the bundled game, installed separately by DeskVM.\n  - python3-pygame\n  - python3-numpy\n".into(),
+            format!("  - path: /usr/local/sbin/deskvm-install-desktop\n    permissions: \"0755\"\n    content: |\n{}", indent(&firstboot::install_script("ubuntu", desktop))),
+            "  - systemctl enable deskvm-settings.service\n  # A failed install stays up with its network for Retry.\n  - /usr/local/sbin/deskvm-install-desktop\npower_state:\n  mode: reboot\n  message: deskvm first-boot setup finished\n  condition: [test, -e, /var/lib/deskvm/desktop-installed]\n",
+        )
+    };
     let user_data = format!(
         r#"#cloud-config
 hostname: {name}
@@ -479,23 +520,11 @@ bootcmd:
   # Keep the console readable during the first install: systemd prints a line for every SSH
   # login (deskvm reads the guest every few seconds). SIGRTMIN+21 turns its console status off.
   - [bash, -c, "kill -s SIGRTMIN+21 1"]
-package_update: true
-packages:
-  - openssh-server
-  # The cloud kernel ships without virtio_snd (sound); the generic kernel's extra modules have it.
-  - linux-image-generic
-  - pulseaudio-utils
-  # Craterline, the bundled game (deskvm installs the game itself once the VM is up).
-  - python3-pygame
-  - python3-numpy
-mounts:
+{packages}mounts:
   - [rosetta, /mnt/rosetta, virtiofs, "defaults,nofail", "0", "0"]
   - [deskvm, /mnt/mac, virtiofs, "defaults,nofail", "0", "0"]
 write_files:
-{desktop_files}  - path: /usr/local/sbin/deskvm-install-desktop
-    permissions: "0755"
-    content: |
-{install_script}  - path: /usr/local/sbin/deskvm-settings
+{desktop_files}{installer_file}  - path: /usr/local/sbin/deskvm-settings
     permissions: "0755"
     content: |
 {settings_script}  - path: /etc/systemd/system/deskvm-settings.service
@@ -561,21 +590,15 @@ write_files:
       :rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF
 runcmd:
   - systemctl enable --now deskvm-netwatch.service
-  - systemctl enable deskvm-settings.service
-  # The desktop is installed here rather than through `packages:` so a dropped download is
-  # retried; the VM switches to it (NetworkManager, graphical boot) only if that worked.
-  - /usr/local/sbin/deskvm-install-desktop
-power_state:
-  mode: reboot
-  message: deskvm first-boot setup finished
-  # Only into a desktop that is there; a failed install stays up, with its network, for Retry.
-  condition: [test, -e, /var/lib/deskvm/desktop-installed]
-"#,
+{installer_tasks}"#,
         name = cfg.name,
     );
     let meta = format!("instance-id: {}-{}\nlocal-hostname: {}\n", cfg.name, std::process::id(), cfg.name);
+    // DeskVM's NAT and user-mode network use IPv4. Debian's networkd can fail the whole
+    // interface while setting up DHCPv6 from router advertisements on this virtual link.
+    let ipv4_only = if prebuilt { "    accept-ra: false\n" } else { "" };
     let net = format!(
-        "version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"{mac}\"\n    set-name: eth0\n    renderer: networkd\n    addresses: [{ip}/24]\n    routes:\n      - to: default\n        via: {gw}\n    nameservers:\n      addresses: [{dns}]\n",
+        "version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"{mac}\"\n    set-name: eth0\n    renderer: networkd\n{ipv4_only}    addresses: [{ip}/24]\n    routes:\n      - to: default\n        via: {gw}\n    nameservers:\n      addresses: [{dns}]\n",
         mac = cfg.mac,
         ip = cfg.ip,
     );
@@ -710,7 +733,13 @@ fn guest_password_hash_uses_linux_compatible_salt() {
 }
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
-    let distro = if distro.eq_ignore_ascii_case("fedora") { "fedora" } else { "ubuntu" };
+    let distro = if distro.eq_ignore_ascii_case("debian") {
+        "debian"
+    } else if distro.eq_ignore_ascii_case("fedora") {
+        "fedora"
+    } else {
+        "ubuntu"
+    };
     // KDE Plasma on Wayland only: Apps mode mirrors KWin's windows, and deskvm has no X11.
     if !desktop.eq_ignore_ascii_case("kde") {
         return Err(format!("desktop {desktop} is not offered: deskvm VMs run KDE Plasma on Wayland"));
@@ -720,12 +749,13 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
         return Err("use letters, digits, - or _ for the name".into());
     }
     let dir = vm_path(name);
-    if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
+    // Claim the name before downloads or disk writes. Only this creator can clean it up.
+    if let Err(e) = std::fs::create_dir_all(vms_root()).and_then(|_| std::fs::create_dir(&dir)) {
+        PREPARING.lock().unwrap().remove(name);
+        return Err(format!("{}: {e}", dir.display()));
     }
     let result = (|| -> Result<(), String> {
         let img = base_image(name, distro)?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         set_progress(name, "unpacking the disk image");
         qcow2::convert_to_raw(&img, &dir.join("disk"), disk_gib << 30)?;
 
@@ -1665,15 +1695,17 @@ impl VmWindow {
         self.window().makeFirstResponder(Some(&**self.ivars().view.get().unwrap()));
     }
 
-    fn start(&self) {
+    fn start(&self, show_desktop: bool) {
         if !unsafe { self.vm().canStart() } {
             return;
         }
-        self.show();
-        let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(self.ivars().cfg.fullscreen);
-        if remembered && !self.ivars().fullscreen.get() {
-            vm_log(&self.ivars().cfg, "full screen: restoring");
-            self.toggle_full_screen();
+        if show_desktop {
+            self.show();
+            let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(self.ivars().cfg.fullscreen);
+            if remembered && !self.ivars().fullscreen.get() {
+                vm_log(&self.ivars().cfg, "full screen: restoring");
+                self.toggle_full_screen();
+            }
         }
         let state = suspend_file(&self.ivars().cfg);
         if state.exists() && self.ivars().can_save.get() {
@@ -2070,12 +2102,16 @@ fn install_full_screen_hotkey() {
     std::mem::forget(monitor);
 }
 
-fn run_gui(start: Option<String>) {
+fn run_gui(start: Option<String>, quick: Option<debian::App>) {
     std::fs::create_dir_all(vms_root()).ok();
     if UnixStream::connect(socket_path()).is_ok() {
         // Already running: just ask it to start/show.
         if let Some(n) = start {
             print!("{}", send(&format!("start {n}")).unwrap_or_default());
+        }
+        if let Some(app) = quick {
+            print!("{}", send(&format!("quick-app {}", app.name().to_ascii_lowercase())).unwrap_or_default());
+            return;
         }
         let _ = Command::new("osascript").args(["-e", "tell application \"System Events\" to set frontmost of (first process whose name is \"deskvm\") to true"]).status();
         return;
@@ -2114,6 +2150,9 @@ fn run_gui(start: Option<String>) {
     unsafe { objc2_foundation::NSRunLoop::mainRunLoop().addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes) };
     if let Some(n) = start {
         manager.start_vm(&n);
+    }
+    if let Some(app) = quick {
+        manager.open_quick_app_from_menu(app);
     }
     for n in login::autostart_vms() {
         if !manager.is_up(&n) {
@@ -2188,7 +2227,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
-        "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone())),
+        "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
+            Some(app) => run_gui(None, Some(app)),
+            None => {
+                eprintln!("usage: deskvm quick-app firefox|terminal");
+                exit(2);
+            }
+        },
         "list" => match send("list") {
             Some(out) => print!("{out}"),
             None => {
@@ -2418,7 +2464,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--cpus N --memory GB --disk GB]\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

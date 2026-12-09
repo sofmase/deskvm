@@ -1362,6 +1362,13 @@ pub(crate) fn connected(name: &str) -> bool {
     STATE.with(|s| s.borrow().by_vm.contains_key(name))
 }
 
+pub(crate) fn ready_for_quick_launch(name: &str) -> bool {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|id| s.conns.get(id)).is_some_and(|c| c.version >= 2)
+    })
+}
+
 /// Test hook: move the guest pointer to (x, y) points in app window `id`, as a mouse move would.
 pub(crate) fn test_pointer(name: &str, id: u32, x: f64, y: f64) -> String {
     STATE.with(|s| {
@@ -1459,6 +1466,7 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 #[derive(Clone)]
 enum Action {
     Launch(String, String),
+    Quick(debian::App),
     Mode(String, bool),
     Refresh(String),
     Start(String),
@@ -1499,6 +1507,11 @@ define_class!(
                 Some(Action::Launch(vm, cmd)) => {
                     launch(&vm, &cmd);
                 }
+                Some(Action::Quick(app)) => MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.open_quick_app_from_menu(app);
+                    }
+                }),
                 Some(Action::Mode(vm, on)) => set_mode(&vm, on, self.mtm()),
                 Some(Action::Refresh(vm)) => {
                     INSTALLED.lock().unwrap().remove(&vm);
@@ -1590,6 +1603,9 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
+        self.item(menu, "Open Firefox in Debian", Some(Action::Quick(debian::App::Firefox)));
+        self.item(menu, "Open Terminal in Debian", Some(Action::Quick(debian::App::Terminal)));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Every VM: running ones with their mode and programs, stopped ones with Start.
         let running: HashMap<String, bool> = MANAGER.with(|m| {
             let Some(m) = m.get() else { return HashMap::new() };
@@ -1698,6 +1714,17 @@ pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
 /// Switch a VM between Desktop mode (its window shown) and Apps mode (window hidden, programs
 /// as their own Mac windows).
 pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
+    set_mode_inner(vm, apps_mode, mtm, true);
+}
+
+pub(crate) fn quick_launch(vm: &str, apps: &[debian::App], mtm: MainThreadMarker) {
+    set_mode_inner(vm, true, mtm, false);
+    for app in apps {
+        launch(vm, app.command());
+    }
+}
+
+fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_when_empty: bool) {
     let win = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).cloned()));
     let Some(win) = win else { return };
     if apps_mode && !connected(vm) {
@@ -1718,7 +1745,7 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
             }
         }
     });
-    if apps_mode {
+    if apps_mode && show_menu_when_empty {
         // KDE's windows arrive in a moment; if none do, open the menu so the next step is clear.
         let vm = vm.to_string();
         let check = RcBlock::new(move |_t: NonNull<NSTimer>| {

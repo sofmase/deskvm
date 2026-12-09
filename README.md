@@ -39,6 +39,35 @@ Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net
 the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
 gvisor-tap-vsock) if it is installed, without private networks.
 
+### Debian quick launch
+
+Choose **Open Firefox in Debian** or **Open Terminal in Debian** from the **VMs** menu.
+DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
+12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
+in a Mac window. You can also open the guest display from the VMs menu.
+
+The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
+DeskVM installs Craterline in the background using dependencies already in the template.
+You can install additional Debian software with APT from the terminal.
+DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
+Each VM gets its own cloud-init identity, user, and SSH keys.
+
+To build the template, download `debian-13-generic-arm64.qcow2` and verify it against `SHA512SUMS`
+from the [official Debian 13 cloud image directory](https://cloud.debian.org/images/cloud/trixie/latest/).
+On ARM64 Linux with loop devices, use `qemu-utils`, `cloud-guest-utils`, `fdisk`, `e2fsprogs`,
+Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.3-dev`, and
+`plasma-wayland-protocols`. Run the builder as root on a build machine.
+
+```sh
+sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-arm64.qcow2
+```
+
+The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
+filesystem with enough space for an 8 GiB disk if you need a different location.
+Rebuild the template when updating its Debian packages or the bundled guest helper. Set
+`DESKVM_DEBIAN_TEMPLATE` to the absolute path of the resulting image on the Mac when running
+`./build.sh` or `./tools/package-dmg.sh` to include it in the app bundle.
+
 ### Build a DMG
 
 On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
@@ -68,7 +97,8 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 
 ```
 deskvm [gui]                      open the library window
-deskvm create NAME [--distro ubuntu|fedora] [--cpus N --memory GB --disk GB]
+deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
+deskvm quick-app firefox|terminal  open a Debian app in a Mac window
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID

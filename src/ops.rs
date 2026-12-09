@@ -442,7 +442,7 @@ echo installed
 
 /// Install or update the Apps mode guest agent in the background, once per VM per deskvm run.
 pub(crate) fn ensure_apps(cfg: &Config) {
-    if cfg.desktop != "kde" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
+    if cfg.desktop != "kde" || cfg.distro == "debian" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
         return;
     }
     let cfg = cfg.clone();
@@ -522,7 +522,11 @@ pub(crate) fn start_monitor() {
         let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
-            let script = format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT);
+            let script = if cfg.distro == "debian" {
+                STATS_SCRIPT.to_string()
+            } else {
+                format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
+            };
             let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
                 Ok(text) => parse_stats(&text),
                 Err(e) => {
@@ -531,9 +535,11 @@ pub(crate) fn start_monitor() {
                     old
                 }
             };
-            let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
-            for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
-                crate::vm_log(&cfg, line);
+            if cfg.distro != "debian" {
+                let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
+                for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
+                    crate::vm_log(&cfg, line);
+                }
             }
             if info.error.is_none() {
                 info.updated = Some(Instant::now());
