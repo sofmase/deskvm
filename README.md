@@ -25,8 +25,8 @@ one click instead of a config file.
 
 Download `deskvm-<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/sofmase/deskvm/releases),
 open it, and drag `deskvm.app` to Applications. The DMG includes the networking helper and runs on
-Apple silicon. These prereleases are ad hoc signed and macOS Gatekeeper may require approval
-because they have not been notarized by Apple.
+Apple silicon. Check the release notes for its signing status. The initial `v0.1.0` preview uses
+ad hoc signing, so Gatekeeper may require approval.
 
 ## Build
 
@@ -42,9 +42,27 @@ gvisor-tap-vsock) if it is installed, without private networks.
 ### Build a DMG
 
 On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
-checksum go in `target/release/`. For a GitHub prerelease, push a `v<version>` tag that matches
-the version in `Cargo.toml`, such as `v0.1.0`. Running the **macOS DMG** workflow on a branch
-builds the same installer as an Actions artifact without publishing a release.
+checksum go in `target/release/`. This development build uses ad hoc signing. The **macOS DMG**
+workflow on a branch uploads a development build as an Actions artifact.
+
+### Publish a notarized GitHub prerelease
+
+Use a Mac with a Developer ID Application signing identity in Keychain and a notary profile
+created interactively with `xcrun notarytool store-credentials`. Check out the release commit, set
+`DESKVM_SIGN_IDENTITY` to the identity name or fingerprint, set `DESKVM_NOTARY_PROFILE` to the
+profile name, and run `./tools/package-dmg.sh v<version>` with the version from `Cargo.toml`.
+
+The script signs both executables and the DMG, staples Apple’s ticket, and checks the DMG and app
+with Gatekeeper. After those checks pass, it writes the DMG and checksum to `target/distribution/`.
+Push the matching tag on the release commit and publish both files using GitHub CLI. For example,
+for `v0.1.1`:
+
+```sh
+gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
+  --notes 'Developer ID signed and Apple notarized for Apple silicon.' \
+  target/distribution/deskvm-0.1.1-macos-arm64.dmg \
+  target/distribution/deskvm-0.1.1-macos-arm64.dmg.sha256
+```
 
 ## Command line
 

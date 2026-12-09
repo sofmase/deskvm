@@ -2,9 +2,6 @@ name: macOS DMG
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions: {}
 
@@ -13,6 +10,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref_type == 'branch'
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
@@ -27,15 +25,10 @@ jobs:
           cache-dependency-path: net/go.sum
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Build and verify DMG
+      - name: Build and verify development DMG
         env:
           RUSTUP_TOOLCHAIN: stable
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            ./tools/package-dmg.sh "$GITHUB_REF_NAME"
-          else
-            ./tools/package-dmg.sh
-          fi
+        run: ./tools/package-dmg.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: deskvm-macos-arm64
@@ -44,23 +37,3 @@ jobs:
             target/release/deskvm-*-macos-arm64.dmg.sha256
           if-no-files-found: error
           compression-level: 0
-
-  publish:
-    if: github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: deskvm-macos-arm64
-      - name: Publish GitHub prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          filename="deskvm-${GITHUB_REF_NAME#v}-macos-arm64.dmg"
-          sha256sum --check "$filename.sha256"
-          gh release create "$GITHUB_REF_NAME" "$filename" "$filename.sha256" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "DeskVM $GITHUB_REF_NAME" \
-            --notes 'Apple silicon preview. Open the DMG and drag deskvm.app to Applications. The app is ad hoc signed and has not been notarized by Apple. The SHA-256 checksum is attached.'

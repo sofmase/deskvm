@@ -256,10 +256,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `blocked (Apple signing credentials)` **Developer ID and notarization**: the `v0.1.1` release
+  script is ready for a Developer ID Application identity and an Apple notary profile in Keychain.
+  Publish after the signed DMG passes notarization and Gatekeeper checks.
 - `done (2026-12-09)` **macOS DMG releases**: the Apple silicon app and `deskvm-net` ship in a
-  drag-to-Applications DMG with a SHA-256 checksum. GitHub Actions builds from version tags.
-  The first prerelease, `v0.1.0`, was built locally because the hosted macOS job stayed queued.
-  Open work includes a full hosted workflow run and Apple notarization.
+  drag-to-Applications DMG with a SHA-256 checksum. The first prerelease, `v0.1.0`, was built
+  locally because the initial hosted macOS job stayed queued.
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
   (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
   signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
@@ -371,6 +373,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Notarized DMG packaging** (`d3f7427` and follow-up): release builds require Developer ID
+  signing with Hardened Runtime, an accepted Apple submission, a stapled ticket and Gatekeeper
+  checks. Signing credentials stay in Keychain and GitHub Actions builds development artifacts.
+  Verified the development DMG, 16 Rust tests, Go tests and actionlint. Missing credentials and
+  a simulated notary rejection stop packaging. The `v0.1.1` tag is pending Apple credentials and
+  the first real notarization submission.
 - **Apps mode: real guest cursors.** The window streams ask for the cursor as PipeWire
   metadata (pointer mode 4, SPA_META_Cursor); the guest sends each new image as CursorImage
   (type 10, BGRA, deduped by hash, resent after a reconnect) and the Mac makes an NSCursor
