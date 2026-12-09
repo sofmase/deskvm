@@ -62,6 +62,12 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **DMG verification on macOS 26**: use `codesign --display --xml --entitlements -` to get a
   plist for PlistBuddy. With `lipo`, put the binary path before `-verify_arch arm64`.
 
+- **Debian Quick Apps**: standalone KWin needs `kwin-common` for its screencast plug-in and an
+  XDG applications menu so the desktop service cache indexes the helper's restricted Wayland
+  interfaces. Keep the authorization for the helper in its installed `.desktop` file. The
+  IPv4-only DeskVM links should set Debian Netplan's `accept-ra: false`; the DHCPv6 failure
+  otherwise kept the static address from being applied and delayed startup by two minutes.
+
 - **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
   systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
   systemd-binfmt.service" at every login. New Fedora VMs mount it with
@@ -273,7 +279,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ### App
 - `done (2026-12-09)` **Template disk cache**: prepare a reusable raw Debian base disk and use
   APFS copies for new VMs. Other templates can opt in without changing their guest setup.
-- `in progress (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
+- `done (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
   Firefox and Terminal launch in Mac app windows.
 - `done (2026-12-09)` **Craterline polish and practice**: fitted team options, live terrain preview,
   a practice range, faster background rendering and dirt settling.
@@ -397,6 +403,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Debian 13 Quick Apps** (`e33d410`, `8b8cd40`): a 1.24 GB ARM64 template with standalone KWin,
+  Firefox ESR, Konsole, Dolphin, and preinstalled Craterline dependencies. Existing DeskVM
+  Apps mode presents them in Mac windows without boot-time package installation. A new VM
+  rendered Konsole 21.6 s after Quick Launch, then Firefox in 2.1 s, followed by Dolphin and
+  Craterline. An additional VM's disk cloned in 0.33 s with a separate VM identity. Verified
+  SSH, the active VirtIO stereo sink, 20 Rust tests, and the developer DMG. A Developer ID
+  and Apple notarization are still required for a signed GitHub release.
 - **Template disk cache** (`28e3d02`, integrated in `0233b52` and `8d31743`): reuse the existing
   APFS copy helper for cached pristine disks. Serialize cache preparation and cloning across CLI
   and GUI processes, refresh an updated source, and use direct conversion if the cache is

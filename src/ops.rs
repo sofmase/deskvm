@@ -526,7 +526,7 @@ const CHECK_AUDIO: &str = r#"set -eu
 grep -q 'virtio-snd' /proc/asound/cards 2>/dev/null && exit 0
 grep -qx '0x0019' /sys/bus/virtio/devices/*/device 2>/dev/null || exit 0
 
-if ! modinfo virtio_snd >/dev/null 2>&1; then
+if ! sudo -n modinfo virtio_snd >/dev/null 2>&1; then
   . /etc/os-release
   case "$ID" in
     ubuntu)
