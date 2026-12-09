@@ -2590,6 +2590,8 @@ impl Manager {
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
             "appstats" => apps::stats_text(),
+            // Tests the guest → Mac clipboard without reading it out: same as TOKEN or not.
+            "clipcheck" => format!("{}\n", apps::clipboard::holds(&name)),
             "mode" => match line.split_whitespace().nth(2) {
                 Some(m @ ("apps" | "desktop")) => {
                     apps::set_mode(&name, m == "apps", self.mtm());
@@ -2598,6 +2600,17 @@ impl Manager {
                 _ => "usage: mode NAME apps|desktop\n".into(),
             },
             "start" => self.start_vm(&name) + "\n",
+            "fullscreen" => match self.ivars().running.borrow().get(&name) {
+                Some(w) => {
+                    let want = match line.split_whitespace().nth(2) {
+                        Some("on") => Some(true),
+                        Some("off") => Some(false),
+                        _ => None,
+                    };
+                    format!("{}\n", if w.full_screen(want) { "on" } else { "off" })
+                }
+                None => "not running\n".into(),
+            },
             "suspend" => match self.ivars().running.borrow().get(&name) {
                 Some(w) => match w.suspend_blocker() {
                     None => {

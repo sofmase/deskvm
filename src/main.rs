@@ -1567,6 +1567,16 @@ impl VmWindow {
         self.window().toggleFullScreen(None);
     }
 
+    /// Control command `fullscreen NAME [on|off]`: set it like the user would; answers the state.
+    pub(crate) fn full_screen(&self, want: Option<bool>) -> bool {
+        if let Some(on) = want {
+            if on != self.ivars().fullscreen.get() {
+                self.toggle_full_screen();
+            }
+        }
+        self.ivars().fullscreen.get()
+    }
+
     pub(crate) fn apps_mode(&self) -> bool {
         self.ivars().apps_mode.get()
     }
@@ -1577,7 +1587,9 @@ impl VmWindow {
         vm_log(&self.ivars().cfg, if on { "apps mode" } else { "desktop mode" });
         if on {
             if self.ivars().fullscreen.get() {
-                // Leave full screen first; hide once the animation is over.
+                // Leave full screen first (quietly: full screen stays the remembered choice, and
+                // Desktop mode returns to it); hide once the animation is over.
+                self.ivars().quiet_fs.set(true);
                 self.toggle_full_screen();
                 let _: () = unsafe {
                     msg_send![self, performSelector: sel!(hideDesktop:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 1.0f64]
@@ -1588,6 +1600,10 @@ impl VmWindow {
         } else {
             self.window().makeKeyAndOrderFront(None);
             NSApplication::sharedApplication(self.mtm()).activate();
+            let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(false);
+            if remembered && !self.ivars().fullscreen.get() {
+                self.toggle_full_screen();
+            }
         }
     }
 
@@ -1601,7 +1617,8 @@ impl VmWindow {
             return;
         }
         self.show();
-        if self.ivars().cfg.fullscreen && !self.ivars().fullscreen.get() {
+        let remembered = Config::load(&self.ivars().cfg.name).map(|c| c.fullscreen).unwrap_or(self.ivars().cfg.fullscreen);
+        if remembered && !self.ivars().fullscreen.get() {
             self.toggle_full_screen();
         }
         let state = suspend_file(&self.ivars().cfg);

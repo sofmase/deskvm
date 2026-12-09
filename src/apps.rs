@@ -1542,6 +1542,13 @@ pub(crate) mod clipboard {
         (!text.is_empty() && text.len() <= MAX).then_some(text)
     }
 
+    /// Whether the Mac pasteboard holds exactly `token` (control command `clipcheck`; tests
+    /// guest → Mac without reading the pasteboard out, and without marking it seen).
+    pub(crate) fn holds(token: &str) -> bool {
+        let pb = NSPasteboard::generalPasteboard();
+        unsafe { pb.stringForType(NSPasteboardTypeString) }.is_some_and(|t| t.to_string() == token)
+    }
+
     /// A guest copied text: put it on the Mac pasteboard (and don't send it back).
     pub(crate) fn set_from_guest(text: &str) {
         if text.len() > MAX {
