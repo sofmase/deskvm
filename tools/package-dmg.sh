@@ -8,13 +8,31 @@ fail() {
   exit 1
 }
 
+sign_for_distribution() {
+  if [ -n "${DESKVM_SIGN_KEYCHAIN:-}" ]; then
+    set -- --keychain "$DESKVM_SIGN_KEYCHAIN" "$@"
+  fi
+  codesign --force --sign "$DESKVM_SIGN_IDENTITY" --timestamp "$@"
+}
+
+notarytool() {
+  if [ -n "${DESKVM_SIGN_KEYCHAIN:-}" ]; then
+    set -- "$@" --keychain "$DESKVM_SIGN_KEYCHAIN"
+  fi
+  xcrun notarytool "$@" --keychain-profile "$DESKVM_NOTARY_PROFILE"
+}
+
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || fail 'An Apple silicon Mac is required.'
 command -v go >/dev/null 2>&1 || fail 'Go is required to bundle deskvm-net.'
 
 version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'
-if [ "$#" -gt 0 ] && [ "$1" != "v$version" ]; then
-  fail "Tag $1 does not match Cargo.toml (expected v$version)."
+[ "$#" -le 1 ] || fail "Usage: $0 [v$version]"
+if [ "$#" -eq 1 ]; then
+  [ "$1" = "v$version" ] || fail "Tag $1 does not match Cargo.toml (expected v$version)."
+  : "${DESKVM_SIGN_IDENTITY:?Set the Developer ID Application signing identity for a release.}"
+  [ "$DESKVM_SIGN_IDENTITY" != - ] || fail 'A release requires a Developer ID Application certificate.'
+  : "${DESKVM_NOTARY_PROFILE:?Set the notarytool keychain profile for a release.}"
 fi
 
 GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" ./build.sh
@@ -32,15 +50,37 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 mkdir -p "$scratch/image/Licenses" "$mountpoint" "$scratch/vms"
-ditto target/release/deskvm.app "$scratch/image/deskvm.app"
+app="$scratch/image/deskvm.app"
+ditto target/release/deskvm.app "$app"
+if [ "$#" -eq 1 ]; then
+  sign_for_distribution --options runtime "$app/Contents/MacOS/deskvm-net"
+  sign_for_distribution --options runtime --entitlements deskvm.entitlements "$app"
+fi
 ln -s /Applications "$scratch/image/Applications"
 cp LICENSE "$scratch/image/Licenses/deskvm.txt"
 cp net/third_party/gvisor-tap-vsock/LICENSE "$scratch/image/Licenses/gvisor-tap-vsock.txt"
 
 filename="deskvm-$version-macos-arm64.dmg"
-hdiutil create -srcfolder "$scratch/image" -volname deskvm -format UDZO "$scratch/$filename"
-hdiutil verify "$scratch/$filename"
-hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$scratch/$filename"
+dmg="$scratch/$filename"
+hdiutil create -srcfolder "$scratch/image" -volname deskvm -format UDZO "$dmg"
+hdiutil verify "$dmg"
+if [ "$#" -eq 1 ]; then
+  sign_for_distribution --identifier io.github.sofmase.deskvm.dmg "$dmg"
+  notarytool submit "$dmg" --wait --timeout 30m --output-format plist > "$scratch/notary-result.plist"
+  submission=$(/usr/libexec/PlistBuddy -c 'Print :id' "$scratch/notary-result.plist")
+  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$scratch/notary-result.plist")
+  echo "Apple notarization $submission: $status"
+  if [ "$status" != Accepted ]; then
+    notarytool log "$submission" || true
+    fail 'Apple did not accept the disk image for notarization.'
+  fi
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  codesign --verify --strict "$dmg"
+  hdiutil verify "$dmg"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+fi
+hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
 mounted=1
 
 app="$mountpoint/deskvm.app"
@@ -51,6 +91,9 @@ lipo "$app/Contents/MacOS/deskvm" -verify_arch arm64
 lipo "$app/Contents/MacOS/deskvm-net" -verify_arch arm64
 codesign --verify --strict "$app/Contents/MacOS/deskvm-net"
 codesign --verify --deep --strict "$app"
+if [ "$#" -eq 1 ]; then
+  spctl --assess --type execute --verbose=2 "$app"
+fi
 codesign --display --xml --entitlements - "$app" > "$scratch/entitlements.plist"
 entitlement=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.virtualization' "$scratch/entitlements.plist")
 [ "$entitlement" = true ] || fail 'The app lacks the virtualization entitlement.'
@@ -61,5 +104,5 @@ mounted=0
 cd "$scratch"
 shasum -a 256 "$filename" > "$filename.sha256"
 cd - >/dev/null
-mv -f "$scratch/$filename" "$scratch/$filename.sha256" target/release/
+mv -f "$dmg" "$scratch/$filename.sha256" target/release/
 echo "built: $(pwd)/target/release/$filename"

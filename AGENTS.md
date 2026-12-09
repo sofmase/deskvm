@@ -253,6 +253,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-09)` **Developer ID and notarization**: verify the DMG with Gatekeeper
+  before publishing a tagged release.
 - `done (2026-12-09)` **macOS DMG releases**: the Apple silicon app and `deskvm-net` ship in a
   drag-to-Applications DMG with a SHA-256 checksum. GitHub Actions builds from version tags.
   The first prerelease, `v0.1.0`, was built locally because the hosted macOS job stayed queued.
