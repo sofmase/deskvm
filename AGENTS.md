@@ -49,6 +49,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **DMG verification on macOS 26**: use `codesign --display --xml --entitlements -` to get a
+  plist for PlistBuddy. With `lipo`, put the binary path before `-verify_arch arm64`.
+
 - **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
   systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
   systemd-binfmt.service" at every login. New Fedora VMs mount it with
@@ -250,8 +253,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-09)` **macOS DMG releases**: package the signed Apple silicon app and
-  `deskvm-net` and publish version tags through GitHub Releases.
+- `done (2026-12-09)` **macOS DMG releases**: the Apple silicon app and `deskvm-net` ship in a
+  drag-to-Applications DMG with a SHA-256 checksum. GitHub Actions builds from version tags.
+  The first prerelease, `v0.1.0`, was built locally because the hosted macOS job stayed queued.
+  Open work includes a full hosted workflow run and Apple notarization.
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
   (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
   signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
@@ -363,6 +368,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Apple silicon DMG releases** (`cd1fc11`, tag `v0.1.0`): `tools/package-dmg.sh` builds and
+  verifies the DMG and `.github/workflows/macos-release.yml` builds branch artifacts and publishes
+  tagged prereleases. Rust and Go tests and actionlint passed locally. GitHub reported Apple
+  silicon runner capacity delays, so the queued run was canceled and the local image published
+  to the same tag. Re-downloaded the released DMG, checked its SHA-256, mounted it, verified the
+  app signature, and opened the library window with an isolated `DESKVM_ROOT`. The app answered
+  `list` and quit. Guest boot and SSH were outside this packaging check.
 - **Fedora re-check + leaks fixed** (fresh Fedora test VMs, `DESKVM_ROOT=~/vms-fedt`, deleted):
   Plasma 6 Apps mode unchanged (Konsole `surface 1822x1104 px`), no failed units, Rosetta
   registered (bin_t mount). Installers (certs, games, apps) fired in the window between the
