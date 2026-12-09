@@ -3,6 +3,7 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------------------ SSH
@@ -165,6 +166,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
         AUDIO_CHECKED.lock().unwrap().remove(gone);
+        GAMES.lock().unwrap().remove(gone);
         close_ssh(gone);
     }
     *w = names;
@@ -350,22 +352,28 @@ fn is_dns_name(s: &str) -> bool {
 static CRATERLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/craterline.tar.gz"));
 const CRATERLINE_VERSION: &str = env!("CRATERLINE_VERSION");
 
-/// VMs checked for the bundled games this run, or being installed now.
-static GAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The game installation for each running VM. Old workers keep their own readiness flag.
+static GAMES: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
 
 /// Install or update the bundled games (Craterline) in the guest, in the background: after
-/// cloud-init, with the distro's pygame. Once per VM per deskvm run; a no-op when current.
-pub(crate) fn ensure_games(cfg: &Config) {
-    if !GAMES.lock().unwrap().insert(cfg.name.clone()) {
-        return;
-    }
+/// cloud-init, with the distro's pygame. Return true when the current build can be launched.
+pub(crate) fn ensure_games(cfg: &Config) -> bool {
+    let ready = {
+        let mut games = GAMES.lock().unwrap();
+        if let Some(ready) = games.get(&cfg.name) {
+            return ready.load(Ordering::Acquire);
+        }
+        let ready = Arc::new(AtomicBool::new(false));
+        games.insert(cfg.name.clone(), ready.clone());
+        ready
+    };
     let cfg = cfg.clone();
     std::thread::spawn(move || {
         let b64 = base64_encode(CRATERLINE);
         let script = format!(
             r#"set -e
 want={v}
-[ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
+[ -x /usr/local/bin/craterline ] && [ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
 sudo cloud-init status --wait >/dev/null 2>&1 || true
 if command -v apt-get >/dev/null; then
   dpkg -s python3-pygame python3-numpy fonts-dejavu-core >/dev/null 2>&1 ||
@@ -387,14 +395,22 @@ echo installed
             v = CRATERLINE_VERSION
         );
         match ssh_run(&cfg, &script, Duration::from_secs(1800)) {
-            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "games: Craterline installed"),
-            Ok(_) => {}
+            Ok(out) => {
+                ready.store(true, Ordering::Release);
+                if out.contains("installed") {
+                    crate::vm_log(&cfg, "games: Craterline installed");
+                }
+            }
             Err(e) => {
                 crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
-                GAMES.lock().unwrap().remove(&cfg.name); // try again on the next pass
+                let mut games = GAMES.lock().unwrap();
+                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
+                    games.remove(&cfg.name); // try again on the next pass
+                }
             }
         }
     });
+    false
 }
 
 static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));

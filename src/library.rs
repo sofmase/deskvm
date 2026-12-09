@@ -2318,15 +2318,19 @@ impl Manager {
             return Err("DeskVM is quitting.".into());
         }
         if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            if app == debian::App::Craterline && Config::load(&request.vm).is_ok_and(|cfg| !cfg.games) {
+                return Err("Craterline is disabled in the Debian VM that is starting.".into());
+            }
             if !request.apps.contains(&app) {
                 request.apps.push(app);
             }
             request.notify |= notify;
             return Ok(format!("Opening {} in {}", app.name(), request.vm));
         }
-        let vm = self.sel_cfg().filter(|c| c.distro == "debian").map(|c| c.name).or_else(|| {
+        let eligible = |c: &Config| c.distro == "debian" && (app != debian::App::Craterline || c.games);
+        let vm = self.sel_cfg().filter(eligible).map(|c| c.name).or_else(|| {
             list_vms().into_iter()
-                .filter(|n| Config::load(n).is_ok_and(|c| c.distro == "debian"))
+                .filter(|n| Config::load(n).is_ok_and(|c| eligible(&c)))
                 .max_by_key(|n| self.is_up(n))
         });
         let create = vm.is_none();
@@ -2384,19 +2388,33 @@ impl Manager {
     }
 
     fn check_quick_launch(&self) {
-        let pending = self.ivars().quick_launch.borrow();
-        let Some(request) = pending.as_ref() else { return };
+        let mut pending = self.ivars().quick_launch.borrow_mut();
+        let Some(request) = pending.as_mut() else { return };
         let Some(deadline) = request.deadline else { return };
-        let ready = apps::ready_for_quick_launch(&request.vm);
-        if !ready && Instant::now() < deadline {
+        let expired = Instant::now() >= deadline;
+        if !apps::ready_for_quick_launch(&request.vm) {
+            drop(pending);
+            if expired {
+                self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+            }
             return;
         }
+        let game_ready = request.apps.contains(&debian::App::Craterline)
+            && Config::load(&request.vm).is_ok_and(|cfg| cfg.games && ops::ensure_games(&cfg));
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut request.apps).into_iter()
+            .partition(|app| *app != debian::App::Craterline || game_ready);
+        let waiting_for_game = !waiting.is_empty();
+        let vm = request.vm.clone();
+        request.apps = waiting;
+        if !waiting_for_game {
+            pending.take();
+        }
         drop(pending);
-        if ready {
-            let request = self.ivars().quick_launch.borrow_mut().take().unwrap();
-            apps::quick_launch(&request.vm, &request.apps, self.mtm());
-        } else {
-            self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+        if !ready.is_empty() {
+            apps::quick_launch(&vm, &ready, self.mtm());
+        }
+        if waiting_for_game && expired {
+            self.fail_quick_launch("Craterline is still unavailable. Check the VM's Logs tab for the game installation status.");
         }
     }
 
@@ -2791,7 +2809,7 @@ impl Manager {
                     Ok(status) => format!("{status}\n"),
                     Err(error) => format!("{error}\n"),
                 },
-                None => "usage: quick-app firefox|terminal\n".into(),
+                None => "usage: quick-app firefox|terminal|craterline\n".into(),
             },
             "retry-install" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),

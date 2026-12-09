@@ -1614,7 +1614,7 @@ impl AppsMenu {
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
         shortcuts.setAutoenablesItems(false);
-        for app in [debian::App::Firefox, debian::App::Terminal] {
+        for app in [debian::App::Firefox, debian::App::Terminal, debian::App::Craterline] {
             self.item(&shortcuts, app.name(), Some(Action::Quick(app)));
         }
         quick.setSubmenu(Some(&shortcuts));

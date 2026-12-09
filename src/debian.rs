@@ -1,4 +1,4 @@
-//! Prebuilt Debian image and the two programs offered by Quick Launch.
+//! Prebuilt Debian image and the programs offered by Quick Launch.
 
 use std::path::PathBuf;
 
@@ -24,6 +24,7 @@ pub(crate) fn image() -> Result<PathBuf, String> {
 pub(crate) enum App {
     Firefox,
     Terminal,
+    Craterline,
 }
 
 impl App {
@@ -31,6 +32,7 @@ impl App {
         match name {
             "firefox" => Some(Self::Firefox),
             "terminal" => Some(Self::Terminal),
+            "craterline" => Some(Self::Craterline),
             _ => None,
         }
     }
@@ -39,6 +41,7 @@ impl App {
         match self {
             Self::Firefox => "Firefox",
             Self::Terminal => "Terminal",
+            Self::Craterline => "Craterline",
         }
     }
 
@@ -46,6 +49,7 @@ impl App {
         match self {
             Self::Firefox => "firefox-esr --new-window about:blank",
             Self::Terminal => "konsole --separate",
+            Self::Craterline => "craterline",
         }
     }
 }

@@ -47,7 +47,7 @@ IP and disk, and DeskVM assigns a local SSH port.
 
 ### Debian quick launch
 
-Choose **VMs → Quick Launch → Firefox** or **Terminal**. Each running VM also has its own
+Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
 **Open app** menu for its installed applications.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
 12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
@@ -56,7 +56,7 @@ shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop 
 earlier Debian templates in the background when their VMs are running.
 
 The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
-DeskVM installs Craterline in the background using dependencies already in the template.
+DeskVM installs Craterline from the app bundle using dependencies already in the template.
 You can install additional Debian software with APT from the terminal.
 DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
 Each VM gets its own cloud-init identity, user, and SSH keys.
@@ -110,7 +110,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 ```
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
-deskvm quick-app firefox|terminal  open a Debian app in a Mac window
+deskvm quick-app firefox|terminal|craterline  open a Debian app in a Mac window
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
