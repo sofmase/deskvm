@@ -159,7 +159,9 @@ class Connection:
     """One WebSocket to the relay, driven by a daemon thread.
 
     poll() returns decoded JSON objects from other players and the relay, plus one
-    {"t": "_closed", "error": str|None} when the link ends (for whatever reason).
+    {"t": "_closed", "error": str|None, "code": int|None} when the link ends (for whatever
+    reason). code is the relay's close code (4001: this id connected again elsewhere, 4000:
+    game idle) or its HTTP status when the handshake was refused (404, 409); None otherwise.
     """
 
     def __init__(self, url, connect_timeout=10.0):
@@ -169,6 +171,8 @@ class Connection:
         self.outbox = queue.Queue()
         self.state = "connecting"          # connecting, open, closed
         self.error = None
+        self.code = None
+        self._sock = None
         self.sent = self.received = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="craterline-net", daemon=True)
@@ -195,11 +199,22 @@ class Connection:
     def close(self):
         self._stop.set()
 
+    def cut(self):
+        """Tests: drop the TCP link without a goodbye, like a network blip."""
+        sock = self._sock
+        if sock is not None:
+            self.error = "link cut (test)"
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     # ---- network thread
     def _run(self):
         sock = None
         try:
             sock = self._connect()
+            self._sock = sock
             self.state = "open"
             self._loop(sock)
         except Exception as exc:       # noqa: BLE001 - every failure ends the link the same way
@@ -211,7 +226,7 @@ class Connection:
                     sock.close()
                 except OSError:
                     pass
-            self.inbox.put({"t": "_closed", "error": self.error})
+            self.inbox.put({"t": "_closed", "error": self.error, "code": self.code})
 
     def _connect(self):
         u = urlsplit(self.url)
@@ -249,6 +264,7 @@ class Connection:
                 headers[k.strip().lower()] = v.strip()
         if status != 101:
             body = rest.decode("utf-8", "replace").strip()
+            self.code = status
             if status == 409:
                 self.error = body or "that game is full"
             elif status == 404:
@@ -318,6 +334,7 @@ class Connection:
             elif op == OP_CLOSE:
                 code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
                 reason = payload[2:].decode("utf-8", "replace")
+                self.code = code
                 if code != 1000:
                     self.error = reason or "closed by the relay (%d)" % code
                 try:
