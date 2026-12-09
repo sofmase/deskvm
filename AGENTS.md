@@ -54,6 +54,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **VM creation on stock macOS**: Apple's LibreSSL `openssl passwd` lacks `-6`. Generate guest
+  password hashes in Rust. SHA-crypt salts are limited to 16 encoded characters, so supply 12
+  random bytes to the encoder before hashing.
+
 - **DMG verification on macOS 26**: use `codesign --display --xml --entitlements -` to get a
   plist for PlistBuddy. With `lipo`, put the binary path before `-verify_arch arm64`.
 
@@ -258,8 +262,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-09)` **VM creation on stock macOS**: generate the guest's password hash
-  without the host OpenSSL command and clear failed creation entries.
+- `done (2026-12-09)` **VM creation on stock macOS**: generate the guest's password hash in Rust
+  and clear failed creation entries.
 - `blocked (Apple signing credentials)` **Developer ID and notarization**: the `v0.1.1` release
   script is ready for a Developer ID Application identity and an Apple notary profile in Keychain.
   Publish after the signed DMG passes notarization and Gatekeeper checks.
@@ -377,6 +381,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **VM creation on stock macOS** (`785fab5`): the `v0.1.0` bundle failed creating Ubuntu and
+  Fedora because system `openssl passwd` rejects `-6`. Generate the same Linux-compatible
+  SHA-512-crypt hash in Rust and clear creation state before surfacing errors. Built the
+  development DMG and ran 17 Rust tests. Created Ubuntu and Fedora from the bundled app with
+  only system directories on `PATH` and validated both cloud-init hashes against OpenSSL 3.
+  The fix is ready for the next release. The original `v0.1.0` release can create a VM via its
+  CLI with OpenSSL 3 on `PATH` for that invocation.
 - **Apps mode: Mac windows follow guest size changes.** Nothing told the Mac when a guest window
   changed size by itself (app resizes, KWin moves, a Configure not followed), so the Mac window
   kept its size and stretched the picture (seen once: a shrink KWin did not apply). New
