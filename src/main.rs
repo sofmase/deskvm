@@ -431,6 +431,9 @@ udevadm monitor --udev --subsystem-match=drm | while read -r line; do
 done
 "#;
 
+/// Points kept below the Mac screen's height on the Apps mode guest display for the Plasma panel.
+const APPS_PANEL_ROOM: f64 = 80.0;
+
 fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (String, String, String) {
     if cfg.distro == "fedora" {
         return cloud_init_fedora(cfg, pubkey, pw_hash);
@@ -1553,12 +1556,27 @@ impl VmWindow {
         ((pts.width * k).round() as isize, (pts.height * k).round() as isize)
     }
 
-    /// Resize the guest display to match the window (the guest follows with kscreen-doctor).
+    /// The guest display in Apps mode: the largest Mac screen, plus room below for the Plasma
+    /// panel, so any Mac window size fits in the guest's work area (input only reaches what is on
+    /// the guest screen, and not what is under the panel).
+    fn apps_display_target(&self) -> (isize, isize) {
+        let k = self.ivars().cfg.display_scale as f64;
+        let screens = objc2_app_kit::NSScreen::screens(self.mtm());
+        let big = screens.iter().map(|s| s.frame().size).fold((0.0f64, 0.0f64), |a, s| if s.width * s.height > a.0 * a.1 { (s.width, s.height) } else { a });
+        if big.0 < 1.0 {
+            return self.display_target();
+        }
+        ((big.0 * k).round() as isize, ((big.1 + APPS_PANEL_ROOM) * k).round() as isize)
+    }
+
+    /// Resize the guest display to match the window (the guest follows with kscreen-doctor), or
+    /// in Apps mode to fit any Mac window.
     fn fit_display(&self) {
         if self.raw_state() != VZVirtualMachineState::Running {
             return;
         }
-        let (w, h) = self.display_target();
+        let apps = self.ivars().apps_mode.get();
+        let (w, h) = if apps { self.apps_display_target() } else { self.display_target() };
         if w < 320 || h < 200 {
             return;
         }
@@ -1571,8 +1589,13 @@ impl VmWindow {
             return;
         }
         match unsafe { d.reconfigureWithSizeInPixels_error(NSSize::new(w as f64, h as f64)) } {
-            // Remember it, so the next boot starts at this size instead of jumping.
-            Ok(()) => self.remember_display(false),
+            // Remember it, so the next boot starts at this size instead of jumping (not the Apps
+            // mode size: a boot starts in Desktop mode).
+            Ok(()) => {
+                if !apps {
+                    self.remember_display(false);
+                }
+            }
             Err(e) => vm_log(&self.ivars().cfg, &format!("display resize to {w}x{h} failed: {}", e.localizedDescription())),
         }
     }
@@ -1599,6 +1622,7 @@ impl VmWindow {
     pub(crate) fn set_apps_mode(&self, on: bool) {
         self.ivars().apps_mode.set(on);
         vm_log(&self.ivars().cfg, if on { "apps mode" } else { "desktop mode" });
+        self.fit_display();
         if on {
             if self.ivars().fullscreen.get() {
                 // Leave full screen first (quietly: full screen stays the remembered choice, and

@@ -375,6 +375,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Apps mode: the guest screen fits any Mac window.** The guest display stayed at the hidden
+  desktop window's size (1280x800 pt), so a bigger Mac app window (zoom, full screen, a drag)
+  reached past the guest screen or under the Plasma panel, where input cannot reach it. Apps mode
+  now sizes the display to the largest Mac screen plus 80 pt for the panel (`fit_display`,
+  `apps_display_target`; not saved as the boot size); Desktop mode goes back to the window size.
+  Verified: 1512x982 Mac screen → guest 3024x2124 px at scale 2, back to 2560x1600 in Desktop
+  mode, again in Apps mode; a 1500x843 app window fits the guest work area.
 - **Apps mode: an app minimizing its own window no longer loses it.** A guest-side minimize
   (a GTK app's title-bar button) unannounced the window, so its Mac window vanished until the
   next mode switch. Now the guest sends WindowMinimize (type 12) and restores the KDE window;
