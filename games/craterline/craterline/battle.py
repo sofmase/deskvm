@@ -36,6 +36,7 @@ class Player:
         self.peer = None            # online: the player's id at the relay
         self.remote = False         # online: played on another machine
         self.dropped = False        # online: left the game; the computer plays the seat
+        self.away = False           # online: its turn clock ran out twice; the computer plays it
 
     @property
     def is_ai(self):

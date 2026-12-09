@@ -24,7 +24,10 @@ def main():
         from craterline.app import online_bot
         sys.exit(online_bot(opt("--online-bot", "join"), opt("--code", "AAAAAA"), opt("--out", "/tmp/bot.json"),
                             rounds=int(opt("--rounds", "3")), crews=int(opt("--crews", "2")),
-                            quit_after=int(opt("--quit-after", "0")), timeout=float(opt("--timeout", "300"))))
+                            quit_after=int(opt("--quit-after", "0")), timeout=float(opt("--timeout", "300")),
+                            pid=opt("--id", None), timer=int(opt("--timer", "0")),
+                            cut_after=int(opt("--cut-after", "0")), leave_after=int(opt("--leave-after", "0")),
+                            idle="--idle" in args, shots=opt("--shots", None)))
     if "--make-icon" in args:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         import pygame

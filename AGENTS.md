@@ -30,7 +30,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
 | `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary; `ops::ensure_games` installs or updates it in every VM over SSH (after cloud-init, apt or dnf for pygame), marker `/opt/craterline/.deskvm-version`. `games=0` in `vm.conf` turns it off. |
-| `games/craterline/craterline/net.py`, `online.py` | Online play: stdlib WebSocket client on a thread (`net.Connection`, RFC 6455 codec shared with the local relay); `online.Session` = lobby + "shooter decides" sync (snapshots, leader, dropouts). `scenes.OnlineScene` is the Play Online menu and lobby. |
+| `games/craterline/craterline/net.py`, `online.py` | Online play: stdlib WebSocket client on a thread (`net.Connection`, RFC 6455 codec shared with the local relay); `online.Session` = lobby + "shooter decides" sync (snapshots, leader, dropouts, reconnect + `welcome` snapshot for rejoins, turn timer / away seats); the saved seat for Rejoin is `store.save_online` (`~/.local/share/craterline/online.json`). `scenes.OnlineScene` is the Play Online menu and lobby. |
 | `games/craterline/tools/` | `relay_local.py` (the relay in plain Python, same protocol, optional TLS), `online_test.py` (headless matches between game processes through a relay; needs pygame, so run it in a VM). |
 | `relay/` | Craterline relay: Cloudflare Worker + one Durable Object per game code (`src/index.js`, `wrangler.toml`, protocol tests in `test/`). Deploy steps and protocol: `relay/README.md`. |
 | `build.sh` | Build + codesign (Virtualization.framework requires the entitlement). Signs a copy and moves it, so a running deskvm is safe. |
@@ -113,6 +113,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   at start ("Incorrect type for map entry"). Node's `fetch` refuses an `Upgrade` header; the relay
   tests use `node:http` for status checks. A socket closed by the DO takes ~14 s to fire `close`
   in Node's WebSocket under wrangler dev (Python client: immediate).
+- **Craterline tests over SSH**: `--selftest` needs `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`
+  ("No available video device" otherwise); `online_test.py` sets them for its bots. Tar from the
+  Mac with `COPYFILE_DISABLE=1 tar --no-xattrs` or GNU tar warns about every file. Bots run in
+  fast mode (a whole match in a few seconds), but turn and shop clocks are wall time.
 - **Craterline sync digests**: a tank resting on the ground has an int `y` on the machine that
   simulated it and a float after a snap; snapshots cast to float/int so JSON (and the hash) agree.
 - **deskvm-apps (guest compositor)**: Smithay 0.7.0 builds on Fedora's Rust 1.100 with
@@ -320,9 +324,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
     Later: lockstep (send only weapon/angle/power) with a fixed step and per-turn state hash.
   - A player who drops is taken over by `ai.py`. Hot-seat and Tailscale direct play stay.
   - Built: see Progress log 2026-12-09. Left: `todo` deploy the relay (Udi: `npx wrangler login`,
-    `npx wrangler deploy`, then set `RELAY_URL` in `net.py`); `todo` rejoin after a drop (the
-    relay already lets the same id replace its old socket); `todo` turn timer (an AFK player
-    stalls everyone; the relay drops a game after 30 min of silence); `todo` lockstep later.
+    `npx wrangler deploy`, then set `RELAY_URL` in `net.py`); `done (2026-12-09)` rejoin after
+    a drop (auto-reconnect with the same id, snapshot from the leader at the next turn, "Rejoin
+    <CODE>" from a saved seat; branch `craterline-rejoin`); `done (2026-12-09)` turn timer
+    (20/45/90 s/off, computer shot on timeout, away after 2, shop limit; same branch);
+    `todo` lockstep later.
 - `done (2026-12-08)` **Fedora 43** (`distro=fedora`, New VM menu, `--distro fedora`):
   `cloud_init_fedora` (wheel group, dnf, NetworkManager, KDE Plasma on Wayland, sddm autologin,
   `deskvm-display` sets the scale and follows resizes with `kscreen-doctor`). Verified: user, SSH,
@@ -339,6 +345,36 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Craterline rejoin + turn timer** (branch `craterline-rejoin`; relay unchanged). Rejoin:
+  `net.Connection` reports the close code; `Session` reconnects with the same id (0.5, 1, 2, 4,
+  8, 10 s… for 120 s, then plays on alone; not after 4000/4001/404/409) and freezes its game
+  meanwhile ("Connection lost / Reconnecting"). Back on the relay it sends `status {sync}`;
+  others answer with their own `status`, keep its seat on the computer, and the leader (lowest
+  live id) sends `welcome` (seats, cfg, round, history, players, flags, timeouts, shopped,
+  battle seed/style/tod/weather + `capture` at turn n) at the next turn boundary or between
+  rounds; the returner rebuilds the match from it. If nobody live is left (relay restart), the
+  lowest returning id with a game goes on (`selfsync`) and welcomes the rest. The seat is saved
+  in `~/.local/share/craterline/online.json` (`store.save_online`, refreshed every 30 s, cleared
+  when the match ends); Play Online shows "Rejoin <CODE>" for an hour (typing the same code also
+  rejoins). `settled()` now prefers a result that already arrived over the leader's own (a
+  shooter that drops right after sending it). Timer: host picks 20/45/90 s/off (default 45);
+  countdown pill under the HUD + the HUD's coloured line runs down, for everyone. The player's
+  own machine yields at 0 (`idle {r,n,seat}`), then the leader fires a computer shot (chosen over
+  a skip: same path as dropped seats, and it never hands an AFK player a free turn); the leader
+  yields for a silent machine 20 s late. Two timeouts in a row → `away` ("You're away" bar);
+  a key or click sends `active`, the leader returns the seat at the next turn (`seat`). Shopping
+  limit 40/60/90 s (auto Ready; the leader starts 20 s later without a silent shopper).
+  Verified in fed: `--selftest` passes (new `online_rejoin` screen); `tools/online_test.py` two
+  full runs, all 6 scenarios pass each time (1, 2 as before; a: the leader's link cut mid-game,
+  welcomed back, its welcome digest equals the leader's; b: a crew quits via the pause menu, a
+  new process rejoins from the saved seat and plays to the end; c: 2 s turns, idle crew times
+  out twice, away, computer shot, key press, seat back, own shots after; d: relay killed and
+  restarted, everyone reconnects, one `selfsync`, others welcomed), every turn digest seen by two
+  machines equal. Screens checked from headless PNGs: Rejoin button, lobby Turn time row, both
+  clocks (0:20 and urgent 0:02), away bar, Connection lost overlay, Rejoining screen, shop
+  READY IN. Not verified: `wrangler dev` / a deployed Worker (relay code unchanged, so its
+  tests were not rerun), two humans on real screens, a real network blip (cut via socket
+  shutdown), the Ubuntu VM.
 - **deskvm-coherence**, Apps mode guest agent (merged to main; installed by `ensure_apps`). Every KDE window, including ones opened inside KDE, is a
   Mac window: KWin script → D-Bus (windows, stacking, commands), zkde_screencast per window →
   PipeWire SHM → diff → Frame, fake input, data-control clipboard, Launch via `systemd-run
