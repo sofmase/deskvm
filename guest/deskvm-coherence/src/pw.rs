@@ -18,6 +18,8 @@ use crate::Ev;
 pub enum Cmd {
     Connect { id: u32, node: u32, store: Arc<Mutex<Store>> },
     Disconnect { id: u32 },
+    /// Pause (false) or resume (true) a window's stream.
+    Active { id: u32, on: bool },
 }
 
 #[derive(Clone)]
@@ -76,6 +78,13 @@ pub fn start(ev: Sender<Ev>, verbose: bool) -> Result<Pw, String> {
                             }
                             Err(e) => {
                                 let _ = ev2.send(Ev::StreamGone { id, why: format!("PipeWire: {e}") });
+                            }
+                        }
+                    }
+                    Cmd::Active { id, on } => {
+                        if let Some((s, _)) = st.borrow().get(&id) {
+                            if let Err(e) = s.set_active(on) {
+                                eprintln!("deskvm-coherence: stream {id}: set_active({on}): {e}");
                             }
                         }
                     }
@@ -152,7 +161,12 @@ fn connect(
             use spa::param::video::VideoFormat as F;
             ud.bgra = matches!(f, F::BGRA | F::BGRx);
             ud.opaque = matches!(f, F::BGRx | F::RGBx);
-            ud.size = (info.size().width as i32, info.size().height as i32);
+            let size = (info.size().width as i32, info.size().height as i32);
+            // A new size on a running stream: KWin 5.27 renegotiated after a resize.
+            if ud.size != (0, 0) && size != ud.size {
+                let _ = ud.ev.send(Ev::Renegotiated { id: ud.id });
+            }
+            ud.size = size;
             if ud.verbose {
                 eprintln!("deskvm-coherence: stream {}: format {f:?} {}x{}", ud.id, ud.size.0, ud.size.1);
             }
@@ -190,6 +204,12 @@ fn connect(
                     let src = std::slice::from_raw_parts((d.data as *const u8).add(off), len);
                     if len >= stride * (bh as usize - 1) + bw as usize * 4 {
                         let mut s = ud.store.lock().unwrap();
+                        if s.hires {
+                            drop(s);
+                            let _ = ud.ev.send(Ev::Shoot(ud.id));
+                            stream.queue_raw_buffer(raw);
+                            return;
+                        }
                         let crop = s.crop(bw, bh);
                         s.put(src, stride, crop, ud.bgra, ud.opaque);
                         drop(s);

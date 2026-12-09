@@ -11,6 +11,7 @@ mod frame;
 mod kwin;
 mod proto;
 mod pw;
+mod shot;
 mod transport;
 mod wl;
 
@@ -31,7 +32,13 @@ pub enum Ev {
     KwinPolled,
     StreamNode { id: u32, node: u32 },
     StreamGone { id: u32, why: String },
+    /// The stream's size changed (window resized).
+    Renegotiated { id: u32 },
     Dirty(u32),
+    /// Plasma 5.27: the window changed; take a screenshot at the display's scale.
+    Shoot(u32),
+    /// Screenshots do not work here; use the stream's pictures.
+    HiresOff(u32),
     GuestClipboard(String),
     Fatal(String),
 }
@@ -139,6 +146,12 @@ struct Win {
     streaming: bool,
     retry_at: Option<Instant>,
     retries: u32,
+    /// KWin 5.27 workaround after a resize: when to pause (0) or resume (1) the stream.
+    kick: Option<(Instant, u8)>,
+    /// Kicks since the stream last sent a picture.
+    kicks: u8,
+    /// When the stream last sent a picture.
+    pic_at: Instant,
 }
 
 struct Held {
@@ -151,6 +164,9 @@ struct App {
     kwin: kwin::Kwin,
     wl: wl::Wl,
     pw: pw::Pw,
+    shot: shot::Shot,
+    /// Window screenshots at the display's scale work (Plasma 5.27; see shot.rs).
+    hires_ok: bool,
     verbose: bool,
     host: Option<(u64, mpsc::Sender<Out>)>,
     hello: bool,
@@ -161,6 +177,8 @@ struct App {
     next_id: u32,
     active: String,
     can_raise: bool,
+    /// KWin 6 (Plasma 6); else 5.27.
+    k6: bool,
     keys_down: HashSet<u32>,
     buttons_down: HashSet<u32>,
     key_map: HashMap<u32, u32>,
@@ -232,6 +250,8 @@ fn main() {
         kwin,
         wl,
         pw,
+        shot: shot::start(tx.clone()),
+        hires_ok: true,
         verbose,
         host: None,
         hello: false,
@@ -242,6 +262,7 @@ fn main() {
         next_id: 1,
         active: String::new(),
         can_raise: false,
+        k6: true,
         keys_down: HashSet::new(),
         buttons_down: HashSet::new(),
         key_map: key_map(),
@@ -362,9 +383,44 @@ impl App {
                     }
                 }
             }
+            Ev::Renegotiated { id } => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    if self.verbose {
+                        eprintln!("deskvm-coherence: window {id} stream renegotiated");
+                    }
+                    // KWin 5.27 renegotiates the size after a resize but only sends frames again
+                    // after its stream changes state: pause and resume ours to make it.
+                    if !self.k6 {
+                        w.kicks = 0;
+                        w.kick = Some((Instant::now() + Duration::from_millis(30), 0));
+                    }
+                }
+            }
+            Ev::Shoot(id) => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.pic_at = Instant::now();
+                    if w.announced {
+                        self.shot.request(shot::Req { id, uuid: w.info.uuid.clone(), store: w.store.clone() });
+                    }
+                }
+            }
+            Ev::HiresOff(id) => {
+                if self.hires_ok {
+                    self.hires_ok = false;
+                    for w in self.wins.values_mut() {
+                        w.store.lock().unwrap().hires = false;
+                        // A new picture from the stream (it only sends one on a change).
+                        if w.announced {
+                            w.kick = Some((Instant::now(), 0));
+                        }
+                    }
+                }
+                let _ = id;
+            }
             Ev::Dirty(id) => {
                 if let Some(w) = self.wins.get_mut(&id) {
                     w.retries = 0;
+                    w.pic_at = Instant::now();
                 }
                 self.flush(id)
             }
@@ -407,6 +463,32 @@ impl App {
             self.script_loaded = now;
             if let Err(e) = self.kwin.load_script() {
                 eprintln!("deskvm-coherence: {e}");
+            }
+        }
+        let kicks: Vec<(u32, u8)> = self.wins.values().filter_map(|w| w.kick.filter(|k| k.0 <= now).map(|k| (w.id, k.1))).collect();
+        for (id, phase) in kicks {
+            let w = self.wins.get_mut(&id).unwrap();
+            if phase == 0 {
+                w.kick = Some((now + Duration::from_millis(100), 1));
+                if self.verbose {
+                    eprintln!("deskvm-coherence: window {id}: pausing stream");
+                }
+                self.pw.send(pw::Cmd::Active { id, on: false });
+            } else if phase == 1 {
+                // Check that pictures came back; KWin may renegotiate twice for one resize.
+                w.kick = Some((now + Duration::from_millis(600), 2));
+                if self.verbose {
+                    eprintln!("deskvm-coherence: window {id}: resuming stream");
+                }
+                self.pw.send(pw::Cmd::Active { id, on: true });
+            } else if w.pic_at < now - Duration::from_millis(600) && w.kicks < 3 && w.streaming {
+                w.kicks += 1;
+                w.kick = Some((now, 0));
+                if self.verbose {
+                    eprintln!("deskvm-coherence: window {id}: no picture after the resize; again");
+                }
+            } else {
+                w.kick = None;
             }
         }
         let due: Vec<u32> = self
@@ -699,6 +781,7 @@ impl App {
         match v.get("t").and_then(Value::as_str).unwrap_or("") {
             "hello" => {
                 self.can_raise = v.get("raise").and_then(Value::as_bool).unwrap_or(false);
+                self.k6 = v.get("k6").and_then(Value::as_bool).unwrap_or(false);
                 self.last_poll = Instant::now();
                 eprintln!(
                     "deskvm-coherence: KWin script running (Plasma {}, raise without activate: {})",
@@ -795,6 +878,9 @@ impl App {
                 streaming: false,
                 retry_at: None,
                 retries: 0,
+                kick: None,
+                kicks: 0,
+                pic_at: Instant::now(),
             },
         );
     }
@@ -942,6 +1028,8 @@ impl App {
         w.retries = 0;
         let mut st = Store::new(scale);
         st.geo = Geo { client: w.info.client, frame: w.info.frame, buffer: w.info.buffer };
+        // Plasma 5.27 streams windows at 1x: take the pictures from screenshots (shot.rs).
+        st.hires = !self.k6 && scale > 1 && self.hires_ok;
         w.store = Arc::new(Mutex::new(st));
         w.streaming = true;
         let uuid = w.info.uuid.clone();
