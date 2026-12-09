@@ -2,9 +2,6 @@ name: macOS DMG
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions: {}
 
@@ -13,8 +10,9 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref_type == 'branch'
     runs-on: macos-26
-    timeout-minutes: 50
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -28,54 +26,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Build and verify development DMG
-        if: github.ref_type != 'tag'
         env:
           RUSTUP_TOOLCHAIN: stable
         run: ./tools/package-dmg.sh
-      - name: Sign, notarize, and verify release DMG
-        if: github.ref_type == 'tag'
-        env:
-          RUSTUP_TOOLCHAIN: stable
-          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: |
-          : "${APPLE_CERTIFICATE_P12_BASE64:?Set the APPLE_CERTIFICATE_P12_BASE64 secret.}"
-          : "${APPLE_CERTIFICATE_PASSWORD:?Set the APPLE_CERTIFICATE_PASSWORD secret.}"
-          : "${APPLE_NOTARY_KEY:?Set the APPLE_NOTARY_KEY secret.}"
-          : "${APPLE_NOTARY_KEY_ID:?Set the APPLE_NOTARY_KEY_ID secret.}"
-          : "${APPLE_NOTARY_ISSUER_ID:?Set the APPLE_NOTARY_ISSUER_ID secret.}"
-
-          scratch=$(mktemp -d "$RUNNER_TEMP/deskvm-signing.XXXXXXXX")
-          keychain="$scratch/signing.keychain-db"
-          cleanup() {
-            security delete-keychain "$keychain" 2>/dev/null || true
-            rm -rf "$scratch"
-          }
-          trap cleanup EXIT
-          umask 077
-          certificate="$scratch/developer-id.p12"
-          notary_key="$scratch/notary.p8"
-          printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode -o "$certificate"
-          printf '%s\n' "$APPLE_NOTARY_KEY" > "$notary_key"
-          keychain_password=$(openssl rand -hex 24)
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" -f pkcs12 -k "$keychain" \
-            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
-          xcrun notarytool store-credentials deskvm-notary --key "$notary_key" \
-            --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --keychain "$keychain"
-          rm -f "$certificate" "$notary_key"
-          unset APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY \
-            APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID keychain_password
-          umask 022
-
-          DESKVM_SIGN_IDENTITY='Developer ID Application:' DESKVM_SIGN_KEYCHAIN="$keychain" \
-            DESKVM_NOTARY_PROFILE=deskvm-notary ./tools/package-dmg.sh "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: deskvm-macos-arm64
@@ -84,23 +37,3 @@ jobs:
             target/release/deskvm-*-macos-arm64.dmg.sha256
           if-no-files-found: error
           compression-level: 0
-
-  publish:
-    if: github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: deskvm-macos-arm64
-      - name: Publish GitHub prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          filename="deskvm-${GITHUB_REF_NAME#v}-macos-arm64.dmg"
-          sha256sum --check "$filename.sha256"
-          gh release create "$GITHUB_REF_NAME" "$filename" "$filename.sha256" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "DeskVM $GITHUB_REF_NAME" \
-            --notes 'Apple silicon preview, signed with Developer ID and notarized by Apple. Open the DMG and drag deskvm.app to Applications. The SHA-256 checksum is attached.'

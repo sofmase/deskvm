@@ -28,11 +28,13 @@ command -v go >/dev/null 2>&1 || fail 'Go is required to bundle deskvm-net.'
 version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'
 [ "$#" -le 1 ] || fail "Usage: $0 [v$version]"
+output=target/release
 if [ "$#" -eq 1 ]; then
   [ "$1" = "v$version" ] || fail "Tag $1 does not match Cargo.toml (expected v$version)."
   : "${DESKVM_SIGN_IDENTITY:?Set the Developer ID Application signing identity for a release.}"
   [ "$DESKVM_SIGN_IDENTITY" != - ] || fail 'A release requires a Developer ID Application certificate.'
   : "${DESKVM_NOTARY_PROFILE:?Set the notarytool keychain profile for a release.}"
+  output=target/distribution
 fi
 
 GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" ./build.sh
@@ -66,9 +68,10 @@ hdiutil create -srcfolder "$scratch/image" -volname deskvm -format UDZO "$dmg"
 hdiutil verify "$dmg"
 if [ "$#" -eq 1 ]; then
   sign_for_distribution --identifier io.github.sofmase.deskvm.dmg "$dmg"
-  notarytool submit "$dmg" --wait --timeout 30m --output-format plist > "$scratch/notary-result.plist"
-  submission=$(/usr/libexec/PlistBuddy -c 'Print :id' "$scratch/notary-result.plist")
-  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$scratch/notary-result.plist")
+  result="$scratch/notary-result.json"
+  notarytool submit "$dmg" --wait --timeout 30m --no-progress --output-format json > "$result"
+  submission=$(plutil -extract id raw -o - "$result")
+  status=$(plutil -extract status raw -o - "$result")
   echo "Apple notarization $submission: $status"
   if [ "$status" != Accepted ]; then
     notarytool log "$submission" || true
@@ -104,5 +107,6 @@ mounted=0
 cd "$scratch"
 shasum -a 256 "$filename" > "$filename.sha256"
 cd - >/dev/null
-mv -f "$dmg" "$scratch/$filename.sha256" target/release/
-echo "built: $(pwd)/target/release/$filename"
+mkdir -p "$output"
+mv -f "$dmg" "$scratch/$filename.sha256" "$output/"
+echo "built: $(pwd)/$output/$filename"

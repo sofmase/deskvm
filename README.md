@@ -47,23 +47,22 @@ workflow on a branch uploads a development build as an Actions artifact.
 
 ### Publish a notarized GitHub prerelease
 
-Use a Developer ID Application certificate from an Apple Developer Program team and an App Store
-Connect team API key authorized to submit to the notary service. Add the following values in the
-[repository’s GitHub Actions secrets](https://github.com/sofmase/deskvm/settings/secrets/actions).
+Use a Mac with a Developer ID Application signing identity in Keychain and a notary profile
+created interactively with `xcrun notarytool store-credentials`. Check out the release commit, set
+`DESKVM_SIGN_IDENTITY` to the identity name or fingerprint, set `DESKVM_NOTARY_PROFILE` to the
+profile name, and run `./tools/package-dmg.sh v<version>` with the version from `Cargo.toml`.
 
-| Secret | Value |
-| --- | --- |
-| `APPLE_CERTIFICATE_P12_BASE64` | Base64-encoded `.p12` export containing the Developer ID Application certificate and its private key |
-| `APPLE_CERTIFICATE_PASSWORD` | Password protecting the `.p12` export |
-| `APPLE_NOTARY_KEY` | Contents of the team API key’s `.p8` file |
-| `APPLE_NOTARY_KEY_ID` | App Store Connect API key ID |
-| `APPLE_NOTARY_ISSUER_ID` | App Store Connect API issuer ID |
+The script signs both executables and the DMG, staples Apple’s ticket, and checks the DMG and app
+with Gatekeeper. After those checks pass, it writes the DMG and checksum to `target/distribution/`.
+Push the matching tag on the release commit and publish both files using GitHub CLI. For example,
+for `v0.1.1`:
 
-Push a `v<version>` tag that matches `Cargo.toml`. The workflow signs both executables and the
-DMG, staples Apple’s notarization ticket, and checks the DMG and app with Gatekeeper before it
-publishes the release. To perform the same checks locally, set `DESKVM_SIGN_IDENTITY` to your
-Developer ID Application identity, set `DESKVM_NOTARY_PROFILE` to a profile created with
-`xcrun notarytool store-credentials`, and run `./tools/package-dmg.sh v<version>`.
+```sh
+gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
+  --notes 'Developer ID signed and Apple notarized for Apple silicon.' \
+  target/distribution/deskvm-0.1.1-macos-arm64.dmg \
+  target/distribution/deskvm-0.1.1-macos-arm64.dmg.sha256
+```
 
 ## Command line
 
