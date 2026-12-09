@@ -72,6 +72,8 @@ pub(crate) struct ManagerIvars {
     quitting: Cell<bool>,
     quit_deadline: Cell<u32>,
     ticks: Cell<u64>,
+    /// A start from the control socket: errors go to the log and the answer, not an alert.
+    quiet_start: Cell<bool>,
 }
 
 define_class!(
@@ -678,6 +680,7 @@ impl Manager {
             quitting: Cell::new(false),
             quit_deadline: Cell::new(0),
             ticks: Cell::new(0),
+            quiet_start: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -2212,7 +2215,13 @@ impl Manager {
                 "starting".into()
             }
             Err(e) => {
-                self.alert(&format!("Cannot start {name}"), &e);
+                if let Ok(cfg) = Config::load(name) {
+                    crate::vm_log(&cfg, &format!("cannot start: {e}"));
+                }
+                // No modal from a script (the control socket would hang until it is clicked).
+                if !self.ivars().quiet_start.get() {
+                    self.alert(&format!("Cannot start {name}"), &e);
+                }
                 e
             }
         }
@@ -2604,7 +2613,12 @@ impl Manager {
                 }
                 _ => "usage: mode NAME apps|desktop\n".into(),
             },
-            "start" => self.start_vm(&name) + "\n",
+            "start" => {
+                self.ivars().quiet_start.set(true);
+                let answer = self.start_vm(&name);
+                self.ivars().quiet_start.set(false);
+                answer + "\n"
+            }
             "fullscreen" => match self.ivars().running.borrow().get(&name) {
                 Some(w) => {
                     let want = match line.split_whitespace().nth(2) {

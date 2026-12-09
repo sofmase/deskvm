@@ -38,6 +38,10 @@ if systemctl -q is-active deskvm-install-retry.service 2>/dev/null; then
     echo "install_secs=$(( $(date +%s) - $(stat -c %Y /run/deskvm-install-retry 2>/dev/null || date +%s) ))"
     progress_
   fi
+elif [ -e $d_/desktop-installed ] && [ "$(stat -c %Y $d_/desktop-installed)" -ge "$(awk '/^btime/ {print $2}' /proc/stat)" ]; then
+  # Installed during this boot: the reboot into the desktop is still ahead (Fedora reports no
+  # install here between the end of the install and cloud-init's power_state).
+  echo "install=restarting"
 elif [ -e $d_/desktop-install-failed ]; then
   echo "install=failed"
   echo "install_last=$(grep -v '^deskvm:' $d_/desktop-install-failed | grep '[A-Za-z]' | tail -n1 | tr -cd ' -~' | cut -c1-160)"
