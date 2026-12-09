@@ -271,6 +271,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-09)` **Template disk cache**: prepare a reusable raw Debian base disk and use
+  APFS copies for new VMs. Other templates can opt in without changing their guest setup.
 - `in progress (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
   Firefox and Terminal launch in Mac app windows.
 - `done (2026-12-09)` **Craterline polish and practice**: fitted team options, live terrain preview,
@@ -395,6 +397,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-09
+- **Template disk cache** (`28e3d02`, integrated in `0233b52` and `8d31743`): reuse the existing
+  APFS copy helper for cached pristine disks. Serialize cache preparation and cloning across CLI
+  and GUI processes, refresh an updated source, and use direct conversion if the cache is
+  unavailable. Verified a signed native build and 20 Rust tests. Created three Debian VMs from
+  the same 1.1 GB image. The initial creation took 10.97 s, and two warm creations took 0.31 s
+  each, including separate VM identities and disks at 12 and 18 GiB. These measure creation
+  through the CLI before boot. The release check covers app launch from the packaged image.
 - **VirtIO sound recovery** (`13f1667`): the Apple silicon MacBook Air's Ubuntu guest had a
   VirtIO audio device but no driver after a partial cloud-init run. Installed its signed
   matching package and loaded the module without restarting. The game's existing stream moved
