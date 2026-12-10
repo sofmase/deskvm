@@ -653,28 +653,56 @@ fn ensure_guest_audio(cfg: &Config, kernel: &str) {
     });
 }
 
-/// Older Debian VMs went to a text greeter after a logout, leaving Apps mode and Quick Launch
-/// waiting on a session that never came back. Make greetd start the session again (once per
-/// run), and bring it back now if the greeter is what is running.
+/// Debian VMs: greetd autologins into `deskvm-session-loop`, which starts the session again
+/// after a logout or crash. Older VMs (and the broken 2026-12-10 config that made the session
+/// greetd's greeter) are rewritten once per run. When greetd gave up or sits at its text
+/// greeter, the session is started again now (greetd only runs initial_session once per boot,
+/// tracked by /run/greetd.run).
 fn ensure_autologin(cfg: &Config) {
     static DONE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if !DONE.lock().unwrap().insert(cfg.name.clone()) {
         return;
     }
-    let user = &cfg.ssh_user;
-    let script = format!(r#"f=/etc/greetd/config.toml
-if grep -q agreety "$f"; then
-  sudo -n sed -i 's|^command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"|command = "/usr/local/bin/deskvm-session"|; s|^user = "_greetd"|user = "{user}"|' "$f" && echo fixed
+    let config = crate::debian::greetd_config(&cfg.ssh_user);
+    let script = format!(r#"set -e
+loop={loop_path}
+if ! cmp -s "$loop" - <<'DESKVM_LOOP'
+{session_loop}DESKVM_LOOP
+then
+  sudo -n install -m 755 /dev/stdin "$loop" <<'DESKVM_LOOP'
+{session_loop}DESKVM_LOOP
 fi
-if pgrep -x agreety >/dev/null; then sudo -n systemctl restart greetd && echo restarted; fi
-"#);
+if ! cmp -s /etc/greetd/config.toml - <<'DESKVM_GREETD'
+{config}DESKVM_GREETD
+then
+  sudo -n install -m 644 /dev/stdin /etc/greetd/config.toml <<'DESKVM_GREETD'
+{config}DESKVM_GREETD
+  echo fixed
+fi
+power=/etc/systemd/logind.conf.d/deskvm-power.conf
+if ! cmp -s "$power" - <<'DESKVM_POWER'
+{power_conf}DESKVM_POWER
+then
+  sudo -n install -d /etc/systemd/logind.conf.d
+  sudo -n install -m 644 /dev/stdin "$power" <<'DESKVM_POWER'
+{power_conf}DESKVM_POWER
+  sudo -n systemctl reload systemd-logind && echo power
+fi
+if systemctl is-enabled --quiet greetd && {{ systemctl is-failed --quiet greetd || pgrep -x agreety >/dev/null; }}; then
+  sudo -n rm -f /run/greetd.run
+  sudo -n systemctl reset-failed greetd || true
+  sudo -n systemctl restart greetd && echo restarted
+fi
+"#, loop_path = crate::debian::SESSION_LOOP_PATH, session_loop = crate::debian::SESSION_LOOP,
+        power_conf = crate::debian::POWER_KEY_CONF);
     match ssh_run(cfg, &script, Duration::from_secs(20)) {
-        Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had ended: started it again"),
-        Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: a logout now starts the session again"),
+        Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had stopped: started it again"),
+        Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: the session now starts again after a logout"),
+        Ok(out) if out.contains("power") => crate::vm_log(cfg, "Shut Down and Restart now work with Plasma (logind takes the power key)"),
         Ok(_) => {}
         Err(e) => {
             DONE.lock().unwrap().remove(&cfg.name);
-            crate::vm_log(cfg, &format!("greetd autologin check: {e}"));
+            crate::vm_log(cfg, &format!("greetd session check: {e}"));
         }
     }
 }
@@ -691,6 +719,11 @@ pub(crate) fn start_monitor() {
             } else {
                 format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
             };
+            // Before the stats: this is what brings a dead session back, and without a session
+            // the stats can fail too.
+            if cfg.distro == "debian" {
+                ensure_autologin(&cfg);
+            }
             let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
                 Ok(text) => parse_stats(&text, &cfg.ip),
                 Err(e) => {
@@ -729,9 +762,6 @@ pub(crate) fn start_monitor() {
                             ensure_games(&cfg);
                         }
                         ensure_apps(&cfg);
-                        if cfg.distro == "debian" {
-                            ensure_autologin(&cfg);
-                        }
                     }
                 }
                 if !cfg.pending_hostname.is_empty() {

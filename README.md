@@ -70,6 +70,7 @@ For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskV
 **Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
 When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
 application menu, file manager and System Settings. Quick Launch is available in either session.
+Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The base image includes SSH and deskvm-coherence. Firefox ESR and Dolphin come from Debian's
 package repositories. DeskVM installs Craterline from the app bundle and fetches its dependencies

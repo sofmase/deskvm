@@ -2405,6 +2405,25 @@ impl Manager {
         }
     }
 
+    pub(crate) fn quick_session_stalled(&self) -> bool {
+        let pending = self.ivars().quick_launch.borrow();
+        let Some(request) = pending.as_ref() else { return false };
+        matches!(request.preparation, Some(QuickAppPreparation::WaitingForSession(until))
+            if Instant::now() + Duration::from_secs(60) >= until)
+    }
+
+    /// The progress window's Restart VM: restart the stuck VM and give the request time to
+    /// finish on the fresh boot.
+    pub(crate) fn restart_for_quick_launch(&self) {
+        let vm = self.quick_launch_vm();
+        if let Some(vm) = vm {
+            if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+                request.preparation = Some(QuickAppPreparation::WaitingForSession(Instant::now() + Duration::from_secs(150)));
+            }
+            self.restart_vm(&vm);
+        }
+    }
+
     /// Drop the waiting Quick Launch request (the progress window's Cancel). A VM that is
     /// starting keeps starting.
     pub(crate) fn cancel_quick_launch(&self) {
@@ -2559,6 +2578,9 @@ impl Manager {
         let Some(request) = pending.as_mut() else { return };
         let Some(deadline) = request.deadline else { return };
         let vm = request.vm.clone();
+        if self.ivars().pending.borrow().contains_key(&vm) {
+            return;
+        }
         let guest = ops::guest_info(&vm).filter(|info| info.error.is_none());
         if guest.is_none() && request.preparation.is_none() {
             drop(pending);
@@ -2640,7 +2662,13 @@ impl Manager {
             } else {
                 eprintln!("{}: {error}", request.vm);
             }
-            if request.notify {
+            let stuck = matches!(request.preparation, Some(QuickAppPreparation::WaitingForSession(_)))
+                && self.is_up(&request.vm) && !apps::connected(&request.vm);
+            if request.notify && stuck {
+                if self.confirm("Could not open the Debian app", error, &format!("Restart {}", request.vm), false) {
+                    self.restart_vm(&request.vm);
+                }
+            } else if request.notify {
                 self.alert("Could not open the Debian app", error);
             }
         }

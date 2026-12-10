@@ -13,7 +13,7 @@ for vm in "$@"; do
     *) $D stop "$vm" >/dev/null 2>&1 || true ;;
   esac
   i=0
-  until $D status "$vm" 2>/dev/null | grep -qx stopped; do
+  until $D status "$vm" 2>/dev/null | grep -qxE "stopped|suspended"; do
     i=$((i + 1))
     if [ $i -gt 90 ]; then echo "$vm did not shut down: not restarting" >&2; exit 1; fi
     sleep 2

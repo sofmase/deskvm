@@ -1762,7 +1762,9 @@ impl AppsMenu {
                 continue;
             };
             let up = connected(vm);
-            self.item(menu, &format!("● {vm} — {}", if apps_mode { "Apps mode" } else { "Desktop mode" }), None);
+            let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
+            let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop mode" };
+            self.item(menu, &format!("● {vm} — {mode}"), None);
             self.item(menu, if apps_mode { "Show Desktop   ⌃⌘C" } else { "Show Desktop" }, Some(if apps_mode {
                 Action::Mode(vm.clone(), false)
             } else {
@@ -1771,7 +1773,7 @@ impl AppsMenu {
             if !apps_mode {
                 if up {
                     self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
-                } else {
+                } else if !base_ready {
                     self.item(menu, "Apps mode: waiting for the guest helper", None);
                 }
             }
@@ -1868,12 +1870,14 @@ impl AppsMenu {
                 controls.setSubmenu(Some(&sub));
                 continue;
             };
-            let mode = if apps_mode { "Apps mode" } else { "Desktop" };
+            let up = connected(vm);
+            let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
+            let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop" };
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {mode}")), mtm));
-            if !connected(vm) {
+            if !up && !base_ready {
                 let item = self.item(menu, "Starting…", None);
                 symbol(&item, "hourglass");
-            } else {
+            } else if up {
                 refresh_installed(vm);
                 let installed = INSTALLED.lock().unwrap().get(vm).map(|(_, a)| a.clone());
                 for (name, cmd) in recent::list(vm).into_iter().take(6) {
@@ -2070,6 +2074,7 @@ pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
     if let Some(command) = app.command() {
         set_mode_inner(vm, true, mtm, false);
         launch(vm, command);
+        status_panel::expect_window(vm, app.name());
     } else if app == debian::App::Desktop {
         show_desktop(vm, mtm);
         hide_quick_progress();

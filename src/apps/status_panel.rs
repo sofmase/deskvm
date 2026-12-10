@@ -8,7 +8,7 @@ use objc2_app_kit::{NSBackingStoreType, NSPanel, NSProgressIndicator, NSProgress
     NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask};
 
-const HUD_W: f64 = 320.0;
+const HUD_W: f64 = 360.0;
 const HUD_H: f64 = 66.0;
 
 struct Hud {
@@ -35,6 +35,8 @@ struct ItemIvars {
     names: RefCell<String>,
     linger: RefCell<Option<Linger>>,
     menu_opens: Cell<u64>,
+    /// The VM runs but its desktop has not answered for a while: the button restarts it.
+    stuck: Cell<bool>,
 }
 
 thread_local! {
@@ -57,6 +59,16 @@ define_class!(
             let ready = self.ivars().linger.borrow().as_ref().filter(|l| l.ready.is_some()).map(|l| l.vm.clone());
             if let Some(vm) = ready {
                 front_newest(&vm, self.mtm());
+            } else if self.ivars().stuck.get() {
+                // The VM runs but its desktop never came up: restart it, keep waiting.
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.restart_for_quick_launch();
+                    }
+                });
+                self.ivars().stuck.set(false);
+                self.ivars().started.set(Some(Instant::now()));
+                return;
             } else {
                 MANAGER.with(|m| {
                     if let Some(m) = m.get() {
@@ -95,6 +107,7 @@ impl StatusItem {
         let this = Self::alloc(mtm).set_ivars(ItemIvars {
             item, hud: OnceCell::new(), started: Cell::new(None),
             names: RefCell::new(String::new()), linger: RefCell::new(None), menu_opens: Cell::new(0),
+            stuck: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -130,13 +143,13 @@ impl StatusItem {
             unsafe { spinner.startAnimation(None) };
             fx.addSubview(&spinner);
             let title = label("", 13.0, true, false, mtm);
-            title.setFrame(rect(42.0, 34.0, HUD_W - 130.0, 18.0));
+            title.setFrame(rect(42.0, 34.0, HUD_W - 150.0, 18.0));
             fx.addSubview(&title);
             let detail = label("", 11.0, false, true, mtm);
-            detail.setFrame(rect(42.0, 15.0, HUD_W - 130.0, 16.0));
+            detail.setFrame(rect(42.0, 15.0, HUD_W - 150.0, 16.0));
             fx.addSubview(&detail);
             let cancel = make_button("Cancel", sel!(cancelQuickLaunch:), self, mtm);
-            cancel.setFrame(rect(HUD_W - 84.0, 19.0, 70.0, 28.0));
+            cancel.setFrame(rect(HUD_W - 104.0, 19.0, 90.0, 28.0));
             fx.addSubview(&cancel);
             panel.setContentView(Some(&fx));
             Hud { panel, title, detail, spinner, button: cancel }
@@ -177,6 +190,7 @@ impl StatusItem {
     }
 
     fn hide_hud(&self) {
+        self.ivars().stuck.set(false);
         if let Some(hud) = self.ivars().hud.get() {
             hud.panel.orderOut(None);
         }
@@ -196,7 +210,11 @@ impl StatusItem {
             }
             *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now(), ready: None });
             let secs = started.elapsed().as_secs();
-            let step = quick_progress().unwrap_or_default();
+            let stuck = !connected(&vm) && MANAGER.with(|m| {
+                m.get().is_some_and(|m| m.is_up(&vm) && m.quick_session_stalled())
+            });
+            self.ivars().stuck.set(stuck);
+            let step = if stuck { format!("{vm}'s desktop is not answering") } else { quick_progress().unwrap_or_default() };
             format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
         } else {
             let app = NSApplication::sharedApplication(self.mtm());
@@ -236,7 +254,7 @@ impl StatusItem {
         };
         let hud = self.hud();
         hud.spinner.setHidden(false);
-        hud.button.setTitle(&ns("Cancel"));
+        hud.button.setTitle(&ns(if self.ivars().stuck.get() { "Restart VM" } else { "Cancel" }));
         hud.button.setKeyEquivalent(&ns(""));
         hud.title.setStringValue(&ns(&format!("Opening {}", self.ivars().names.borrow())));
         hud.detail.setStringValue(&ns(&detail));
@@ -269,7 +287,7 @@ pub(super) fn expect_window(vm: &str, name: &str) {
 pub(super) fn progress_text() -> Option<String> {
     ITEM.with(|cell| {
         let hud = cell.get()?.ivars().hud.get().filter(|h| h.panel.isVisible())?;
-        Some(format!("{} — {}", hud.title.stringValue(), hud.detail.stringValue()))
+        Some(format!("{} — {} [{}]", hud.title.stringValue(), hud.detail.stringValue(), hud.button.title()))
     })
 }
 
@@ -342,6 +360,12 @@ pub(super) fn open() -> bool {
 pub(super) fn test_action(kind: &str, title: &str) -> bool {
     match kind {
         "menu" => open(),
+        // Press the progress window's button (Cancel, Restart VM or Show).
+        "hud" => ITEM.with(|cell| {
+            let Some(hud) = cell.get().and_then(|s| s.ivars().hud.get()).filter(|h| h.panel.isVisible()) else { return false };
+            unsafe { hud.button.performClick(None) };
+            true
+        }),
         "status" => ITEM.with(|cell| {
             let Some(s) = cell.get() else { return false };
             let mtm = s.mtm();
