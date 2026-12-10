@@ -596,7 +596,7 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
     let script = format!(
         "{script}\n\
          if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
-           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\nfi\n",
+           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\n+           if systemctl --user is-active --quiet deskvm-coherence.service; then\n+             systemd-run --user --quiet --collect -p RuntimeMaxSec=5s /usr/local/bin/deskvm-display --once || true\n+           fi\nfi\n",
         display = crate::DISPLAY_SCRIPT,
     );
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())

@@ -379,6 +379,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
 - `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
 - `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
   Chrome keyring and preserve the guest's standard Chrome profile.
@@ -558,6 +559,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Sharp browsers on the lightweight desktop** (Dev 19): the standalone KWin session ran
+  at 1× when Qt Wayland was missing, even if DeskVM requested 2×. Include the Qt plugin in
+  `debian-template-4` and install it on demand for older images. Apply display settings
+  in the live Wayland session as soon as the plugin is available. Verified a fresh 2× boot
+  before any app installation, Firefox at 1280×961 points with a 2560×1922 surface, and
+  Chrome at 1018×961 points with a 2036×1922 surface. Verified the image checksum and
+  `qemu-img check`, and passed 21 Rust tests.
 - **Debian desktop template** (Dev 18): ship the graphical session and Craterline's
   dependencies in the separately downloaded `debian-template-3` image (895,156,224 bytes).
   A new VM boots into the lightweight Wayland desktop. Quick Launch uses 4 CPUs and

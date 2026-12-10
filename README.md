@@ -86,7 +86,7 @@ automatically unlocked, encrypted keyring. Google's terms appear when that profi
 An existing Chrome profile is available from the guest's application launcher. The VM's Chrome
 keyring key lives on the Mac outside the guest disk and accompanies VM clones and exports.
 You can install additional Debian software with APT from the terminal.
-DeskVM caches `deskvm-debian13-desktop-arm64.qcow2` in the VM root's `.cache`.
+DeskVM caches `deskvm-debian13-desktop-v2-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
 DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
 disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
@@ -99,7 +99,7 @@ Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.
 `plasma-wayland-protocols`. Run the builder as root on a build machine.
 
 ```sh
-sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-desktop-arm64.qcow2
+sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-desktop-v2-arm64.qcow2
 ```
 
 The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
