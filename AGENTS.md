@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **DMG command-line installation**: install the Terminal
+  command from the app and use an absolute command in the SSH copy field.
 - `done (2026-12-10)` **Retina desktop startup**: match the initial virtual display
   to the Mac window and apply the correct KDE scale during login and window resizes.
 - `done (2026-12-10)` **KDE Plasma for Debian Quick Apps**: offer an optional
@@ -424,6 +426,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **DMG CLI setup** (`fca54c2`): **VMs → Install Terminal Command** links the installed
+  app into `~/.local/bin` and adds it to zsh or Bash startup when needed. An existing
+  command is kept. The SSH field uses the quoted executable path. Verified the signed
+  compact DMG, the menu action in an isolated app, login with clean zsh and Bash homes,
+  repeat installs, an existing-command collision, and rejection from the mounted disk
+  image. Ran the exact Overview SSH command from an app path with spaces and an apostrophe
+  while DeskVM was absent from PATH. All 21 Rust tests passed.
 - **Retina desktop size** (`bcaa121`): a new 1280×800-point window now boots with a
   2560×1600 scanout in Sharp. Apply scale as soon as KWin exposes the output. On a resize,
   KScreen may keep the old mode first in its preferred list, so match the virtual DRM
