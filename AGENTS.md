@@ -372,6 +372,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Missing macOS menu bar icon in Dev 10**: port the compact
+  post-launch status item and the bundle identifier verified in Dev 11. Dev 12
+  includes these fixes and the production multiplayer relay. See Progress.
 - `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
@@ -496,8 +499,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   5.27 changes (they are behind `k6 == false`, and `.desktop` gained one key).
 - `done (2026-12-09)` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
-  - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
-    Cloudflare account; he runs `wrangler login` once). Players dial out over WebSocket
+  - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, Workers Free,
+    Udi's Cloudflare account). Players dial out over WebSocket
     (`wss://…/game/CODE`), so any NAT/firewall works. The relay only forwards messages, keeps
     no game state, caps message size and players per game, drops idle games.
   - **Lobby:** "Host online" shows a 6-letter code; "Join online" takes one. Seats sorted by
@@ -507,8 +510,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
     snap to it. No determinism needed (physics uses a frame-dependent `dt`, app.py:179).
     Later: lockstep (send only weapon/angle/power) with a fixed step and per-turn state hash.
   - A player who drops is taken over by `ai.py`. Hot-seat and Tailscale direct play stay.
-  - Built: see Progress log 2026-12-09. Left: `todo` deploy the relay (Udi: `npx wrangler login`,
-    `npx wrangler deploy`, then set `RELAY_URL` in `net.py`); `done (2026-12-09)` rejoin after
+  - `done (2026-12-10)` production relay deployed at `craterline-relay.udirom.workers.dev` and
+    configured as the game's default. `done (2026-12-09)` rejoin after
     a drop (auto-reconnect with the same id, snapshot from the leader at the next turn, "Rejoin
     <CODE>" from a saved seat; branch `craterline-rejoin`); `done (2026-12-09)` turn timer
     (20/45/90 s/off, computer shot on timeout, away after 2, shop limit; same branch);
@@ -529,6 +532,28 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **MacBook Air menu bar diagnosis** (`deskvm-menu-bar-fix`, ported from `8636d19`): register
+  a square status item after AppKit finishes launching and keep Quick Launch progress in its
+  panel. On macOS 26.6.2, `panel inspect` showed the installed item's window at `(0,-5)`
+  after a Finder launch despite both DeskVM toggles being on. Cycling those entries and
+  enabling Codex Computer Use alone had no effect. Enabling ChatGPT in Menu Bar settings
+  moved the native window to `(1058,1073)` and it stayed there with Codex Computer Use off.
+  Verified native menu-open callbacks, the local arm64 DMG, and 21 Rust tests. The system
+  preference is machine-specific and the app never changes it.
+- **Dev 12 integration**: combine the menu-bar identity verified in `a12fa14` with the
+  production relay from Dev 10 and the Debian session recovery from `c71dcce`. Passed all
+  21 Rust tests and the native macOS DMG package checks. The bundled app with the Dev 11
+  identity registered a visible status item in an isolated VM root on the built-in display.
+- **Craterline production relay** (`craterline-cloudflare-relay`): deployed Worker version
+  `f6781c8c-104f-450f-a9a4-bd4c0254a9a4` with a SQLite-backed Durable Object per room.
+  `cloudflare.config.ts` and `npm run deploy` use `cf` 1.1.0 for production, while `wrangler dev`
+  uses `wrangler.toml` locally. The installed global `cf` 0.15 expects build output v0 and
+  current Wrangler emits v1. Verified the repo's deploy dry run, HTTPS health, 8/8 local
+  and 7/7 live protocol checks (short idle timeout tested locally). Four live game scenarios
+  matched on 326 turns, including leaving, reconnecting after a cut, and rejoining a saved seat.
+  `v0.1.1-dev.10` packages commit `93e9ea3`: 21 Rust tests passed, `tools/package-dmg.sh`
+  verified the development build locally, and the bundled game contains the production URL.
+  The production matches were headless Mac tests. The packaged game's guest UI was not exercised.
 - **Status menu redesign + Debian auto-download**: the status item is one native menu, no
   popover. Order: Quick Launch (Firefox/Terminal/Craterline, plus a progress row while it
   works), then per VM (running first) a header `vm · Apps mode|Desktop|Stopped|Suspended`,

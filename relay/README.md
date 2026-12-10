@@ -8,25 +8,28 @@ no game state; the games agree among themselves (see `games/craterline/craterlin
 It fits the Workers Free plan: SQLite-backed Durable Objects and the WebSocket hibernation API
 (an idle game costs nothing; keep-alive pings are answered without waking it).
 
-## Deploy (once)
+## Production
+
+DeskVM bundles `wss://craterline-relay.udirom.workers.dev` as the default endpoint. Health check:
+
+```sh
+curl -fsS https://craterline-relay.udirom.workers.dev/
+```
+
+From the relay directory, install the development dependencies and deploy with the Cloudflare CLI.
+If the CLI is already signed in, skip the login command.
 
 ```sh
 cd relay
-npx wrangler login        # opens the browser, sign in to your Cloudflare account
-npx wrangler deploy       # prints the URL, e.g. https://craterline-relay.<you>.workers.dev
+npm install
+npx cf auth login
+npm run deploy -- --dry-run
+npm run deploy
 ```
 
-Then put that address, as `wss://`, into the game and rebuild deskvm so every VM gets it:
-
-```python
-# games/craterline/craterline/net.py
-RELAY_URL = "wss://craterline-relay.<you>.workers.dev"
-```
-
-Until then, any player can point the game somewhere else: `CRATERLINE_RELAY=wss://… craterline`.
-
-Check it: `curl https://craterline-relay.<you>.workers.dev/` answers `craterline relay`.
-Logs: `npx wrangler tail`.
+Production uses the exports and bindings in `cloudflare.config.ts`. Keep `wrangler.toml` in sync
+for the local simulator. To try another relay from an existing Craterline install, run
+`CRATERLINE_RELAY=wss://… craterline` in the guest.
 
 ## Protocol
 

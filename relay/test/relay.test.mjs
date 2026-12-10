@@ -2,10 +2,11 @@
 //   RELAY_URL=ws://127.0.0.1:8787 node --test test/*.test.mjs
 // Start the relay with a short idle timeout to include the idle test:
 //   npx wrangler dev --var IDLE_MS:4000      or      relay_local.py --idle 4
-//   RELAY_IDLE_MS=4000 node --test test/*.test.mjs*.test.mjs
+//   RELAY_IDLE_MS=4000 node --test test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import https from "node:https";
 
 const BASE = (process.env.RELAY_URL || "ws://127.0.0.1:8787").replace(/\/$/, "");
 const IDLE = Number(process.env.RELAY_IDLE_MS || 0);
@@ -18,9 +19,10 @@ function code() {
 
 // HTTP status of a WebSocket upgrade request (fetch refuses Upgrade headers).
 function upgradeStatus(path) {
-  const u = new URL(HTTP + path);
+  const url = new URL(HTTP + path);
+  const transport = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: u.hostname, port: u.port, path: u.pathname + u.search, headers: {
+    const req = transport.get(url, { headers: {
       Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13",
       "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==" } });
     req.on("response", (r) => { r.resume(); resolve(r.statusCode); });

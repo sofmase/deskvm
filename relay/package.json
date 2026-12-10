@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "cf deploy",
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "cf": "1.1.0",
     "wrangler": "^4.50.0"
   }
 }

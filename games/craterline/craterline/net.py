@@ -21,8 +21,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-# Placeholder until the relay is deployed (relay/README.md); CRATERLINE_RELAY overrides it.
-RELAY_URL = "wss://craterline-relay.example.workers.dev"
+# Production relay (relay/README.md); CRATERLINE_RELAY overrides it.
+RELAY_URL = "wss://craterline-relay.udirom.workers.dev"
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"   # no I or O: codes are read aloud and typed
 CODE_LEN = 6
 MAX_MESSAGE = 256 * 1024                    # the relay's cap; bigger messages are refused
