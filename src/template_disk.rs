@@ -13,7 +13,7 @@ fn image_key(input: &File) -> io::Result<String> {
     Ok(format!("{:x}-{:x}-{:x}-{:x}-{:x}", m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
 }
 
-fn lock_cache(cache: &Path) -> io::Result<File> {
+pub(crate) fn lock_cache(cache: &Path) -> io::Result<File> {
     fs::create_dir_all(cache)?;
     let lock = OpenOptions::new().write(true).create(true).truncate(false).open(cache.join("lock"))?;
     while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == -1 {

@@ -52,15 +52,15 @@ IP and disk, and DeskVM assigns a local SSH port.
 
 ### Debian quick launch
 
-Click the **DeskVM icon on the right side of the macOS menu bar** for direct Firefox, Terminal and
-Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
-controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
-
-Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
-**Open app** menu for its installed applications.
+Click the **DeskVM icon on the right side of the macOS menu bar**, or **Quick Launch** next to
+**New VM** in the library. Both open the same menu with Firefox, Terminal and Craterline at the
+top. Each VM has its own **Controls** submenu, and running VMs have **All Apps**.
+You can also use **VMs → Quick Launch** from the app menu.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
-12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
-in a Mac window. **Show Desktop** reveals the guest desktop with an application launcher and
+12-GB sparse disk. Creating the first Debian VM downloads the 1.25 GB template to the local
+cache. Interrupted downloads resume and DeskVM verifies the image before use. The guest boots
+into a minimal KWin Wayland session and the first app appears in a Mac window.
+**Show Desktop** reveals the guest desktop with an application launcher and
 shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
 earlier Debian templates in the background when their VMs are running.
 
@@ -72,7 +72,7 @@ application menu, file manager and System Settings. Quick Launch is available in
 The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
 DeskVM installs Craterline from the app bundle using dependencies already in the template.
 You can install additional Debian software with APT from the terminal.
-DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
+DeskVM caches `deskvm-debian13-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
 DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
 disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
@@ -90,9 +90,9 @@ sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debia
 
 The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
 filesystem with enough space for an 8 GiB disk if you need a different location.
-Rebuild the template when updating its Debian packages or the bundled guest helper. Set
-`DESKVM_DEBIAN_TEMPLATE` to the absolute path of the resulting image on the Mac when running
-`./build.sh` or `./tools/package-dmg.sh` to include it in the app bundle.
+Rebuild the template when updating its Debian packages or the bundled guest helper.
+Publish each reworked image as a new `debian-template-N` release and update
+`IMAGE_URL`, `IMAGE_SIZE` and `IMAGE_SHA256` in `src/debian.rs`.
 
 ### Craterline
 

@@ -87,7 +87,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
 mounted=1
 
 app="$mountpoint/deskvm.app"
-[ -z "${DESKVM_DEBIAN_TEMPLATE:-}" ] || cmp "$DESKVM_DEBIAN_TEMPLATE" "$app/Contents/Resources/deskvm-debian13-arm64.qcow2"
+[ ! -e "$app/Contents/Resources/deskvm-debian13-arm64.qcow2" ] || fail 'The Debian template must be downloaded separately.'
 [ "$(readlink "$mountpoint/Applications")" = /Applications ] || fail 'The DMG lacks the Applications shortcut.'
 bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 [ "$bundle_version" = "$version" ] || fail "App version $bundle_version does not match $version."

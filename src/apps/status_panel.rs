@@ -1,379 +1,328 @@
-//! Native Quick Launch and VM controls behind DeskVM's macOS status item.
+//! DeskVM's macOS status item: one menu (filled by `AppsMenu::fill_quick`) with Quick Launch,
+//! every VM's programs and each VM's controls. While Quick Launch downloads or boots Debian the
+//! item's title shows how far it got, and a small window under the icon says what it is doing
+//! and for how long, so a click from the menu bar never goes silent.
 
 use super::*;
-use objc2_app_kit::{NSBezelStyle, NSBox, NSBoxType, NSCellImagePosition, NSPopUpButton,
-    NSPopover, NSPopoverBehavior, NSStatusBar, NSStatusItem, NSViewController};
-use objc2_foundation::NSRectEdge;
+use objc2_app_kit::{NSBackingStoreType, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSStatusBar, NSStatusItem, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask};
 
-const WIDTH: f64 = 380.0;
-const INSET: f64 = 18.0;
-const INNER: f64 = WIDTH - 2.0 * INSET;
-const SHORTCUTS: [(debian::App, &str); 3] = [
-    (debian::App::Firefox, "globe"),
-    (debian::App::Terminal, "terminal"),
-    (debian::App::Craterline, "gamecontroller"),
-];
+const HUD_W: f64 = 320.0;
+const HUD_H: f64 = 66.0;
 
-#[derive(PartialEq, Eq)]
-struct Model {
-    names: Vec<String>,
-    vm: Option<String>,
-    state: String,
-    can_start: bool,
-    running: bool,
-    apps_mode: bool,
-    can_stop: bool,
-    apps_ready: bool,
-    programs: Option<Vec<(String, String)>>,
+struct Hud {
+    panel: Retained<NSPanel>,
+    title: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+    spinner: Retained<NSProgressIndicator>,
+    button: Retained<NSButton>,
 }
 
-impl Model {
-    fn read(selection: Option<&str>) -> Self {
-        let names = list_vms();
-        MANAGER.with(|manager| {
-            let manager = manager.get();
-            let vm = selection.filter(|name| names.iter().any(|n| n == name)).map(str::to_owned)
-                .or_else(|| names.iter().find(|n| manager.is_some_and(|m| m.is_up(n))).cloned())
-                .or_else(|| names.first().cloned());
-            let name = vm.as_deref().unwrap_or_default();
-            let window = manager.and_then(|m| m.ivars().running.borrow().get(name).cloned());
-            let state = manager.map_or_else(|| "stopped".into(), |m| m.state_text(name));
-            let running = window.as_ref().is_some_and(|w| w.raw_state() == VZVirtualMachineState::Running);
-            let apps_mode = running && window.as_ref().is_some_and(|w| w.apps_mode());
-            let can_stop = running && window.as_ref().is_some_and(|w| unsafe { w.vm().canRequestStop() });
-            let apps_ready = running && connected(name);
-            let programs = if apps_ready {
-                refresh_installed(name);
-                INSTALLED.lock().unwrap().get(name).map(|(_, apps)| apps.clone())
-            } else {
-                None
-            };
-            let can_start = vm.is_some() && !manager.is_some_and(|m| m.is_up(name));
-            Self { names, vm, state, can_start, running, apps_mode, can_stop, apps_ready, programs }
-        })
-    }
+/// After the request is done: wait for the VM's new window (or give up quietly after 20 s).
+struct Linger {
+    vm: String,
+    windows: usize,
+    since: Instant,
+    /// The window arrived while another app had focus: offer Show until then.
+    ready: Option<Instant>,
 }
 
-struct PanelIvars {
+struct ItemIvars {
     item: Retained<NSStatusItem>,
-    popover: Retained<NSPopover>,
-    controller: Retained<NSViewController>,
-    selection: RefCell<Option<String>>,
-    model: RefCell<Option<Model>>,
-    actions: RefCell<Vec<Option<Action>>>,
+    title: RefCell<String>,
+    hud: OnceCell<Hud>,
+    started: Cell<Option<Instant>>,
+    names: RefCell<String>,
+    linger: RefCell<Option<Linger>>,
 }
 
 thread_local! {
-    static PANEL: OnceCell<Retained<StatusPanel>> = const { OnceCell::new() };
+    static ITEM: OnceCell<Retained<StatusItem>> = const { OnceCell::new() };
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "DeskVMStatusPanel"]
-    #[ivars = PanelIvars]
-    struct StatusPanel;
+    #[name = "DeskVMStatusItem"]
+    #[ivars = ItemIvars]
+    struct StatusItem;
 
-    unsafe impl NSObjectProtocol for StatusPanel {}
+    unsafe impl NSObjectProtocol for StatusItem {}
 
-    impl StatusPanel {
-        #[unsafe(method(statusQuickLaunch:))]
-        fn quick_launch(&self, sender: Option<&AnyObject>) {
-            let Some(item) = sender.and_then(|object| object.downcast_ref::<NSMenuItem>()) else { return };
-            if let Some(&(app, _)) = SHORTCUTS.get(item.tag() as usize) {
-                let vm = self.ivars().selection.borrow().clone();
-                perform_action(Action::Quick(app, vm), self.mtm());
+    impl StatusItem {
+        /// Cancel while Quick Launch works; Show once its window opened behind another app.
+        #[unsafe(method(cancelQuickLaunch:))]
+        fn cancel_quick_launch(&self, _sender: Option<&AnyObject>) {
+            let ready = self.ivars().linger.borrow().as_ref().filter(|l| l.ready.is_some()).map(|l| l.vm.clone());
+            if let Some(vm) = ready {
+                front_newest(&vm, self.mtm());
+            } else {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.cancel_quick_launch();
+                    }
+                });
             }
-        }
-
-        #[unsafe(method(openStatusControls:))]
-        fn open_controls(&self, _sender: Option<&AnyObject>) {
-            // Wait for the status menu to finish tracking before showing the popover.
-            DispatchQueue::main().exec_async(|| { show(None); });
-        }
-
-        #[unsafe(method(openStatusLibrary:))]
-        fn open_library(&self, _sender: Option<&AnyObject>) {
-            perform_action(Action::Library, self.mtm());
-        }
-
-        #[unsafe(method(changePanelVM:))]
-        fn change_vm(&self, sender: Option<&AnyObject>) {
-            let Some(picker) = sender.and_then(|s| s.downcast_ref::<NSPopUpButton>()) else { return };
-            *self.ivars().selection.borrow_mut() = picker.titleOfSelectedItem().map(|t| t.to_string());
-            self.update();
-        }
-
-        #[unsafe(method(statusPanelAction:))]
-        fn clicked(&self, sender: Option<&AnyObject>) {
-            let tag = sender.and_then(|view| {
-                view.downcast_ref::<NSButton>().map(|button| button.tag())
-                    .or_else(|| view.downcast_ref::<NSMenuItem>().map(NSMenuItem::tag))
-            });
-            let Some(action) = tag.and_then(|tag| self.ivars().actions.borrow().get(tag as usize).cloned().flatten()) else { return };
-            self.ivars().popover.close();
-            if let Action::Launch(vm, _) = &action {
-                if !vm_apps_mode(vm) {
-                    perform_action(Action::Show(vm.clone()), self.mtm());
-                }
-            }
-            perform_action(action, self.mtm());
+            self.hide_hud();
         }
     }
 );
 
-impl StatusPanel {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+impl StatusItem {
+    fn new(mtm: MainThreadMarker, menus: &AppsMenu) -> Retained<Self> {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
         item.setAutosaveName(Some(&ns("DeskVM.QuickAccess")));
-        let popover = NSPopover::new(mtm);
-        popover.setBehavior(NSPopoverBehavior::Transient);
-        let controller = NSViewController::new(mtm);
-        popover.setContentViewController(Some(&controller));
-        let this = Self::alloc(mtm).set_ivars(PanelIvars {
-            item, popover, controller, selection: RefCell::new(None),
-            model: RefCell::new(None), actions: RefCell::new(Vec::new()),
-        });
-        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        if let Some(button) = this.ivars().item.button(mtm) {
+        if let Some(button) = item.button(mtm) {
             if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &ns("macwindow.on.rectangle"), Some(&ns("DeskVM")),
             ) {
                 icon.setTemplate(true);
                 button.setImage(Some(&icon));
+                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
             } else {
                 button.setTitle(&ns("DeskVM"));
             }
-            button.setToolTip(Some(&ns("DeskVM Quick Launch")));
+            button.setToolTip(Some(&ns("DeskVM")));
         }
-        let menu = NSMenu::new(mtm);
-        for (index, (app, symbol)) in SHORTCUTS.into_iter().enumerate() {
-            let item = this.menu_item(&menu, app.name(), sel!(statusQuickLaunch:));
-            item.setTag(index as isize);
-            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None) {
-                item.setImage(Some(&image));
-            }
-        }
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        this.menu_item(&menu, "VM Controls…", sel!(openStatusControls:));
-        this.menu_item(&menu, "Open Library", sel!(openStatusLibrary:));
-        this.ivars().item.setMenu(Some(&menu));
-        this
+        // Filled each time it opens: see `fill_quick`.
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns(STATUS_MENU));
+        menu.setDelegate(Some(ProtocolObject::from_ref(menus)));
+        menus.fill_quick(&menu);
+        item.setMenu(Some(&menu));
+        let this = Self::alloc(mtm).set_ivars(ItemIvars {
+            item, title: RefCell::new(String::new()), hud: OnceCell::new(), started: Cell::new(None),
+            names: RefCell::new(String::new()), linger: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), init] }
     }
 
-    fn menu_item(&self, menu: &NSMenu, title: &str, action: Sel) -> Retained<NSMenuItem> {
-        let item = unsafe {
-            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(self.mtm()), &ns(title), Some(action), &ns(""),
+    fn hud(&self) -> &Hud {
+        self.ivars().hud.get_or_init(|| {
+            let mtm = self.mtm();
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(HUD_W, HUD_H));
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(mtm), frame,
+                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                NSBackingStoreType::Buffered, false,
             );
-            item.setTarget(Some(self));
-            item
+            unsafe { panel.setReleasedWhenClosed(false) };
+            panel.setLevel(25); // kCGStatusWindowLevel: above app windows, beside the menu bar
+            panel.setOpaque(false);
+            panel.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+            panel.setHasShadow(true);
+            panel.setHidesOnDeactivate(false);
+            panel.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
+            let fx = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
+            fx.setMaterial(NSVisualEffectMaterial::Popover);
+            fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            fx.setState(NSVisualEffectState::Active);
+            fx.setWantsLayer(true);
+            if let Some(layer) = fx.layer() {
+                let _: () = unsafe { msg_send![&*layer, setCornerRadius: 12.0f64] };
+                let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+            }
+            let spinner = NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), rect(16.0, 25.0, 16.0, 16.0));
+            spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+            spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
+            unsafe { spinner.startAnimation(None) };
+            fx.addSubview(&spinner);
+            let title = label("", 13.0, true, false, mtm);
+            title.setFrame(rect(42.0, 34.0, HUD_W - 130.0, 18.0));
+            fx.addSubview(&title);
+            let detail = label("", 11.0, false, true, mtm);
+            detail.setFrame(rect(42.0, 15.0, HUD_W - 130.0, 16.0));
+            fx.addSubview(&detail);
+            let cancel = make_button("Cancel", sel!(cancelQuickLaunch:), self, mtm);
+            cancel.setFrame(rect(HUD_W - 84.0, 19.0, 70.0, 28.0));
+            fx.addSubview(&cancel);
+            panel.setContentView(Some(&fx));
+            Hud { panel, title, detail, spinner, button: cancel }
+        })
+    }
+
+    /// Under the status item, kept on its screen.
+    fn place_hud(&self, panel: &NSPanel) {
+        let Some(win) = self.ivars().item.button(self.mtm()).and_then(|b| b.window()) else { return };
+        let icon = win.frame();
+        let mut x = icon.origin.x + icon.size.width / 2.0 - HUD_W / 2.0;
+        if let Some(screen) = win.screen() {
+            let vf = screen.visibleFrame();
+            x = x.min(vf.origin.x + vf.size.width - HUD_W - 8.0).max(vf.origin.x + 8.0);
+        }
+        panel.setFrameOrigin(NSPoint::new(x, icon.origin.y - HUD_H - 6.0));
+    }
+
+    fn hide_hud(&self) {
+        if let Some(hud) = self.ivars().hud.get() {
+            hud.panel.orderOut(None);
+        }
+        self.ivars().started.set(None);
+        self.ivars().linger.borrow_mut().take();
+    }
+
+    /// Each second: what Quick Launch is doing, with the time it has taken so far.
+    fn update_hud(&self) {
+        let (vm, apps) = MANAGER.with(|m| m.get().map(|m| (m.quick_launch_vm(), m.quick_launch_apps())).unwrap_or_default());
+        let detail = if let Some(vm) = vm {
+            let started = *self.ivars().started.get().get_or_insert_with(Instant::now);
+            self.ivars().started.set(Some(started));
+            if !apps.is_empty() {
+                let names: Vec<&str> = apps.iter().map(|a| a.name()).collect();
+                *self.ivars().names.borrow_mut() = names.join(" and ");
+            }
+            *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now(), ready: None });
+            let secs = started.elapsed().as_secs();
+            let step = quick_progress().unwrap_or_default();
+            format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
+        } else {
+            let app = NSApplication::sharedApplication(self.mtm());
+            let mut linger = self.ivars().linger.borrow_mut();
+            let Some(l) = linger.as_mut() else {
+                drop(linger);
+                self.hide_hud();
+                return;
+            };
+            let gone = !MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&l.vm)));
+            let arrived = window_count(&l.vm) > l.windows;
+            let done = match l.ready {
+                // Shown for 10 s, or until the user brings DeskVM forward some other way.
+                Some(t) => t.elapsed() > Duration::from_secs(10) || app.isActive(),
+                None if arrived && !app.isActive() => {
+                    l.ready = Some(Instant::now());
+                    false
+                }
+                None => arrived || gone || l.since.elapsed() > Duration::from_secs(20),
+            };
+            let ready = l.ready.is_some();
+            drop(linger);
+            if done || gone {
+                self.hide_hud();
+                return;
+            }
+            if ready {
+                let hud = self.hud();
+                hud.title.setStringValue(&ns(&format!("{} is open", self.ivars().names.borrow())));
+                hud.detail.setStringValue(&ns("Behind the app you are using"));
+                hud.spinner.setHidden(true);
+                hud.button.setTitle(&ns("Show"));
+                hud.button.setKeyEquivalent(&ns("\r"));
+                return;
+            }
+            "Opening the window…".to_string()
         };
-        menu.addItem(&item);
-        item
+        let hud = self.hud();
+        hud.spinner.setHidden(false);
+        hud.button.setTitle(&ns("Cancel"));
+        hud.button.setKeyEquivalent(&ns(""));
+        hud.title.setStringValue(&ns(&format!("Opening {}", self.ivars().names.borrow())));
+        hud.detail.setStringValue(&ns(&detail));
+        if !hud.panel.isVisible() {
+            self.place_hud(&hud.panel);
+            hud.panel.orderFrontRegardless();
+        }
     }
 
-    fn show(&self, selection: Option<&str>) -> bool {
-        if let Some(vm) = selection {
-            *self.ivars().selection.borrow_mut() = Some(vm.into());
-        }
-        let Some(anchor) = self.ivars().item.button(self.mtm()) else { return false };
-        self.update();
-        NSApplication::sharedApplication(self.mtm()).activate();
-        self.ivars().popover.showRelativeToRect_ofView_preferredEdge(anchor.bounds(), &anchor, NSRectEdge::MinY);
-        if let Some(window) = self.ivars().controller.view().window() {
-            window.makeKeyWindow();
-        }
-        self.ivars().popover.isShown()
-    }
-
+    /// Show Quick Launch progress next to the icon; nothing otherwise.
     fn update(&self) {
-        let model = Model::read(self.ivars().selection.borrow().as_deref());
-        if self.ivars().model.borrow().as_ref() == Some(&model) {
+        self.update_hud();
+        let title = quick_progress().map(|p| format!(" {}", short_progress(&p))).unwrap_or_default();
+        if *self.ivars().title.borrow() == title {
             return;
         }
-        *self.ivars().selection.borrow_mut() = model.vm.clone();
-        self.render(&model);
-        *self.ivars().model.borrow_mut() = Some(model);
+        if let Some(button) = self.ivars().item.button(self.mtm()) {
+            let caption = if button.image().is_some() { title.clone() } else { format!("DeskVM{title}") };
+            button.setTitle(&ns(&caption));
+        }
+        *self.ivars().title.borrow_mut() = title;
     }
+}
 
-    fn tag(&self, action: Option<Action>) -> isize {
-        let mut actions = self.ivars().actions.borrow_mut();
-        let tag = actions.len() as isize;
-        actions.push(action);
-        tag
-    }
+/// The menu-bar form of a progress line: "downloading Debian: 37% of 1.2 GB" → "37%".
+fn short_progress(p: &str) -> String {
+    p.split_whitespace().find(|w| w.ends_with('%')).map(str::to_owned).unwrap_or_else(|| "…".into())
+}
 
-    fn button(&self, title: &str, frame: NSRect, action: Option<Action>, view: &NSView) -> Retained<NSButton> {
-        let button = make_button(title, sel!(statusPanelAction:), self, self.mtm());
-        button.setFrame(frame);
-        button.setEnabled(action.is_some());
-        button.setTag(self.tag(action));
-        view.addSubview(&button);
-        button
-    }
-
-    fn render(&self, model: &Model) {
-        self.ivars().actions.borrow_mut().clear();
-        let mtm = self.mtm();
-        let height = if model.vm.is_some() { 330.0 } else { 224.0 };
-        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
-        text(&view, "DeskVM", rect(INSET, height - 43.0, 190.0, 25.0), 20.0, true, false, mtm);
-        self.button("Open Library", rect(246.0, height - 46.0, 116.0, 28.0), Some(Action::Library), &view);
-        text(&view, "Debian Quick Launch", rect(INSET, height - 74.0, INNER, 18.0), 12.0, true, true, mtm);
-        for (index, (app, symbol)) in SHORTCUTS.into_iter().enumerate() {
-            let button = self.button(app.name(), rect(INSET + index as f64 * 116.0, height - 136.0, 112.0, 53.0),
-                Some(Action::Quick(app, model.vm.clone())), &view);
-            button.setBezelStyle(NSBezelStyle::FlexiblePush);
-            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None) {
-                button.setImage(Some(&image));
-                button.setImagePosition(NSCellImagePosition::ImageLeading);
-            }
-        }
-        let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(INSET, height - 151.0, INNER, 1.0));
-        line.setBoxType(NSBoxType::Separator);
-        view.addSubview(&line);
-
-        if let Some(name) = &model.vm {
-            self.render_vm(&view, model, name);
-        } else {
-            text(&view, "No virtual machines yet", rect(INSET, 37.0, INNER, 18.0), 12.0, false, true, mtm);
-        }
-        self.ivars().controller.setView(&view);
-        self.ivars().popover.setContentSize(NSSize::new(WIDTH, height));
-    }
-
-    fn render_vm(&self, view: &NSView, model: &Model, name: &str) {
-        let mtm = self.mtm();
-        text(view, "Virtual Machine", rect(INSET, 152.0, INNER, 17.0), 12.0, true, true, mtm);
-        let picker = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(INSET, 119.0, INNER, 27.0), false);
-        for n in &model.names {
-            picker.addItemWithTitle(&ns(n));
-        }
-        picker.selectItemWithTitle(&ns(name));
-        unsafe {
-            picker.setTarget(Some(self));
-            picker.setAction(Some(sel!(changePanelVM:)));
-        }
-        view.addSubview(&picker);
-        let status = match (model.running, model.apps_mode, model.state.as_str()) {
-            (true, true, _) => "Running · Apps mode",
-            (true, false, _) => "Running · Desktop mode",
-            (_, _, "stopped") => "Stopped",
-            (_, _, "suspended") => "Suspended",
-            (_, _, state) => state,
-        };
-        text(view, status, rect(INSET + 3.0, 97.0, INNER - 3.0, 17.0), 12.0, false, true, mtm);
-
-        if model.running {
-            self.button("Show Desktop", rect(INSET, 59.0, 114.0, 28.0), Some(Action::Show(name.into())), view);
-            self.button("Apps Mode", rect(136.0, 59.0, 106.0, 28.0),
-                (model.apps_ready && !model.apps_mode).then(|| Action::Mode(name.into(), true)), view);
-            self.button("Shut Down", rect(246.0, 59.0, 116.0, 28.0),
-                model.can_stop.then(|| Action::Stop(name.into())), view);
-        } else {
-            let title = if model.state == "suspended" { "Resume" } else { "Start" };
-            self.button(title, rect(INSET, 59.0, 114.0, 28.0), model.can_start.then(|| Action::Start(name.into())), view);
-        }
-
-        let programs = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(INSET, 19.0, INNER, 28.0), true);
-        let title = match &model.programs {
-            Some(apps) if apps.is_empty() => "No applications found",
-            Some(_) => "Open App…",
-            None if model.apps_ready => "Loading applications…",
-            None => "Open App…",
-        };
-        programs.addItemWithTitle(&ns(title));
-        programs.setEnabled(model.programs.as_ref().is_some_and(|apps| !apps.is_empty()));
-        if let Some(apps) = &model.programs {
-            for (index, (app, command)) in apps.iter().enumerate() {
-                programs.addItemWithTitle(&ns(app));
-                if let Some(item) = programs.itemAtIndex(index as isize + 1) {
-                    item.setTag(self.tag(Some(Action::Launch(name.into(), command.clone()))));
-                    unsafe {
-                        item.setTarget(Some(self));
-                        item.setAction(Some(sel!(statusPanelAction:)));
-                    }
-                }
-            }
-        }
-        view.addSubview(&programs);
-    }
+pub(super) fn install(mtm: MainThreadMarker, menus: &AppsMenu) {
+    ITEM.with(|cell| { let _ = cell.set(StatusItem::new(mtm, menus)); });
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-fn text(view: &NSView, value: &str, frame: NSRect, size: f64, bold: bool, secondary: bool, mtm: MainThreadMarker) {
-    let field = label(value, size, bold, secondary, mtm);
-    field.setFrame(frame);
-    view.addSubview(&field);
+/// A program was asked to open in a running VM: show "Opening NAME" until its window arrives.
+pub(super) fn expect_window(vm: &str, name: &str) {
+    ITEM.with(|cell| {
+        let Some(item) = cell.get() else { return };
+        *item.ivars().names.borrow_mut() = name.to_string();
+        *item.ivars().linger.borrow_mut() = Some(Linger { vm: vm.to_string(), windows: window_count(vm), since: Instant::now(), ready: None });
+        item.update_hud();
+    });
 }
 
-pub(super) fn install(mtm: MainThreadMarker) {
-    PANEL.with(|panel| { let _ = panel.set(StatusPanel::new(mtm)); });
+/// The progress window's two lines while it is on screen (for the control socket).
+pub(super) fn progress_text() -> Option<String> {
+    ITEM.with(|cell| {
+        let hud = cell.get()?.ivars().hud.get().filter(|h| h.panel.isVisible())?;
+        Some(format!("{} — {}", hud.title.stringValue(), hud.detail.stringValue()))
+    })
 }
 
-pub(super) fn refresh() {
-    PANEL.with(|panel| {
-        if let Some(panel) = panel.get().filter(|p| p.ivars().popover.isShown()) {
-            panel.update();
+/// Quick Launch gave up (its alert says why): take the progress window down now.
+pub(crate) fn hide_progress() {
+    ITEM.with(|cell| {
+        if let Some(item) = cell.get() {
+            item.hide_hud();
         }
     });
 }
 
-pub(super) fn show(selection: Option<&str>) -> bool {
-    PANEL.with(|panel| panel.get().is_some_and(|panel| panel.show(selection)))
-}
-
-pub(super) fn visible_view() -> Option<Retained<NSView>> {
-    PANEL.with(|panel| panel.get().filter(|p| p.ivars().popover.isShown()).map(|p| p.ivars().controller.view()))
-}
-
-/// Exercise the visible AppKit controls from the control socket.
-pub(super) fn test_action(kind: &str, title: &str) -> bool {
-    if kind == "menu" {
-        DispatchQueue::main().exec_async(|| PANEL.with(|p| {
-            if let Some(button) = p.get().and_then(|panel| panel.ivars().item.button(panel.mtm())) {
-                // Start the native tracking loop after replying to the control socket.
-                unsafe { button.performClick(None) };
-            }
-        }));
-        return true;
-    }
-    if kind == "status" {
-        return PANEL.with(|p| {
-            let Some(panel) = p.get() else { return false };
-            let Some(item) = panel.ivars().item.menu(panel.mtm()).and_then(|m| m.itemWithTitle(&ns(title))) else { return false };
-            let Some(action) = item.action() else { return false };
-            let app = NSApplication::sharedApplication(panel.mtm());
-            unsafe { app.sendAction_to_from(action, item.target().as_deref(), Some(&item)) }
-        });
-    }
-    let Some(view) = visible_view() else { return false };
-    for child in &view.subviews() {
-        let object: &AnyObject = child.as_ref();
-        if let Some(popup) = object.downcast_ref::<NSPopUpButton>() {
-            if !popup.isEnabled() {
-                continue;
-            }
-            if kind == "select" && !popup.pullsDown() && popup.itemWithTitle(&ns(title)).is_some() {
-                popup.selectItemWithTitle(&ns(title));
-                return unsafe { popup.sendAction_to(popup.action(), popup.target().as_deref()) };
-            }
-            if kind == "app" && popup.pullsDown() {
-                if let Some(item) = popup.itemWithTitle(&ns(title)).filter(|item| item.isEnabled() && item.action().is_some()) {
-                    let app = NSApplication::sharedApplication(MainThreadMarker::from(&*view));
-                    return unsafe { app.sendAction_to_from(item.action().unwrap(), item.target().as_deref(), Some(&item)) };
-                }
-            }
-        } else if kind == "click" {
-            if let Some(button) = object.downcast_ref::<NSButton>().filter(|b| b.isEnabled() && b.title().to_string() == title) {
-                unsafe { button.performClick(None) };
-                return true;
-            }
+pub(super) fn refresh() {
+    ITEM.with(|cell| {
+        if let Some(item) = cell.get() {
+            item.update();
         }
+    });
+}
+
+/// Open the status menu (after the caller returns: the menu runs its own tracking loop).
+pub(super) fn open() -> bool {
+    let ok = ITEM.with(|cell| cell.get().is_some());
+    DispatchQueue::main().exec_async(|| ITEM.with(|cell| {
+        if let Some(button) = cell.get().and_then(|s| s.ivars().item.button(s.mtm())) {
+            unsafe { button.performClick(None) };
+        }
+    }));
+    ok
+}
+
+/// Run the status menu item titled `title` (`kind` "status"), or open the menu ("menu").
+pub(super) fn test_action(kind: &str, title: &str) -> bool {
+    match kind {
+        "menu" => open(),
+        "status" => ITEM.with(|cell| {
+            let Some(s) = cell.get() else { return false };
+            let mtm = s.mtm();
+            let Some(menu) = s.ivars().item.menu(mtm) else { return false };
+            if let Some(delegate) = menu.delegate() {
+                delegate.menuNeedsUpdate(&menu);
+            }
+            let Some(item) = find_item(&menu, title) else { return false };
+            let Some(action) = item.action().filter(|_| item.isEnabled()) else { return false };
+            let app = NSApplication::sharedApplication(mtm);
+            unsafe { app.sendAction_to_from(action, item.target().as_deref(), Some(&item)) }
+        }),
+        _ => false,
     }
-    false
+}
+
+/// `title` may be a path through submenus: "fedora › Machine › Suspend".
+fn find_item(menu: &NSMenu, title: &str) -> Option<Retained<NSMenuItem>> {
+    let mut parts = title.split(" › ");
+    let mut item = menu.itemWithTitle(&ns(parts.next()?))?;
+    for part in parts {
+        item = item.submenu()?.itemWithTitle(&ns(part))?;
+    }
+    Some(item)
 }

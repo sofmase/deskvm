@@ -11,7 +11,7 @@ use std::io::Read;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zbus::zvariant::{Fd, OwnedValue, Value};
 
@@ -22,7 +22,12 @@ pub struct Req {
     pub id: u32,
     pub uuid: String,
     pub store: Arc<Mutex<Store>>,
+    /// Answers the KWin script's `Damage` call once the picture is taken.
+    pub done: Option<async_channel::Sender<()>>,
 }
+
+/// At most this many pictures per second per window (each costs KWin a 2x render).
+const MAX_FPS: u64 = 30;
 
 #[derive(Clone)]
 pub struct Shot {
@@ -49,30 +54,44 @@ fn run(rx: Receiver<Req>, ev: Sender<Ev>) {
             return;
         }
     };
+    let mut last: HashMap<u32, Instant> = HashMap::new();
+    let gap = Duration::from_millis(1000 / MAX_FPS);
     while let Ok(first) = rx.recv() {
         // Newest request per window; everything queued meanwhile is covered by one capture.
-        let mut todo: Vec<Req> = Vec::new();
+        let mut todo: Vec<(Req, Vec<async_channel::Sender<()>>)> = Vec::new();
         let mut seen: HashMap<u32, usize> = HashMap::new();
-        for r in std::iter::once(first).chain(rx.try_iter()) {
-            match seen.get(&r.id) {
-                Some(&i) => todo[i] = r,
-                None => {
-                    seen.insert(r.id, todo.len());
-                    todo.push(r);
+        for mut r in std::iter::once(first).chain(rx.try_iter()) {
+            let done = r.done.take();
+            let i = *seen.entry(r.id).or_insert_with(|| {
+                todo.push((Req { id: r.id, uuid: String::new(), store: r.store.clone(), done: None }, Vec::new()));
+                todo.len() - 1
+            });
+            todo[i].1.extend(done);
+            todo[i].0 = r;
+        }
+        for (r, dones) in todo {
+            // Frame-rate cap while a window keeps changing (scrolling, video).
+            if let Some(t) = last.get(&r.id) {
+                let since = t.elapsed();
+                if since < gap {
+                    std::thread::sleep(gap - since);
                 }
             }
-        }
-        for r in todo {
-            match capture(&conn, &r.uuid) {
+            last.insert(r.id, Instant::now());
+            let res = capture(&conn, &r.uuid);
+            match res {
                 Ok((w, h, stride, data)) => {
                     let mut s = r.store.lock().unwrap();
-                    if !s.hires {
-                        continue; // turned off meanwhile
+                    if s.hires {
+                        let crop = s.crop(w, h);
+                        s.put(&data, stride, crop, true, false);
+                        drop(s);
+                        let _ = ev.send(Ev::Dirty(r.id));
                     }
-                    let crop = s.crop(w, h);
-                    s.put(&data, stride, crop, true, false);
-                    drop(s);
-                    let _ = ev.send(Ev::Dirty(r.id));
+                }
+                Err(e) if !["NoAuthorized", "UnknownMethod", "UnknownObject", "ServiceUnknown", "UnknownInterface"].iter().any(|k| e.contains(k)) => {
+                    // The window went away meanwhile, or KWin was slow: the next change retries.
+                    eprintln!("deskvm-coherence: window {} screenshot: {e}", r.id);
                 }
                 Err(e) => {
                     // Not authorized, or no such effect: use the stream's own (1x) pictures.
@@ -80,6 +99,9 @@ fn run(rx: Receiver<Req>, ev: Sender<Ev>) {
                     r.store.lock().unwrap().hires = false;
                     let _ = ev.send(Ev::HiresOff(r.id));
                 }
+            }
+            for d in dones {
+                let _ = d.try_send(());
             }
         }
     }

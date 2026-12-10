@@ -300,7 +300,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 /// The Ubuntu 24.04 arm64 cloud image (qcow2), cached in ~/vms/.cache.
 fn base_image(name: &str, distro: &str) -> Result<PathBuf, String> {
     if distro == "debian" {
-        return debian::image();
+        return debian::fetch_image(|m| set_progress(name, m));
     }
     let cache = vms_root().join(".cache");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
@@ -495,9 +495,11 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     content: |
       [terminal]
       vt = 7
+      # Logging out starts the session again: a DeskVM Debian VM is only useful with its
+      # session (Apps mode lives in it), and nobody signs in at a console in a Mac window.
       [default_session]
-      command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"
-      user = "_greetd"
+      command = "/usr/local/bin/deskvm-session"
+      user = "{user}"
       [initial_session]
       command = "/usr/local/bin/deskvm-session"
       user = "{user}"
@@ -1838,6 +1840,13 @@ impl VmWindow {
             return;
         }
         self.ivars().suspending.set(true);
+        // Resume where it was: in Apps mode if it was in Apps mode (see `start_vm_with_desktop`).
+        let marker = suspend_file(&self.ivars().cfg).with_extension("apps");
+        if self.apps_mode() {
+            let _ = std::fs::write(&marker, "");
+        } else {
+            let _ = std::fs::remove_file(&marker);
+        }
         let this = self.retain();
         let paused = RcBlock::new(move |err: *mut NSError| {
             if let Some(e) = unsafe { err.as_ref() } {
@@ -2047,7 +2056,7 @@ fn make_button<T: objc2::Message>(title: &str, action: Sel, target: &T, mtm: Mai
     unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) }
 }
 
-mod library;
+pub(crate) mod library;
 use library::Manager;
 
 fn check_limits(cpus: usize, mem: u64, disk: u64) -> Result<(), String> {

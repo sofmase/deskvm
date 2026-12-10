@@ -645,6 +645,32 @@ fn ensure_guest_audio(cfg: &Config, kernel: &str) {
     });
 }
 
+/// Older Debian VMs went to a text greeter after a logout, leaving Apps mode and Quick Launch
+/// waiting on a session that never came back. Make greetd start the session again (once per
+/// run), and bring it back now if the greeter is what is running.
+fn ensure_autologin(cfg: &Config) {
+    static DONE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if !DONE.lock().unwrap().insert(cfg.name.clone()) {
+        return;
+    }
+    let user = &cfg.ssh_user;
+    let script = format!(r#"f=/etc/greetd/config.toml
+if grep -q agreety "$f"; then
+  sudo -n sed -i 's|^command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"|command = "/usr/local/bin/deskvm-session"|; s|^user = "_greetd"|user = "{user}"|' "$f" && echo fixed
+fi
+if pgrep -x agreety >/dev/null; then sudo -n systemctl restart greetd && echo restarted; fi
+"#);
+    match ssh_run(cfg, &script, Duration::from_secs(20)) {
+        Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had ended: started it again"),
+        Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: a logout now starts the session again"),
+        Ok(_) => {}
+        Err(e) => {
+            DONE.lock().unwrap().remove(&cfg.name);
+            crate::vm_log(cfg, &format!("greetd autologin check: {e}"));
+        }
+    }
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
 /// forwards in step with what it listens on, and apply a pending hostname.
 pub(crate) fn start_monitor() {
@@ -694,6 +720,9 @@ pub(crate) fn start_monitor() {
                         ensure_games(&cfg);
                     }
                     ensure_apps(&cfg);
+                    if cfg.distro == "debian" {
+                        ensure_autologin(&cfg);
+                    }
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

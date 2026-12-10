@@ -25,6 +25,18 @@ impl Svc {
         let _ = self.tx.send(Ev::Kwin(json));
     }
 
+    /// Plasma 5.27: the window changed (KWin's `damaged`). Answers once its picture is taken
+    /// (or after 2 s), so the script has at most one of these in flight per window.
+    async fn damage(&self, id: String) {
+        let (done, wait) = async_channel::bounded::<()>(1);
+        let _ = self.tx.send(Ev::Damage { uuid: id, done });
+        futures_lite::future::or(async { wait.recv().await.ok() }, async {
+            async_io::Timer::after(Duration::from_secs(2)).await;
+            None
+        })
+        .await;
+    }
+
     async fn poll(&self) -> String {
         let _ = self.tx.send(Ev::KwinPolled);
         let first = futures_lite::future::or(async { self.cmds.recv().await.ok() }, async {

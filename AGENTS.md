@@ -282,10 +282,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
+  download the Debian template on demand, keep Plasma optional and Craterline bundled,
+  and expose the status menu from the library window.
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
   floating damage numbers clear of tanks. Review six recent shots with F2 or Shot log.
 - `done (2026-12-10)` **Craterline maps and arsenal**: three new fields, three weapons, six
   training courses, Sunburst effects, optional horizontal wrap and unlimited rounds.
+- `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
+  memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
+  API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
+  order in ROADMAP.md "Phase 3". Nothing built yet; next step is the fork experiment.
+- `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
+  Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
   native status menu and center the icons beside the card labels in VM Controls.
 - `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
@@ -454,6 +463,67 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   installed Debian game, all six loopback multiplayer scenarios, a full 13-round match with
   200 matching turn digests, and the local Endless transition into round 14. Built and verified
   the development DMG and launched the bundled game as a Mac window from a fresh Debian VM.
+- **Status menu redesign + Debian auto-download**: the status item is one native menu, no
+  popover. Order: Quick Launch (Firefox/Terminal/Craterline, plus a progress row while it
+  works), then per VM (running first) a header `vm · Apps mode|Desktop|Stopped|Suspended`,
+  up to 6 recent programs (`~/vms/.recent-apps`), **All Apps ▸**, and **Controls ▸**
+  (Apps Mode checkmark, Show Desktop in Desktop mode, Suspend (tooltip says why when it
+  cannot), Restart, Shut Down with ⌥ → Force Stop, Start When DeskVM Opens, Show in Library);
+  stopped VMs get Start/Resume and the same Controls tail; then Open Library and Quit DeskVM.
+  While Quick Launch downloads or boots, the status item's title shows `NN%`/`…` beside the
+  icon (`status_panel::StatusItem::update`, driven by the library tick). Apps mode with no
+  windows opens this menu (was the popover). The Debian template is no longer bundled
+  (`DESKVM_DEBIAN_TEMPLATE` removed from build.sh/package-dmg.sh): `debian::fetch_image`
+  curls `IMAGE_URL` (release `debian-template-1`, 1,248,722,944 bytes, sha256 in
+  `IMAGE_SHA256`) to `~/vms/.cache/….part` with `-C -` resume, checks sha256, renames.
+  Control socket: `quickmenu` dumps the menu; `panel status TITLE` runs a top-level item;
+  `panel menu` opens it. The popover hooks (`panel click|select|app`) are gone.
+- **Apps mode survives suspend and Restart; KDE Plasma by default on Debian**: suspending in
+  Apps mode writes `suspended.apps` next to `suspended.vzvmsave`; the next start resumes
+  without the desktop window and `apps::resume_pending` (library tick) re-enters Apps mode
+  once the helper reconnects (verified: Firefox + Konsole back as Mac windows 3 s after
+  resume). Restart (Pending::Restart) also keeps the mode. Debian VMs now get Plasma without
+  a click: `ops::ensure_plasma` starts the existing background installer on first boot
+  (once per run; failures wait for the Overview's retry) and, once installed, restarts the
+  VM into it only when it is in Apps mode with no windows and no Quick Launch pending,
+  otherwise at the next start. Verified the install (about 2 min on the fresh VM); the
+  idle restart was not observed because a Firefox crash-reporter window stayed open.
+  The night branch had Plasma as an opt-in Overview button, so a fresh Quick Launch VM came
+  up in the bare KWin session ("why it comes without kde desktop?").
+- **Quick Launch progress window + session comes back after logout**: the user clicked
+  Craterline and waited a minute with nothing on screen. A small non-activating panel under
+  the status icon (`status_panel::Hud`) now shows "Opening Craterline", the step
+  (downloading N% / unpacking / starting debian / preparing the game / opening in debian)
+  and elapsed m:ss, with Cancel (`Manager::cancel_quick_launch`). It closes when the VM's
+  window count grows (20 s cap) or when Quick Launch fails (its alert says why). `quickmenu`
+  prints it as `[progress window] …`. Verified a cold launch in an isolated root: unpack →
+  start → game → Craterline window at ~18 s. Root cause of that wait: the guest's Plasma
+  session had been logged out, greetd fell back to `agreety` on tty7, and the helper never
+  reconnected (90 s, then the alert). Debian's greetd `default_session` is now
+  deskvm-session as the user (cloud-init), and `ops::ensure_autologin` fixes existing VMs
+  once per run and restarts greetd only when agreety is what runs.
+- **Focus for opened programs + Open leaves Apps mode**: macOS (cooperative activation)
+  refuses `activate()` from an app the user is not using, so a window arriving seconds after a
+  menu click opened behind the terminal. `perform_action` now activates DeskVM at click time
+  for Launch/OpenApp/Quick; if the window still arrives while another app is active, the
+  progress window turns into "NAME is open · Behind the app you are using · Show" for 10 s
+  (Show = `front_newest`). Programs from the VM sections (recents/All Apps) also get the
+  progress window (`status_panel::expect_window`). Verified from the control socket (no user
+  click, so activation is refused): "Konsole is open — Behind the app you are using". The Show
+  click itself was not exercised from a tool. Second bug: the library's Open (and `start` on a
+  running VM) showed the desktop window while Apps mode stayed on, so every program opened
+  inside the VM also got a Mac window. `start_vm_with_desktop` now calls
+  `apps::show_desktop` (Desktop mode) in that case; verified a program launched in the guest
+  afterwards stayed inside it (0 Mac windows).
+- **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
+  ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
+  flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream
+  stays for the cursor only, and its 1x cursor is pixel-doubled to the host scale. Xwayland
+  windows get their content rect from `xwininfo` (5.27 scripts report the whole frame).
+  Verified on an Ubuntu test VM (deleted): Konsole sharp at 2x with the right content rect,
+  xterm rect right; idle KWin ~1%; `top -d 0.1` in Konsole: KWin ~150% in Apps mode vs ~45% in
+  Desktop mode (each change is a full 2x window capture; Plasma 6 needs no captures, ~76% both).
+  1x Mac screen: cursor 32 px box at 1x as expected.
 - **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
   Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
   The status item keeps its menu bar position with an autosave name. Within VM Controls

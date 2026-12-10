@@ -43,12 +43,33 @@ function info(w) {
         stack: w.stackingOrder === undefined ? 0 : w.stackingOrder,
         minimized: !!w.minimized, deleted: !!w.deleted, managed: w.managed === undefined ? true : !!w.managed,
         minSize: sz(w.minSize), maxSize: sz(w.maxSize), area: area,
+        x11: w.windowId ? Number(w.windowId) : 0, noBorder: !!w.noBorder,
+        screen: sz(K6 ? workspace.virtualScreenSize : workspace.displaySize),
         active: active() === w, internal: !!w.internalWindow, skipTaskbar: !!w.skipTaskbar, type: w.windowType
     };
 }
 
 function send(obj) { callDBus(SVC, OBJ, IFACE, "Event", JSON.stringify(obj)); }
 function update(w) { if (w) send({ t: "window", w: info(w) }); }
+
+// Plasma 5.27 (no window streams at the display's scale): the agent asks for `damaged` per
+// mirrored window and takes a screenshot each time. One call in flight per window; a change
+// during it sends one more when it returns (latest wins, nothing missed).
+var dmgOn = {}, dmg = {};
+function fireDamage(id) {
+    dmg[id] = 1;
+    callDBus(SVC, OBJ, IFACE, "Damage", id, function () {
+        var again = dmg[id] === 2;
+        dmg[id] = 0;
+        if (again && dmgOn[id]) fireDamage(id);
+    });
+}
+function damaged(w) {
+    var id = idOf(w);
+    if (!dmgOn[id]) return;
+    if (dmg[id]) { dmg[id] = 2; return; }
+    fireDamage(id);
+}
 
 var watched = {};
 function watch(w) {
@@ -66,9 +87,10 @@ function watch(w) {
         seen[n] = true;
         try { if (w[n] && w[n].connect) w[n].connect(f); } catch (e) { }
     }
+    try { if (w.damaged && w.damaged.connect) w.damaged.connect(function () { damaged(w); }); } catch (e) { }
 }
 function added(w) { watch(w); update(w); }
-function removed(w) { var id = idOf(w); delete watched[id]; send({ t: "removed", id: id }); }
+function removed(w) { var id = idOf(w); delete watched[id]; delete dmgOn[id]; delete dmg[id]; send({ t: "removed", id: id }); }
 function sendAll() {
     var l = all(), out = [];
     for (var i = 0; i < l.length; i++) { watch(l[i]); out.push(info(l[i])); }
@@ -120,6 +142,10 @@ function isMax(w) {
 function run(c) {
     var w = c.id ? find(c.id) : null;
     if (c.op === "list") { sendAll(); return; }
+    if (c.op === "damage") {
+        if (c.on) dmgOn[c.id] = true; else delete dmgOn[c.id];
+        return;
+    }
     if (!w) return;
     if (c.op === "activate") {
         if (w.minimized) w.minimized = false;
@@ -131,7 +157,8 @@ function run(c) {
     } else if (c.op === "resize") {
         if (w.fullScreen) w.fullScreen = false;
         var f = w.frameGeometry, cl = clientRect(w);
-        var g = { x: f.x, y: f.y, width: c.w + (f.width - cl[2]), height: c.h + (f.height - cl[3]) };
+        var dw = c.dw !== undefined ? c.dw : f.width - cl[2], dh = c.dh !== undefined ? c.dh : f.height - cl[3];
+        var g = { x: f.x, y: f.y, width: c.w + dw, height: c.h + dh };
         if (isMax(w)) {
             // Un-maximizing is a round trip with the app, and it ends at the app's old size:
             // resize once that has happened.
