@@ -51,14 +51,16 @@ import zlib
 import numpy as np
 
 from . import net, ai, store
-from .config import (W, PLAYER_COLORS, STYLE_NAMES, TIMES, WEAPON_BY_KEY, TANK_MAX_HP)
+from .config import (W, PLAYER_COLORS, CLASSIC_STYLE_NAMES, STYLE_NAMES, TIMES, WEAPON_BY_KEY, TANK_MAX_HP)
 from .battle import Match
 
 MAX_CREWS = 6
 ARSENAL_VERSION = 1
+FIELD_PACK_VERSION = 1
 RESULT_GRACE = 6.0      # seconds a replay may lag behind the shooter's result before we snap
 AIM_EVERY = 0.12
-CFG_KEYS = ("rounds", "style", "aim", "timer")
+CFG_KEYS = ("rounds", "style", "aim", "timer", "wrap")
+DEFAULT_ROUNDS = 5
 TURN_TIMES = [20, 45, 90, 0]            # lobby choices, seconds (0: no limit)
 DEFAULT_TIMER = 45
 SHOP_TIMES = {20: 40, 45: 60, 90: 90}   # shopping limit for each turn time (others: twice the turn)
@@ -185,7 +187,7 @@ class Session:
         self.error = None
         self.here = set()                # other ids the relay says are in the game
         self.peers = {}                  # id -> name, host and arsenal support from "hi"
-        self.cfg = {"rounds": 5, "style": 0, "aim": 1, "timer": DEFAULT_TIMER}
+        self.cfg = {"rounds": DEFAULT_ROUNDS, "style": 0, "aim": 1, "timer": DEFAULT_TIMER, "wrap": 0}
         self.seats = []
         self.names = []
         self.match = None
@@ -329,7 +331,8 @@ class Session:
         elif t == "hi":
             if src:
                 self.peers[src] = {"name": str(msg.get("name", "?"))[:12], "host": bool(msg.get("host")),
-                                   "arsenal": msg.get("arsenal") == ARSENAL_VERSION}
+                                   "arsenal": msg.get("arsenal") == ARSENAL_VERSION,
+                                   "field_pack": msg.get("field_pack") == FIELD_PACK_VERSION}
                 self.here.add(src)
                 if self.status == "playing" and src in self.seats and src not in self.syncing:
                     self.syncing[src] = False   # lost its link in the lobby and missed the start
@@ -339,6 +342,9 @@ class Session:
                 for k in CFG_KEYS:
                     if k in msg:
                         self.cfg[k] = int(msg[k])
+                style = msg.get("field_style", 0)
+                if isinstance(style, int) and len(CLASSIC_STYLE_NAMES) < style <= len(STYLE_NAMES):
+                    self.cfg["style"] = style
         elif t == "busy":
             if msg.get("to") == self.me and self.status in ("lobby", "rejoining"):
                 if self.status == "rejoining":
@@ -384,10 +390,33 @@ class Session:
 
     # ---- lobby
     def send_hi(self):
-        self.send({"t": "hi", "name": self.name, "host": self.hosting, "arsenal": ARSENAL_VERSION})
+        self.send({"t": "hi", "name": self.name, "host": self.hosting, "arsenal": ARSENAL_VERSION,
+                   "field_pack": FIELD_PACK_VERSION})
+
+    def supports_field_pack(self):
+        return all(pid == self.me or self.peers[pid].get("field_pack", False)
+                   for pid, _, _ in self.crews())
+
+    def field_styles(self):
+        return STYLE_NAMES if self.supports_field_pack() else CLASSIC_STYLE_NAMES
+
+    def lobby_cfg(self):
+        cfg = dict(self.cfg)
+        if not self.supports_field_pack():
+            if cfg["style"] > len(CLASSIC_STYLE_NAMES):
+                cfg["style"] = 0
+            cfg["rounds"] = cfg["rounds"] or DEFAULT_ROUNDS
+            cfg["wrap"] = 0
+        return cfg
 
     def send_cfg(self):
-        self.send({"t": "cfg", **self.cfg})
+        msg = {"t": "cfg", **self.lobby_cfg()}
+        # An older client may join after the host has selected a new map. Its style field
+        # must still point into the original menu, even during the lobby.
+        if msg["style"] > len(CLASSIC_STYLE_NAMES):
+            msg["field_style"] = msg["style"]
+            msg["style"] = 0
+        self.send(msg)
 
     def set_cfg(self, **kw):
         self.cfg.update(kw)
@@ -401,9 +430,11 @@ class Session:
         if not self.can_start():
             return False
         crews = self.crews()
-        msg = {"t": "start", "seats": [c[0] for c in crews], "names": [c[1] for c in crews], **self.cfg}
+        msg = {"t": "start", "seats": [c[0] for c in crews], "names": [c[1] for c in crews], **self.lobby_cfg()}
         if all(pid == self.me or self.peers[pid]["arsenal"] for pid in msg["seats"]):
             msg["arsenal"] = ARSENAL_VERSION
+        if msg.get("arsenal") and self.supports_field_pack():
+            msg["field_pack"] = FIELD_PACK_VERSION
         self.send(msg)
         self.begin(msg)
         return True
@@ -413,9 +444,13 @@ class Session:
         self.names = list(names)
         self.cfg = {k: int(cfg.get(k, 0)) for k in CFG_KEYS}
         specs = [(names[i], PLAYER_COLORS[i % len(PLAYER_COLORS)][0], 0) for i in range(len(self.seats))]
-        style = "Random" if self.cfg["style"] == 0 else STYLE_NAMES[self.cfg["style"] - 1]
+        field_pack = cfg.get("field_pack") == FIELD_PACK_VERSION
+        styles = STYLE_NAMES if field_pack else CLASSIC_STYLE_NAMES
+        index = self.cfg["style"]
+        style = styles[index - 1] if 0 < index <= len(styles) else "Random"
         m = Match(specs, self.cfg["rounds"], style, teams=0, aim_help=self.cfg["aim"],
-                  extended_arsenal=cfg.get("arsenal") == ARSENAL_VERSION)
+                  extended_arsenal=cfg.get("arsenal") == ARSENAL_VERSION, field_pack=field_pack,
+                  wrap_edges=field_pack and bool(self.cfg["wrap"]))
         for p, pid in zip(m.players, self.seats):
             p.peer = pid
             p.remote = pid != self.me
@@ -606,6 +641,8 @@ class Session:
         flags = ["" if p.peer == pid else ("d" if p.dropped else "") + ("a" if p.away else "")
                  for p in m.players]
         cfg = self.cfg | ({"arsenal": ARSENAL_VERSION} if m.extended_arsenal else {})
+        if m.field_pack:
+            cfg["field_pack"] = FIELD_PACK_VERSION
         return {"t": "welcome", "to": pid, "seats": self.seats, "names": self.names, "cfg": cfg,
                 "round": r, "started": self.round_started, "history": [list(h) for h in m.history],
                 "players": [player_state(p) for p in m.players], "flags": flags,
@@ -619,6 +656,10 @@ class Session:
         m = self.match
         b = self.game.battle if self.game is not None else None
         for pid in sorted(i for i in self.syncing if i in self.here and i in self.seats):
+            if m.field_pack and self.peers.get(pid, {}).get("field_pack") is False:
+                self.send({"t": "busy", "to": pid})
+                self.syncing.pop(pid, None)
+                continue
             msg = self.snapshot(pid)
             self.send(msg)
             self.syncing.pop(pid, None)
@@ -673,7 +714,7 @@ class Session:
     def between_rounds(self):
         """The leader hands out snapshots and returns away seats while nobody is fighting."""
         m = self.match
-        if self.leader() != self.me or m.round_no <= self.round_started or m.round_no >= m.rounds:
+        if self.leader() != self.me or m.round_no <= self.round_started or m.finished():
             return
         self.send_welcomes()
         self.return_seats(-1)
@@ -682,7 +723,7 @@ class Session:
         """The leader starts the next round when every connected crew has shopped (or ran out of time)."""
         m = self.match
         r = m.round_no
-        if self.round_started == r or r >= m.rounds or self.leader() != self.me:
+        if self.round_started == r or m.finished() or self.leader() != self.me:
             return
         if self.shop_lead is None or self.shop_lead[0] != r:
             self.shop_lead = (r, time.monotonic())
@@ -701,7 +742,8 @@ class Session:
             elif r > 0 and (p.dropped or p.away):
                 ai.shop(p, self.rng)
         g = self.game
-        style = m.style if m.style != "Random" else STYLE_NAMES[int(self.rng.integers(len(STYLE_NAMES)))]
+        styles = STYLE_NAMES if m.field_pack else CLASSIC_STYLE_NAMES
+        style = m.style if m.style != "Random" else styles[int(self.rng.integers(len(styles)))]
         tod, weather = g.pick_conditions(style)
         seed = int(self.rng.integers(1 << 30))
         g.start_round(style=style, tod=tod, weather=weather, seed=seed)

@@ -88,7 +88,7 @@ class App:
         lvl = self.settings["cpu_level"]
         cfg = {"n": 2, "rounds": 5, "style": 0, "kinds": [0, lvl, lvl, lvl, lvl, lvl],
                "names": [PALETTE[i][1] for i in range(6)], "colors": list(range(6)), "teams": 0,
-               "aim": self.settings["aim_help"]}
+               "aim": self.settings["aim_help"], "wrap": False}
         saved = self.settings.get("setup")
         if isinstance(saved, dict):
             for k, v in saved.items():
@@ -111,8 +111,9 @@ class App:
             else:
                 self.toast("Audio unavailable", "Press M twice to retry the audio device.")
 
-    def start_match(self, specs, rounds, style, teams=0, aim_help=1):
-        self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help)))
+    def start_match(self, specs, rounds, style, teams=0, aim_help=1, wrap_edges=False):
+        self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help,
+                                              wrap_edges=wrap_edges)))
 
     # ------------------------------------------------------------ cheats glue
     def toast(self, title, msg):
@@ -634,7 +635,8 @@ def _selftest(outdir):
     _key(pygame.K_DOWN)
     _key(pygame.K_RIGHT)                    # 2 teams
     _key(pygame.K_DOWN)                     # aim help (Short arc)
-    _key(pygame.K_DOWN)
+    _key(pygame.K_DOWN)                     # screen edges (Open)
+    _key(pygame.K_DOWN)                     # crew 1: Human
     _key(pygame.K_DOWN)                     # crew 2: Hard
     _key(pygame.K_DOWN)
     _key(pygame.K_LEFT)                     # crew 3: Normal

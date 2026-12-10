@@ -71,17 +71,19 @@ def choose_weapon(b, tank, target, level, rng, selftest=False):
         ang, dirt, blocked = line_dirt(b, tank, target)
         if dirt <= WEAPON_BY_KEY["needle"][6]["cut"] - 20 and not blocked:
             return "needle"
+    if p.has("sunburst") and level == 2 and dist > 340:
+        return "sunburst"
     if p.has("thunderhead") and dist > 260:
         return "thunderhead"
     if p.has("mudslinger") and level >= 1 and rng.random() < 0.15:
         return "mudslinger"
     if p.has("cinderflow") and level >= 1 and rng.random() < 0.3:
         return "cinderflow"
-    choices = ("boulder", "scatterseed", "tumbler", "skipper", "kite", "comet", "echo", "faultline")
+    choices = ("boulder", "scatterseed", "tumbler", "skipper", "kite", "comet", "echo", "faultline", "pinwheel")
     pool = [k for k in choices if p.has(k)]
     if pool:
         if level == 2:
-            priority = ("scatterseed", "comet", "echo", "kite", "boulder", "faultline", "skipper", "tumbler")
+            priority = ("scatterseed", "comet", "echo", "kite", "pinwheel", "boulder", "faultline", "skipper", "tumbler")
             return next(k for k in priority if k in pool)
         if rng.random() < 0.8:
             return pool[int(rng.integers(len(pool)))]
@@ -128,6 +130,8 @@ def plan(b, tank, rng, selftest=False, level=None, weapon=None):
     r_self = params.get("echo_r", params.get("r", 20)) + 22
     if weapon == "faultline":
         r_self += params["step"] * params["pulses"]
+    elif weapon == "pinwheel":
+        r_self += 108
     mates = [t for t in b.tanks if t.alive and t is not tank and not b.is_enemy(tank, t)]
     if weapon == "blink":
         r_self = 0
@@ -146,7 +150,8 @@ def plan(b, tank, rng, selftest=False, level=None, weapon=None):
                 d += 1500
         return d
 
-    angles = list(range(15, 90, 4)) if side > 0 else list(range(91, 166, 4))
+    angles = list(range(15, 166, 4)) if b.match.wrap_edges else (
+        list(range(15, 90, 4)) if side > 0 else list(range(91, 166, 4)))
     angles += list(range(88, 93, 2))
     n = 0
     for ang in angles:
@@ -184,10 +189,11 @@ WISH = {
         ("comet", 1)],
     1: [("boulder", 4), ("scatterseed", 2), ("tumbler", 2), ("skipper", 2), ("shield", 2), ("chute", 2),
         ("burrower", 1), ("needle", 1), ("repair", 1), ("mudslinger", 1), ("kite", 1), ("cinderflow", 1),
-        ("comet", 2), ("echo", 1), ("ward", 1)],
+        ("comet", 2), ("echo", 1), ("ward", 1), ("pinwheel", 1)],
     2: [("scatterseed", 4), ("needle", 3), ("thunderhead", 2), ("boulder", 3), ("shield", 3),
         ("chute", 2), ("repair", 2), ("burrower", 1), ("skipper", 1), ("cinderflow", 2), ("lodestone", 2),
-        ("kite", 1), ("comet", 2), ("echo", 2), ("faultline", 2), ("ward", 1)],
+        ("kite", 1), ("comet", 2), ("echo", 2), ("faultline", 2), ("ward", 1),
+        ("pinwheel", 2), ("sunburst", 1)],
 }
 
 

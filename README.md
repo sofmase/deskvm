@@ -101,9 +101,14 @@ Open the game through **VMs → Quick Launch → Craterline**. Click the current
 or press Enter to equip it. Tab cycles through weapons with ammo. The Supply Depot opens
 between rounds.
 
-In the **Target Range**, try any weapon with unlimited ammo across three courses. The targets
+In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
-Online games with an older client use the original arsenal for everyone in that match.
+Try **Sunburst** for a large crater, **Pinwheel** for shells that split on impact, and **Rampart**
+to raise dirt cover. The **Sunburst effects** option softens its impact flash. The additional
+weapons and fields are available online when everyone in the lobby supports them.
+Choose **Endless** below one round or set any finite round count in **New Game**. Set **Screen
+edges** to **Wrap** to have airborne shells cross between the left and right edges. Multiplayer
+lobbies offer those rules when everyone is on a compatible version.
 
 ### Guest audio
 
