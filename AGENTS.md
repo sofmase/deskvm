@@ -14,6 +14,101 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
    socket `snap` screenshots, `deskvm list`, SSH into the guest). Say what you did not verify.
 6. Never rebuild the guest's desktop session by restarting `sddm` (see Gotchas).
 
+## Coordination protocol (all agents: Claude, Codex, anyone else)
+
+Several agents work on this repo at the same time, from different Macs. On 2026-12-10 three
+branches (two from Codex, one from the MacBook Air session) sat outside `main` all evening, and
+one of them silently reversed a product decision the owner had just made (KDE Plasma by
+default on Debian). These rules exist so that does not happen again. They override any
+habit of your own tooling.
+
+**Branches and `main`**
+1. `main` is the only integration branch and the only source for releases and tags. The
+   owner runs what is on `main`, so finished work belongs on `main` the same day.
+2. Start every session with `git fetch --all --prune`, then list remote branches that are not
+   in `main`:
+   `for b in $(git for-each-ref refs/remotes/origin --format='%(refname:short)' | grep -v -e HEAD -e 'origin/main$'); do echo "$b $(git rev-list --count main..$b)"; done`.
+   Any branch with commits ahead belongs to someone: read it before you touch the same area.
+3. Work on a short-lived branch named `<agent>/<topic>` (`codex/craterline-relay`,
+   `claude/status-menu`) or directly on `main` for small changes. Before every push:
+   `git fetch`, then rebase on `origin/main` (or merge it in), build, and run `cargo test --release`.
+   Never force-push (blocked by org policy on the owner's Mac anyway).
+4. Land your branch on `main` as soon as it is verified. A branch that is done but not on
+   `main` is not done. If you stop before landing it, add it under **Working now** with
+   what is missing.
+5. Merging someone else's branch: do it when it merges cleanly and does not contradict an
+   entry under **Owner decisions**. If it conflicts with a decision, or the conflict is a
+   product choice rather than mechanics, stop and ask the owner; do not pick a side yourself.
+
+**Claim before you build**
+6. Before you start, add a line under **Working now**: agent, branch, area (files or
+   feature), start time. Check the list first: if another agent holds the same area, pick
+   something else or ask the owner. Remove your line when the work is on `main`.
+   Areas that collide most: `src/apps.rs` + `src/apps/status_panel.rs` (status menu,
+   progress window), `src/debian.rs` + `src/ops.rs` (Debian session, Plasma, ensure_*),
+   `games/craterline/`, `net/`.
+
+**Owner decisions are binding**
+7. What the owner decided is recorded under **Owner decisions** with the date and his
+   words. Do not reverse or water one down, even for a good reason (size, speed, scope).
+   Write your case under **Open questions for the owner** and keep the decision until he
+   answers. When the owner decides something new, add it here in the same commit.
+8. Do not start a new feature, distro or service the owner did not ask for. Propose it under
+   **Open questions for the owner**. "Leave it for now" means do not build it.
+
+**Identity and history**
+9. Commit as `Udi Romano <udirom@gmail.com>` (never a work address, never a machine-local
+   address like `udi@<host>.local`) and add a trailer naming the agent:
+   `Agent: Codex`, `Agent: Claude`. One topic per commit; the message says what and why.
+10. Every change that lands gets a Progress log entry (rule 3 above) with how it was
+    verified. Say plainly what you did not verify.
+
+**The owner's machine**
+11. Test in an isolated root (`DESKVM_ROOT=<scratch dir>`) with your own VMs, and delete them
+    when done. Do not use the owner's VMs or their windows for tests (an agent closed his
+    Firefox window on 2026-12-10). Kill only processes you started.
+12. Reinstalling or restarting the owner's running DeskVM saves and resumes his VMs: say
+    so in your reply when you do it, and do not do it while he is clearly in the middle of
+    using a VM unless the change fixes what he is using.
+
+### Working now
+_One line per agent: agent · branch · area · since · what is left. Remove it when merged._
+
+- Codex · `deskvm-menu-bar-fix` · menu bar registration in the release build, Craterline
+  Cloudflare relay · 2026-12-10 23:33 · not on `main` (merges cleanly).
+- MacBook Air session · `craterline-new-fields` · Craterline new fields, siege effects,
+  match rules, shot log; compact build · 2026-12-10 23:13 · not on `main`; conflicts in
+  `src/debian.rs`, `src/ops.rs`, `src/apps/status_panel.rs`, and it makes Plasma opt-in
+  again (see Open questions).
+
+### Owner decisions
+- **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
+  x11 and don't want x11").
+- **Scope is Apps mode working perfectly**; new distros or features need his go ("apps mode
+  should be perfect and thats it"). Debian Quick Launch was later accepted.
+- **Debian template is downloaded on first Quick Launch, with progress, not bundled**
+  ("it shouldn't be bundled... auto downloaded with progress indication", 2026-12-10).
+- **The status menu is the one place to open programs with minimum clicks**: Quick
+  Launch plus every running VM's apps; no separate "VM Controls" popover that repeats it
+  (2026-12-10).
+- **Opening an app must give feedback and focus**: progress while it starts, the window
+  comes to the front (2026-12-10).
+- **Opening the desktop means Desktop mode**: programs opened inside the VM stay inside it
+  (2026-12-10).
+- **Game relay**: "lets leave the game relay for now" (2026-12-09). Codex deployed one on
+  2026-12-10; whether to keep it is an open question.
+- Commit email `udirom@gmail.com`; never the work address. No force pushes.
+
+### Open questions for the owner
+- **KDE Plasma on Debian: default or opt-in?** On 2026-12-10 the owner asked "why it comes
+  without kde desktop?"; Plasma became the default (installed on first boot). At 21:57 the
+  MacBook Air session made it opt-in again ("keep Plasma optional") in
+  `craterline-new-fields`. Keep the default until he answers.
+- **Merge `craterline-new-fields` and `deskvm-menu-bar-fix` into `main`?** Recommended: yes,
+  keeping the Plasma decision above.
+- **Keep the Craterline Cloudflare relay** that Codex deployed despite "leave the game relay
+  for now"?
+
 ## Architecture map
 
 | Path | What it is |
