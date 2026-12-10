@@ -2,7 +2,7 @@
 import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import itertools
 import json
@@ -39,9 +39,10 @@ class Client:
             raise RuntimeError(envelope["error"])
         return envelope["result"]
 
-    def acquire(self, request_id, ttl_seconds=1800, startup_timeout=120):
+    def acquire(self, request_id, ttl_seconds=1800, startup_timeout=120, *, from_baseline_of=None):
         workspace = self.call("acquire", project=self.project, conversation=self.conversation,
-                              request_id=request_id, profile="offline", ttl_seconds=ttl_seconds)
+                              request_id=request_id, profile="offline", ttl_seconds=ttl_seconds,
+                              from_baseline_of=from_baseline_of)
         backend = DeskVMSandbox(self, workspace)
         deadline = time.monotonic() + startup_timeout
         while workspace["phase"] == "preparing" and time.monotonic() < deadline:
@@ -138,11 +139,36 @@ class DeskVMSandbox(BaseSandbox):
             raise RuntimeError("Waiting for control of this workspace.")
         return DeskVMSandbox(self.client, state)
 
+    def fork_baseline(self, conversation, request_id, ttl_seconds=1800):
+        """Start an independent guest using the source files the Mac owner approved."""
+        client = replace(self.client, conversation=conversation)
+        return client.acquire(request_id, ttl_seconds,
+                              from_baseline_of=dict(self._scope, version=self._version))
+
     def release(self):
         return self.client.call("release", **self._scope, version=self._version)
 
+    def await_decision(self, request_id, *, after=0, timeout=300):
+        """Wait for this request in this conversation. Rebind the next turn after handback."""
+        deadline = time.monotonic() + timeout
+        while True:
+            update = self.status(after=after)
+            state = update["workspace"]
+            if state["phase"] != "ready":
+                raise RuntimeError(f"The workspace is {state['phase']}.")
+            events = update["events"]
+            for event in events:
+                after = event["seq"]
+                if event["kind"] in ("returned","declined") and event["data"]["request"] == request_id:
+                    return self.resume(), event
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("The human decision is still pending.")
+            if len(events) < 100:
+                time.sleep(min(.25, remaining))
+
     def human_help_tool(self):
-        @tool
+        @tool(return_direct=True)
         def ask_human(question: str) -> dict:
             """Ask the person to act in this VM. Yield until the harness receives the decision."""
             return self.client.call("ask", **self._scope, version=self._version,

@@ -26,8 +26,10 @@ pub(crate) struct Session {
     pub question: Option<String>,
     pub active: Option<String>,
     pub detail: Option<String>,
+    pub baseline: Option<String>,
+    pub parent: Option<String>,
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail FROM sessions s JOIN clients c ON s.client=c.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -44,6 +46,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         question: r.get(11)?,
         active: r.get(12)?,
         detail: r.get(13)?,
+        baseline: r.get(14)?,
+        parent: r.get(15)?,
     })
 }
 impl Session {
@@ -82,18 +86,34 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS ops(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,hash TEXT NOT NULL,
             status TEXT NOT NULL,reply TEXT,PRIMARY KEY(session,id));
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL,payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS client_baselines(client TEXT PRIMARY KEY REFERENCES clients(id),baseline TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS forks(child TEXT PRIMARY KEY REFERENCES sessions(id), parent TEXT NOT NULL REFERENCES sessions(id));
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);").msg()?;
         Ok(Self(db))
     }
-    pub(super) fn pair(&self, id: &str, label: &str, project: &str, token: &str) -> Result<()> {
-        self.0
-            .execute(
-                "INSERT INTO clients VALUES(?,?,?,?)",
-                params![id, label, project, digest(token.as_bytes())],
+    pub(super) fn pair(
+        &self,
+        id: &str,
+        label: &str,
+        project: &str,
+        token: &str,
+        baseline: Option<&str>,
+    ) -> Result<()> {
+        let tx = self.0.unchecked_transaction().msg()?;
+        tx.execute(
+            "INSERT INTO clients VALUES(?,?,?,?)",
+            params![id, label, project, digest(token.as_bytes())],
+        )
+        .msg()?;
+        if let Some(id_baseline) = baseline {
+            tx.execute(
+                "INSERT INTO client_baselines VALUES(?,?)",
+                params![id, id_baseline],
             )
             .msg()?;
-        Ok(())
+        }
+        tx.commit().msg()
     }
     pub(super) fn authenticate(&self, token: &str) -> Result<String> {
         if token.len() != 64 {
@@ -141,6 +161,7 @@ impl Journal {
         conversation: &str,
         project: &str,
         ttl: u32,
+        parent: Option<&Session>,
     ) -> Result<(Session, bool)> {
         let tx = self.0.transaction().msg()?;
         let permitted: bool = tx
@@ -166,7 +187,11 @@ impl Journal {
                 return Err("Acquisition key already used with different parameters.".into());
             }
             drop(tx);
-            return Ok((self.get(&id)?, false));
+            let existing = self.get(&id)?;
+            if existing.parent.as_deref() != parent.map(|p| p.session.as_str()) {
+                return Err("Acquisition key already used with a different source.".into());
+            }
+            return Ok((existing, false));
         }
         let count: i64 = tx
             .query_row(
@@ -180,8 +205,14 @@ impl Journal {
         }
         let id = unique()?;
         let run = unique()?;
+        let deadline = now() + i64::from(ttl);
+        let expires = parent.map_or(deadline, |p| deadline.min(p.expires));
         tx.execute("INSERT INTO sessions (id,run,client,request_id,conversation,project,ttl,expires) VALUES(?,?,?,?,?,?,?,?)",
-            params![id,run,client,key,conversation,project,ttl,now()+i64::from(ttl)]).msg()?;
+            params![id,run,client,key,conversation,project,ttl,expires]).msg()?;
+        if let Some(p) = parent {
+            tx.execute("INSERT INTO forks VALUES(?,?)", params![id, p.session])
+                .msg()?;
+        }
         event(&tx, &id, "acquired", &json!({"profile":"offline"}))?;
         tx.commit().msg()?;
         Ok((self.get(&id)?, true))
@@ -426,6 +457,12 @@ impl Journal {
         event(&tx, id, phase, &Value::Null)?;
         tx.commit().msg()
     }
+    pub(super) fn queue_cleanup(&self, id: &str) -> Result<()> {
+        self.0
+            .execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
+            .msg()?;
+        Ok(())
+    }
     pub(super) fn cleanup_pending(&self) -> Result<Vec<String>> {
         let mut q = self
             .0
@@ -485,8 +522,11 @@ mod tests {
         let path = std::env::temp_dir().join(unique().unwrap());
         fs::create_dir(&path).unwrap();
         let mut db = Journal::open(&path).unwrap();
-        db.pair("c", "Client", "repo", &"a".repeat(64)).unwrap();
-        let (workspace, _) = db.acquire("c", "acquire", "chat", "repo", 600).unwrap();
+        db.pair("c", "Client", "repo", &"a".repeat(64), None)
+            .unwrap();
+        let (workspace, _) = db
+            .acquire("c", "acquire", "chat", "repo", 600, None)
+            .unwrap();
         let id = &workspace.session;
         db.ready(id).unwrap();
         db.begin(id, "one", "first-hash").unwrap();

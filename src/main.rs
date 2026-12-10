@@ -2348,6 +2348,7 @@ fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "project" => { if let Err(e) = sandbox::projects::cli(&args[1..]) { eprintln!("deskvm project: {e}"); exit(1); } },
         "workspace" => match sandbox::sessions::cli(&args[1..]) {
             Ok(()) => (),
             Err(error) => { eprintln!("deskvm workspace: {error}"); exit(1); }

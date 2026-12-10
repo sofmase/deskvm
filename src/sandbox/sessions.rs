@@ -41,7 +41,7 @@ fn unique() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -83,6 +83,14 @@ struct Envelope {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct ForkSource {
+    session: String,
+    run: String,
+    version: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Owner {
@@ -94,6 +102,7 @@ enum Request {
         project: String,
         profile: String,
         ttl_seconds: u32,
+        from_baseline_of: Option<ForkSource>,
     },
     Reconnect {
         session: String,
@@ -127,6 +136,16 @@ enum Request {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
     Activity,
+    Review {
+        session: String,
+        version: i64,
+    },
+    Export {
+        session: String,
+        version: i64,
+        review: String,
+        path: PathBuf,
+    },
     Take {
         session: String,
         version: i64,
@@ -260,14 +279,32 @@ fn worker(id: &str) -> Result<()> {
         }
         super::INTERRUPTED.store(true, Ordering::Relaxed);
     });
-    let mac = super::prepare(&dir)?;
+    let baseline = Journal::open(&root())?.get(id)?.baseline;
+    let mac = super::prepare(&dir, baseline.as_deref())?;
     if super::INTERRUPTED.load(Ordering::Acquire) {
         return Err("The workspace library disconnected during preparation.".into());
     }
     let machine = Machine::boot(&dir, &mac)?;
-    let ready = machine.execute(b"/usr/bin/true".to_vec(), Duration::from_secs(10), true)?;
+    let probe = match baseline {
+        None => b"/usr/bin/true".to_vec(),
+        Some(id) => [
+            "/usr/bin/python3",
+            "-I",
+            "/usr/local/lib/deskvm/import_project.py",
+            &id,
+        ]
+        .join("\0")
+        .into_bytes(),
+    };
+    let ready = machine.execute(probe, Duration::from_secs(30), true)?;
     if ready.code != 0 {
-        return Err("Guest readiness check failed.".into());
+        return Err(format!(
+            "Guest readiness check failed: {}",
+            String::from_utf8_lossy(&ready.stderr)
+                .chars()
+                .take(600)
+                .collect::<String>()
+        ));
     }
     let mut output = io::stdout().lock();
     send(&mut output, &json!({"ready":true}))?;
@@ -321,7 +358,14 @@ fn lost(b: &mut Broker, id: &str, reason: &str) -> Result<()> {
     if let Some(w) = b.workers.remove(id) {
         w.kill();
     }
-    b.db.lost(id, reason)
+    let preparing = b.db.get(id)?.phase == "preparing";
+    b.db.lost(id, reason)?;
+    if preparing {
+        b.db.queue_cleanup(id)?;
+        remove_workspace_disk(id)?;
+        b.db.cleaned(id)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn start() -> Result<()> {
@@ -442,6 +486,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             project,
             profile,
             ttl_seconds,
+            from_baseline_of,
         } => {
             for v in [&request_id, &conversation, &project] {
                 name(v)?;
@@ -449,8 +494,28 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             if profile != "offline" || !(10..=86400).contains(&ttl_seconds) {
                 return Err("Choose offline and a lifetime of 10–86400 seconds.".into());
             }
-            let (s, new) =
-                b.db.acquire(client, &request_id, &conversation, &project, ttl_seconds)?;
+            let parent = if let Some(source) = from_baseline_of {
+                let parent = b.db.authorized(client, &source.session, &source.run)?;
+                if parent.phase != "ready"
+                    || parent.version != source.version
+                    || parent.owner != "agent"
+                    || parent.expires <= now()
+                    || parent.project != project
+                {
+                    return Err("Source workspace is unavailable or control changed.".into());
+                }
+                Some(parent)
+            } else {
+                None
+            };
+            let (s, new) = b.db.acquire(
+                client,
+                &request_id,
+                &conversation,
+                &project,
+                ttl_seconds,
+                parent.as_ref(),
+            )?;
             if new {
                 let launch = fs::DirBuilder::new()
                     .mode(0o700)
@@ -613,6 +678,77 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
         OwnerCommand::Activity => Ok(json!(b.db.activity()?)),
+        OwnerCommand::Review { session, version } => {
+            let current = b.db.get(&session)?;
+            let baseline = current.baseline.clone();
+            let operation = format!("review-{}", unique()?);
+            let job = Job {
+                argv: vec![
+                    "python3".into(),
+                    "-I".into(),
+                    "-c".into(),
+                    include_str!("../../guest/sandbox/export_project.py").into(),
+                ],
+                timeout: 30,
+            };
+            let captured = execute(shared, b, current, &operation, version, job, true)?;
+            if captured["exit_code"] != 0 {
+                return Err(format!(
+                    "Could not collect workspace files: {}",
+                    captured["stderr"].as_str().unwrap_or("")
+                ));
+            }
+            let changes = super::projects::review::build(
+                baseline.as_deref(),
+                captured["stdout"]
+                    .as_str()
+                    .ok_or("Incomplete workspace archive.")?,
+            )?;
+            // A concurrent handback or expiry invalidates in-progress reviews.
+            let b = shared.lock().unwrap();
+            b.db.get(&session)?.admit("human", version)?;
+            let id = digest(&changes.patch);
+            let destination = root().join(&session).join("review.patch");
+            let temp = root()
+                .join(&session)
+                .join(format!("review-{}.tmp", unique()?));
+            let write = (|| -> io::Result<()> {
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temp)?;
+                f.write_all(&changes.patch)?;
+                f.sync_all()?;
+                fs::rename(&temp, destination)
+            })();
+            if let Err(e) = write {
+                let _ = fs::remove_file(&temp);
+                return Err(e.to_string());
+            }
+            Ok(
+                json!({"review":id,"files":changes.paths,"patch":String::from_utf8_lossy(&changes.patch),"bytes":changes.patch.len()}),
+            )
+        }
+        OwnerCommand::Export {
+            session,
+            version,
+            review,
+            path,
+        } => {
+            b.db.get(&session)?.admit("human", version)?;
+            let data =
+                fs::read(root().join(&session).join("review.patch")).map_err(|e| e.to_string())?;
+            if digest(&data) != review {
+                return Err("This patch differs from the selected review.".into());
+            }
+            drop(b);
+            let staged = super::projects::review::stage(&path, &data)?;
+            let broker = shared.lock().unwrap();
+            broker.db.get(&session)?.admit("human", version)?;
+            staged.commit(&path)?;
+            Ok(json!({"review":review,"bytes":data.len(),"path":path}))
+        }
         OwnerCommand::Take { session, version } => {
             let s = b.db.get(&session)?;
             if let Some(op) = &s.active {
@@ -705,7 +841,10 @@ fn call(token: &str, request: Request) -> Result<()> {
     Ok(())
 }
 
-fn pair(label: &str, project: &str, file: &str) -> Result<()> {
+fn pair(label: &str, project: &str, file: &str, baseline: Option<&str>) -> Result<()> {
+    if let Some(id) = baseline {
+        super::projects::checked_path(id)?;
+    }
     name(label)?;
     name(project)?;
     if !root().is_dir() {
@@ -723,7 +862,7 @@ fn pair(label: &str, project: &str, file: &str) -> Result<()> {
     let saved = writeln!(keyfile, "{token}")
         .and_then(|_| keyfile.sync_all())
         .map_err(|e| e.to_string())
-        .and_then(|_| db.pair(&id, label, project, &token));
+        .and_then(|_| db.pair(&id, label, project, &token, baseline));
     if let Err(e) = saved {
         let _ = fs::remove_file(file);
         return Err(e);
@@ -754,7 +893,8 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
             let _ = send(&mut io::stdout().lock(), &json!({"error":e}));
         }),
-        [cmd, label, project, file] if cmd == "pair" => pair(label, project, file),
+        [cmd, label, project, file] if cmd == "pair" => pair(label, project, file,None),
+        [cmd,label,project,file,baseline] if cmd=="pair"=>pair(label,project,file,Some(baseline)),
         [cmd, file] if cmd == "call" => {
             let token = fs::read_to_string(file).map_err(|e|e.to_string())?;
             call(&token,cli_input()?)

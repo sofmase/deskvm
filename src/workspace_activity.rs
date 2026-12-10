@@ -164,6 +164,18 @@ impl Manager {
                 );
                 y += 22.0;
             }
+            if let Some(parent) = &s.parent {
+                text(
+                    &format!("Project copy from VM {}", &parent[..8]),
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+            }
             if let Some(detail) = s
                 .question
                 .as_ref()
@@ -189,6 +201,7 @@ impl Manager {
                 };
                 if s.owner == "human" {
                     button("Run command…", "exec", 126.0, s.active.is_none());
+                    button("Review patch…", "review", 116.0, s.active.is_none());
                     button("Return to agent…", "return", 143.0, s.active.is_none());
                 } else {
                     button("Take control", "take", 112.0, s.owner != "taking");
@@ -230,7 +243,9 @@ impl Manager {
         let Some((session, version, action)) = target else {
             return;
         };
+        let review_session = session.clone();
         let command = match action {
+            "review" => OwnerCommand::Review { session, version },
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {
                 let title = if action == "return" {
@@ -294,6 +309,9 @@ impl Manager {
                         return;
                     };
                     match result {
+                        Ok(r) if action == "review" => {
+                            manager.review_export(&review_session, version, &r)
+                        }
                         Ok(r) if show_result => {
                             let out = format!(
                                 "{}{}",
@@ -311,6 +329,69 @@ impl Manager {
                     manager.refresh_activity();
                 })
             });
+        });
+    }
+    fn review_export(&self, session: &str, version: i64, review: &serde_json::Value) {
+        let files = review["files"].as_array().map_or(0, Vec::len);
+        if files == 0 {
+            self.alert(
+                "No project changes",
+                "The workspace matches its starting files.",
+            );
+            return;
+        }
+        let panel = NSAlert::new(self.mtm());
+        panel.setMessageText(&ns("Review workspace changes"));
+        panel.setInformativeText(&ns(&format!(
+            "{files} changed files. Save this patch to bring the changes back to the Mac."
+        )));
+        let preview = NSTextView::scrollableTextView(self.mtm());
+        preview.setFrame(rect(0.0, 0.0, 560.0, 310.0));
+        if let Some(text) = preview
+            .documentView()
+            .and_then(|d| d.downcast::<NSTextView>().ok())
+        {
+            text.setEditable(false);
+            text.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
+                11.0,
+                unsafe { objc2_app_kit::NSFontWeightRegular },
+            )));
+            text.setString(&ns(review["patch"].as_str().unwrap_or("")));
+        }
+        panel.setAccessoryView(Some(&preview));
+        panel.addButtonWithTitle(&ns("Save patch…"));
+        panel.addButtonWithTitle(&ns("Close"));
+        if panel.runModal() != 1000 {
+            return;
+        }
+        let dest = objc2_app_kit::NSSavePanel::savePanel(self.mtm());
+        dest.setNameFieldStringValue(&ns(&format!("workspace-{}.patch", &session[..8])));
+        if dest.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = dest
+            .URL()
+            .and_then(|url| url.path())
+            .map(|s| PathBuf::from(s.to_string()))
+        else {
+            return;
+        };
+        let command = OwnerCommand::Export {
+            session: session.into(),
+            version,
+            path,
+            review: review["review"].as_str().unwrap_or("").into(),
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = sessions::human(command) {
+                DispatchQueue::main().exec_async(move || {
+                    MANAGER.with(|m| {
+                        if let Some(m) = m.get() {
+                            m.alert("Could not save the patch", &error);
+                        }
+                    })
+                });
+            }
         });
     }
 }

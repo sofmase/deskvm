@@ -240,9 +240,25 @@ agent = create_deep_agent(
 
 Use `/workspace` for project files. Shell commands and file operations run inside Debian. The harness can supply bytes and retrieve results. File transfers support up to 4 MiB per file. The paired harness is trusted Mac software and can forward results to its model provider. Keep its local filesystem and command tools out of the workspace tool set.
 
-A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. After an explicit handback, bind `workspace.resume()` to the next graph turn. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
+A one-shot disk expires when its command exits. Acquire a retained workspace before issuing the first command that produces state you need to revisit.
 
-The retained workspace currently supports the Offline profile and command handoff. The same-window graphical handoff, reviewed project import/export and destination approvals are separate roadmap items.
+A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
+
+### Give a harness a reviewed project copy
+
+Use a Git commit for a reproducible copy, or `WORKTREE` for current tracked files. Optional path arguments select exact files. Explicit selection also admits untracked, unignored files in `WORKTREE` mode. The preview lists regular files and omissions. Review this list, especially tracked configuration files. Copy the returned baseline ID into the save and pairing commands. A change between preview and save requires a fresh review.
+
+```sh
+deskvm project preview ./my-project HEAD src/main.rs README.md
+deskvm project save ./my-project HEAD REVIEWED_BASELINE_ID src/main.rs README.md
+deskvm workspace pair "Build agent" demo ./build.key REVIEWED_BASELINE_ID
+```
+
+The host stores the approved baseline under the DeskVM root until the owner removes it. Acquisition copies it into the guest. `workspace.fork_baseline("second-chat", "try-layout-b")` starts another VM using those same approved starting files. It gets a fresh Linux boot and its own writable disk, run and control version. Writes and running processes in the first VM stay there. Each VM uses two virtual CPUs and 2 GiB of RAM. Two sandboxes can run concurrently.
+
+Take control in **Activity** and select **Review patch…** to compare the workspace to its approved starting files, including additions, deletions, executable bits and binary changes. **Save patch…** writes a new file. Check it against a checkout with `git apply --check path/to/result.patch`. Applying a patch to a source checkout is a separate user decision. CLI integrations on the trusted Mac can use the owner actions `review` and `export` with the session, version and reviewed digest. File reviews support up to 4096 regular files, 4 MiB per file and 32 MiB total, with a 6 MiB compressed guest result and a 16 MiB patch ceiling.
+
+The retained workspace currently supports the Offline profile and command handoff. Same-window graphical handoff and destination approvals have separate release tests.
 
 ## Status
 

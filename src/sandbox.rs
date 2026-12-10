@@ -1,4 +1,5 @@
 //! Offline Debian VM execution shared by disposable commands and retained workspaces.
+pub(super) mod projects;
 pub(super) mod sessions;
 use super::*;
 use objc2_foundation::{NSDate, NSRunLoop};
@@ -77,13 +78,21 @@ impl Drop for Slot {
     }
 }
 
-fn seed(dir: &Path, mac: &str) -> Result<(), String> {
+fn seed(dir: &Path, mac: &str, baseline: Option<&str>) -> Result<(), String> {
     let seed = dir.join("seed");
     fs::create_dir(&seed).map_err(|e| e.to_string())?;
+    if let Some(id) = baseline {
+        fs::hard_link(projects::checked_path(id)?, seed.join("baseline.gz"))
+            .map_err(|e| e.to_string())?;
+    }
     let mut data = String::from(
         "#cloud-config\nusers:\n  - name: deskvm-runner\n    lock_passwd: true\n    shell: /bin/sh\nssh_pwauth: false\ndisable_root: true\nwrite_files:\n",
     );
     for (file, contents) in [
+        (
+            "/usr/local/lib/deskvm/import_project.py",
+            include_str!("../guest/sandbox/import_project.py"),
+        ),
         (
             "/usr/local/lib/deskvm/runner.py",
             include_str!("../guest/sandbox/runner.py"),
@@ -102,7 +111,13 @@ fn seed(dir: &Path, mac: &str) -> Result<(), String> {
             crate::indent(contents)
         ));
     }
-    data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, deskvm-run.socket]\n");
+    data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
+    if baseline.is_some() {
+        data.push_str("  - [mkdir, -p, /run/deskvm-source]\n  - [mount, -t, iso9660, -o, 'ro,nodev,nosuid,noexec', /dev/vdb, /run/deskvm-source]\n  - [install, -m, '0444', /run/deskvm-source/baseline.gz, /run/deskvm-import.gz]\n  - [umount, /run/deskvm-source]\n");
+    }
+    data.push_str(
+        "  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, deskvm-run.socket]\n",
+    );
     let instance = getrandom::u64().map_err(|e| e.to_string())?;
     for (file, body) in [
         ("user-data", data),
@@ -464,14 +479,14 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
 fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestResult, String> {
     let root = vms_root();
     let slot = Slot::acquire(&root.join(".sandboxes"))?;
-    let mac = prepare(&slot.dir)?;
+    let mac = prepare(&slot.dir, None)?;
     let machine = Machine::boot(&slot.dir, &mac)?;
     let result = machine.execute(request, timeout, capture);
     machine.stop()?;
     result
 }
 
-fn prepare(dir: &Path) -> Result<String, String> {
+fn prepare(dir: &Path, baseline: Option<&str>) -> Result<String, String> {
     let root = vms_root();
     let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
     template_disk::create(
@@ -483,7 +498,7 @@ fn prepare(dir: &Path) -> Result<String, String> {
     )?;
     create_platform_identity(dir)?;
     let mac = random_mac();
-    seed(dir, &mac)?;
+    seed(dir, &mac, baseline)?;
     Ok(mac)
 }
 

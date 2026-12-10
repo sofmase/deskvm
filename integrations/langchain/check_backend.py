@@ -1,5 +1,7 @@
 """Run with a paired test client and the Deep Agents SDK installed."""
 import argparse
+import json
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -48,6 +50,27 @@ def check(client):
         assert copies[2].error == "file_not_found", copies[2]
         denied=workspace.upload_files([("/outside-workspace",b"denied")])
         assert denied[0].error == "invalid_path",denied
+        ask = AIMessage(content="",tool_calls=[dict(name="ask_human",args={"question":"Choose a layout"},id="ask-layout",type="tool_call")])
+        graph = create_deep_agent(model=ScriptedModel(responses=[ask]),backend=workspace,
+                                  middleware=[DeskVMToolCalls()],tools=[workspace.human_help_tool()],subagents=[])
+        history = graph.invoke({"messages":result["messages"]+[("user","Ask me about the layout.")]})["messages"]
+        assert isinstance(history[-1],ToolMessage) and history[-1].name=="ask_human"
+        waiting=json.loads(history[-1].content)
+        def owner(action, **kwargs):
+            payload=dict(action=action,session=workspace.id,**kwargs)
+            call=subprocess.run([client.binary,"workspace","owner"],input=json.dumps(payload),capture_output=True,text=True,check=True)
+            return json.loads(call.stdout)["result"]
+        human=owner("take",version=waiting["version"])
+        owner("exec",version=human["version"],operation="choose-layout",argv=["sh","-c","echo compact > layout"],timeout=10)
+        owner("return",version=human["version"],note="Use compact")
+        workspace,decision=workspace.await_decision(waiting["request"],timeout=3)
+        assert decision["data"]["note"]=="Use compact"
+        verify=AIMessage(content="",tool_calls=[dict(name="execute",args={"command":"cat layout"},id="read-layout",type="tool_call")])
+        graph=create_deep_agent(model=ScriptedModel(responses=[verify,AIMessage(content="Layout selected")]),
+                                backend=workspace,middleware=[DeskVMToolCalls()],subagents=[])
+        resumed=graph.invoke({"messages":history+[("user",decision["data"]["note"])]})["messages"]
+        assert "compact" in str(resumed[-2].content) and resumed[-2].tool_call_id=="read-layout"
+        print("PASS: graph yielded at ask_human, consumed the matching decision and resumed its conversation in the same guest.")
         print("PASS: real Deep Agents graph invoked write_file, read_file and execute in one Linux VM.")
         print("PASS: binary and empty files, chunked upload retry, missing file and invalid path.")
     finally:

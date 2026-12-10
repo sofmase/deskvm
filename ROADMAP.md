@@ -46,7 +46,7 @@ nothing the agent does as root inside can switch it off or route around it, and 
 tunnel down the guest has no internet. The goal: agents spawn sandboxes fast, drive them
 through an API, and run unattended because the blast radius is a disposable VM.
 
-The Mac library now pairs external harnesses with retained offline Debian VMs. The Deep Agents adapter routes file and shell operations into the guest. Workspace Activity supports a human taking and returning command control. The next demonstration should preserve the same interactive guest window through a transfer, import and export a reviewed project, and exercise a scoped network decision.
+The Mac library now pairs external harnesses with retained offline Debian VMs. The Deep Agents adapter routes file and shell operations into the guest. Workspace Activity supports a human taking and returning command control. Preview a Git revision or working tree, start two VMs from its approved baseline, and export a reviewed patch. On one Apple M5 with 24 GiB RAM, 20 cached launches reached useful command output in 3.49 s p50 and 3.63 s p95. In 20 paired launches both returned useful output in 3.64 s p50 and 4.07 s p95. The 256 KiB project had 64 files. The next demonstration should preserve the same graphical guest window through a transfer and exercise a scoped network decision.
 
 ### Holes to close before calling it a sandbox
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch
