@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
+  native status menu and center the icons beside the card labels in VM Controls.
 - `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
   installed applications from the macOS status item.
 - `done (2026-12-10)` **DMG command-line installation**: install the Terminal
@@ -428,6 +430,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
+  Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
+  The status item keeps its menu bar position with an autosave name. Within VM Controls
+  the three card icons sit next to their labels with room above and below. From the
+  compact DMG, verified all three native menu actions produced live Mac app windows,
+  the Terminal action still worked with the library closed, and VM Controls opened
+  from the status menu with visibly centered icons. All 21 Rust tests passed.
 - **Menu bar panel** (`153dbfc`): the status icon opens an AppKit popover with Debian
   shortcuts, a VM picker, power and mode controls, and installed guest apps. It shares
   the existing VMs menu's actions and keeps the VM list and status up to date while open.
