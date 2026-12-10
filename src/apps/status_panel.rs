@@ -15,6 +15,8 @@ struct Hud {
     panel: Retained<NSPanel>,
     title: Retained<NSTextField>,
     detail: Retained<NSTextField>,
+    spinner: Retained<NSProgressIndicator>,
+    button: Retained<NSButton>,
 }
 
 /// After the request is done: wait for the VM's new window (or give up quietly after 20 s).
@@ -22,6 +24,8 @@ struct Linger {
     vm: String,
     windows: usize,
     since: Instant,
+    /// The window arrived while another app had focus: offer Show until then.
+    ready: Option<Instant>,
 }
 
 struct ItemIvars {
@@ -47,13 +51,19 @@ define_class!(
     unsafe impl NSObjectProtocol for StatusItem {}
 
     impl StatusItem {
+        /// Cancel while Quick Launch works; Show once its window opened behind another app.
         #[unsafe(method(cancelQuickLaunch:))]
         fn cancel_quick_launch(&self, _sender: Option<&AnyObject>) {
-            MANAGER.with(|m| {
-                if let Some(m) = m.get() {
-                    m.cancel_quick_launch();
-                }
-            });
+            let ready = self.ivars().linger.borrow().as_ref().filter(|l| l.ready.is_some()).map(|l| l.vm.clone());
+            if let Some(vm) = ready {
+                front_newest(&vm, self.mtm());
+            } else {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.cancel_quick_launch();
+                    }
+                });
+            }
             self.hide_hud();
         }
     }
@@ -127,7 +137,7 @@ impl StatusItem {
             cancel.setFrame(rect(HUD_W - 84.0, 19.0, 70.0, 28.0));
             fx.addSubview(&cancel);
             panel.setContentView(Some(&fx));
-            Hud { panel, title, detail }
+            Hud { panel, title, detail, spinner, button: cancel }
         })
     }
 
@@ -161,23 +171,50 @@ impl StatusItem {
                 let names: Vec<&str> = apps.iter().map(|a| a.name()).collect();
                 *self.ivars().names.borrow_mut() = names.join(" and ");
             }
-            *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now() });
+            *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now(), ready: None });
             let secs = started.elapsed().as_secs();
             let step = quick_progress().unwrap_or_default();
             format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
         } else {
-            let done = match self.ivars().linger.borrow().as_ref() {
-                None => true,
-                Some(l) => window_count(&l.vm) > l.windows || l.since.elapsed() > Duration::from_secs(20)
-                    || !MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&l.vm))),
-            };
-            if done {
+            let app = NSApplication::sharedApplication(self.mtm());
+            let mut linger = self.ivars().linger.borrow_mut();
+            let Some(l) = linger.as_mut() else {
+                drop(linger);
                 self.hide_hud();
+                return;
+            };
+            let gone = !MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&l.vm)));
+            let arrived = window_count(&l.vm) > l.windows;
+            let done = match l.ready {
+                // Shown for 10 s, or until the user brings DeskVM forward some other way.
+                Some(t) => t.elapsed() > Duration::from_secs(10) || app.isActive(),
+                None if arrived && !app.isActive() => {
+                    l.ready = Some(Instant::now());
+                    false
+                }
+                None => arrived || gone || l.since.elapsed() > Duration::from_secs(20),
+            };
+            let ready = l.ready.is_some();
+            drop(linger);
+            if done || gone {
+                self.hide_hud();
+                return;
+            }
+            if ready {
+                let hud = self.hud();
+                hud.title.setStringValue(&ns(&format!("{} is open", self.ivars().names.borrow())));
+                hud.detail.setStringValue(&ns("Behind the app you are using"));
+                hud.spinner.setHidden(true);
+                hud.button.setTitle(&ns("Show"));
+                hud.button.setKeyEquivalent(&ns("\r"));
                 return;
             }
             "Opening the window…".to_string()
         };
         let hud = self.hud();
+        hud.spinner.setHidden(false);
+        hud.button.setTitle(&ns("Cancel"));
+        hud.button.setKeyEquivalent(&ns(""));
         hud.title.setStringValue(&ns(&format!("Opening {}", self.ivars().names.borrow())));
         hud.detail.setStringValue(&ns(&detail));
         if !hud.panel.isVisible() {
@@ -211,6 +248,16 @@ pub(super) fn install(mtm: MainThreadMarker, menus: &AppsMenu) {
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+/// A program was asked to open in a running VM: show "Opening NAME" until its window arrives.
+pub(super) fn expect_window(vm: &str, name: &str) {
+    ITEM.with(|cell| {
+        let Some(item) = cell.get() else { return };
+        *item.ivars().names.borrow_mut() = name.to_string();
+        *item.ivars().linger.borrow_mut() = Some(Linger { vm: vm.to_string(), windows: window_count(vm), since: Instant::now(), ready: None });
+        item.update_hud();
+    });
 }
 
 /// The progress window's two lines while it is on screen (for the control socket).

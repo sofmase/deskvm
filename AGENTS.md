@@ -471,6 +471,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   reconnected (90 s, then the alert). Debian's greetd `default_session` is now
   deskvm-session as the user (cloud-init), and `ops::ensure_autologin` fixes existing VMs
   once per run and restarts greetd only when agreety is what runs.
+- **Focus for opened programs + Open leaves Apps mode**: macOS (cooperative activation)
+  refuses `activate()` from an app the user is not using, so a window arriving seconds after a
+  menu click opened behind the terminal. `perform_action` now activates DeskVM at click time
+  for Launch/OpenApp/Quick; if the window still arrives while another app is active, the
+  progress window turns into "NAME is open · Behind the app you are using · Show" for 10 s
+  (Show = `front_newest`). Programs from the VM sections (recents/All Apps) also get the
+  progress window (`status_panel::expect_window`). Verified from the control socket (no user
+  click, so activation is refused): "Konsole is open — Behind the app you are using". The Show
+  click itself was not exercised from a tool. Second bug: the library's Open (and `start` on a
+  running VM) showed the desktop window while Apps mode stayed on, so every program opened
+  inside the VM also got a Mac window. `start_vm_with_desktop` now calls
+  `apps::show_desktop` (Desktop mode) in that case; verified a program launched in the guest
+  afterwards stayed inside it (0 Mac windows).
 - **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
   ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
   flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream

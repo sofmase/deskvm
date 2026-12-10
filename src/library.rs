@@ -2387,7 +2387,13 @@ impl Manager {
         if let Some(w) = existing {
             if !is_down(w.raw_state()) {
                 if show_desktop {
-                    w.show();
+                    if w.apps_mode() {
+                        // Showing the desktop is Desktop mode: in Apps mode every program
+                        // opened inside it would also get its own Mac window.
+                        apps::show_desktop(name, self.mtm());
+                    } else {
+                        w.show();
+                    }
                 }
                 return "already running".into();
             }

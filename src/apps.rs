@@ -1461,6 +1461,23 @@ pub(crate) fn test_close(name: &str, id: u32) -> String {
     })
 }
 
+/// Bring the VM's newest app window forward and give it focus (the progress window's Show).
+fn front_newest(name: &str, mtm: MainThreadMarker) {
+    let view = STATE.with(|s| {
+        let s = s.borrow();
+        let c = s.by_vm.get(name).and_then(|id| s.conns.get(id))?;
+        c.windows.iter().max_by_key(|(id, _)| **id).map(|(_, v)| v.clone())
+    });
+    if let Some(v) = view {
+        let w = v.window();
+        if w.isMiniaturized() {
+            w.deminiaturize(None);
+        }
+        w.makeKeyAndOrderFront(None);
+        NSApplication::sharedApplication(mtm).activate();
+    }
+}
+
 fn window_count(name: &str) -> usize {
     STATE.with(|s| {
         let s = s.borrow();
@@ -1539,6 +1556,11 @@ define_class!(
 );
 
 fn perform_action(action: Action, mtm: MainThreadMarker) {
+    // Opening a program: take focus now, while the click allows it. macOS refuses an app that
+    // asks seconds later, when the window arrives and the user is still in another app.
+    if matches!(action, Action::Launch(..) | Action::OpenApp(..) | Action::Quick(..)) {
+        NSApplication::sharedApplication(mtm).activate();
+    }
     match action {
         Action::Launch(vm, cmd) => {
             launch(&vm, &cmd);
@@ -1547,6 +1569,7 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
             recent::add(&vm, &name, &cmd);
             set_mode_inner(&vm, true, mtm, false);
             launch(&vm, &cmd);
+            status_panel::expect_window(&vm, &name);
         }
         Action::Quick(app, vm) => MANAGER.with(|m| {
             if let Some(m) = m.get() {
@@ -1958,6 +1981,11 @@ pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
 
 pub(crate) fn refresh_status_panel() {
     status_panel::refresh();
+}
+
+/// Leave Apps mode and show the VM's desktop window.
+pub(crate) fn show_desktop(vm: &str, mtm: MainThreadMarker) {
+    set_mode(vm, false, mtm);
 }
 
 pub(crate) fn hide_quick_progress() {
