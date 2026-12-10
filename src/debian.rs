@@ -1,12 +1,17 @@
 //! Prebuilt Debian image and the programs offered by Quick Launch.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-pub(crate) const IMAGE: &str = "deskvm-debian13-arm64.qcow2";
+const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quick-app.sh");
+
+pub(crate) const IMAGE: &str = "deskvm-debian13-base-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
-pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-1/deskvm-debian13-arm64.qcow2";
-pub(crate) const IMAGE_SHA256: &str = "cc9ef3316af8e6c2e7b24366338a0be1d1c26a00850a63b0a908dbd13c9f4fb3";
-pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (4, 6, 12);
+pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-2/deskvm-debian13-base-arm64.qcow2";
+pub(crate) const IMAGE_SHA256: &str = "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f";
+const IMAGE_SIZE: u64 = 408_223_744;
+// The base and standalone KWin session are lighter than the optional full Plasma desktop.
+pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
 
 /// greetd for DeskVM's Debian VMs: autologin into the session loop at boot; the stock text
 /// greeter stays the default session (greetd runs `default_session` as its greeter, so it
@@ -45,6 +50,7 @@ pub(crate) enum Plasma {
 }
 
 pub(crate) const PLASMA_STATS: &str = r#"
+if grep -qx 'debian-13-base' /etc/deskvm-template 2>/dev/null; then echo debian_base=1; fi
 if pgrep -x -u "$(id -u)" plasmashell >/dev/null; then
     echo plasma=running
 elif [ -f /var/lib/deskvm/plasma-installed ]; then
@@ -70,16 +76,34 @@ if [ -f /var/lib/deskvm/plasma-installed ]; then
     exit 0
 fi
 if ! systemctl is-active --quiet deskvm-plasma-install.service; then
+    sudo -n install -m 755 /dev/stdin /usr/local/sbin/deskvm-install-quick-app <<'DESKVM_QUICK_INSTALLER'
+{QUICK_INSTALLER}
+DESKVM_QUICK_INSTALLER
     sudo -n install -m 755 /dev/stdin /usr/local/sbin/deskvm-install-plasma <<'DESKVM_INSTALL_PLASMA'
 {installer}
 DESKVM_INSTALL_PLASMA
     sudo -n systemd-run --quiet --unit=deskvm-plasma-install --collect --property=Type=exec \
-        /usr/local/sbin/deskvm-install-plasma || systemctl is-active --quiet deskvm-plasma-install.service
+        /usr/local/sbin/deskvm-install-plasma "$(id -un)" || systemctl is-active --quiet deskvm-plasma-install.service
 fi
 echo 'Installing KDE Plasma in the background.'
 "#),
-        std::time::Duration::from_secs(15),
+        Duration::from_secs(15),
     )
+}
+
+/// Install only what the selected graphical app needs. Runs on a worker, never on AppKit.
+pub(crate) fn prepare_app(cfg: &crate::Config, app: App) -> Result<(), String> {
+    let script = format!(r#"set -e
+sudo -n cloud-init status --wait >/dev/null 2>&1 || true
+sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
+{QUICK_INSTALLER}
+DESKVM_QUICK_INSTALLER
+"#, app.id());
+    crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
+    if app == App::Craterline {
+        crate::ops::install_craterline(cfg)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn image() -> Result<PathBuf, String> {
@@ -95,80 +119,107 @@ pub(crate) fn have_image() -> bool {
 }
 
 /// The image, downloaded into ~/vms/.cache if it is not there yet. `progress` gets a line like
-/// "downloading Debian: 37% of 1.2 GB" about once a second. A cut download resumes.
+/// "downloading Debian: 37% of 408 MB" about once a second. A cut download resumes.
 pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
-    use std::process::{Command, Stdio};
     if let Ok(p) = image() {
         return Ok(p);
     }
     let cache = crate::vms_root().join(".cache");
-    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    // The library and CLI can both be creating a VM. Only one may write the partial download.
+    progress("preparing the Debian download");
+    let _lock = crate::template_disk::lock_cache(&cache.join("debian-template-download"))
+        .map_err(|e| format!("Could not lock the Debian template cache: {e}"))?;
+    if let Ok(p) = image() {
+        return Ok(p);
+    }
     let img = cache.join(IMAGE);
     let part = cache.join(format!("{IMAGE}.part"));
-    progress("downloading Debian (connecting)");
-    // The size, for the percentage (redirects: the last Content-Length is the file's).
-    let head = Command::new("curl").args(["-sIL", "--connect-timeout", "20", IMAGE_URL]).output().ok();
-    let total: u64 = head
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse().ok()))
-        .last()
-        .unwrap_or(0);
-    let mut child = Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "-C", "-", "-o"])
-        .arg(&part)
+    let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or_default();
+    if size > IMAGE_SIZE {
+        std::fs::remove_file(&part).map_err(|e| format!("Could not clear the invalid Debian download: {e}"))?;
+    }
+    if size != IMAGE_SIZE {
+        download(&part, &progress)?;
+    }
+    progress("checking the Debian image");
+    let out = std::process::Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(&part)
+        .output().map_err(|e| format!("Could not verify the Debian download: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Could not verify the Debian download: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    if String::from_utf8_lossy(&out.stdout).split_whitespace().next() != Some(IMAGE_SHA256) {
+        std::fs::remove_file(&part).map_err(|e| format!("Could not clear the invalid Debian download: {e}"))?;
+        return Err("The downloaded Debian image failed verification. Try downloading it again.".into());
+    }
+    std::fs::rename(&part, &img).map_err(|e| format!("Could not save the verified Debian image: {e}"))?;
+    Ok(img)
+}
+
+fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "--speed-time", "45",
+               "--speed-limit", "1", "-C", "-", "-o"])
+        .arg(part)
         .arg(IMAGE_URL)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("curl: {e}"))?;
-    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
     let status = loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             break st;
         }
-        let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if total > 0 {
-            progress(&format!("downloading Debian: {}% of {}", (got * 100 / total).min(99), gb(total)));
-        } else {
-            progress(&format!("downloading Debian: {}", gb(got)));
-        }
+        let got = std::fs::metadata(part).map(|m| m.len()).unwrap_or_default();
+        let percent = (got.min(IMAGE_SIZE) * 100 / IMAGE_SIZE).min(99);
+        let megabytes = (IMAGE_SIZE + 500_000) / 1_000_000;
+        progress(&format!("downloading Debian: {percent}% of {megabytes} MB"));
         std::thread::sleep(std::time::Duration::from_millis(700));
     };
     if !status.success() {
         let mut err = String::new();
         if let Some(mut e) = child.stderr.take() {
-            use std::io::Read;
             let _ = e.read_to_string(&mut err);
+        }
+        if matches!(status.code(), Some(33 | 36)) {
+            std::fs::remove_file(part).map_err(|e| format!("Could not reset the Debian download: {e}"))?;
+            return Err("The server could not resume the Debian download. Try again to start a fresh download.".into());
         }
         return Err(format!("Could not download the Debian image (try again; it resumes): {}", err.trim()));
     }
-    progress("checking the Debian image");
-    let out = Command::new("shasum").args(["-a", "256"]).arg(&part).output().map_err(|e| e.to_string())?;
-    let sum = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string();
-    if sum != IMAGE_SHA256 {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("The downloaded Debian image is damaged (checksum {sum}); try again."));
-    }
-    std::fs::rename(&part, &img).map_err(|e| e.to_string())?;
-    Ok(img)
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum App {
     Firefox,
     Terminal,
+    Dolphin,
     Craterline,
+    Desktop,
 }
 
 impl App {
+    pub(crate) const SHORTCUTS: [(Self, &'static str); 4] = [
+        (Self::Firefox, "globe"),
+        (Self::Terminal, "terminal"),
+        (Self::Dolphin, "folder"),
+        (Self::Craterline, "gamecontroller"),
+    ];
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        match name {
-            "firefox" => Some(Self::Firefox),
-            "terminal" => Some(Self::Terminal),
-            "craterline" => Some(Self::Craterline),
-            _ => None,
+        Self::SHORTCUTS.into_iter().map(|(app, _)| app).find(|app| app.id() == name)
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Firefox => "firefox",
+            Self::Terminal => "terminal",
+            Self::Dolphin => "dolphin",
+            Self::Craterline => "craterline",
+            Self::Desktop => "desktop",
         }
     }
 
@@ -176,15 +227,18 @@ impl App {
         match self {
             Self::Firefox => "Firefox",
             Self::Terminal => "Terminal",
+            Self::Dolphin => "Dolphin",
             Self::Craterline => "Craterline",
+            Self::Desktop => "Debian desktop",
         }
     }
 
-    pub(crate) fn command(self) -> &'static str {
+    pub(crate) fn command(self) -> Option<&'static str> {
         match self {
-            Self::Firefox => "firefox-esr --new-window about:blank",
-            Self::Terminal => "konsole --separate",
-            Self::Craterline => "craterline",
+            Self::Firefox => Some("firefox-esr --new-window about:blank"),
+            Self::Dolphin => Some("dolphin"),
+            Self::Craterline => Some("craterline"),
+            Self::Desktop | Self::Terminal => None,
         }
     }
 }

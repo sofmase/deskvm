@@ -3,9 +3,10 @@
 set -eu
 test -f /etc/deskvm-template
 test -x /usr/local/bin/deskvm-session
+/usr/local/sbin/deskvm-install-quick-app desktop "${1:?missing desktop user}"
 install -d /var/lib/deskvm
-exec 9>/var/lib/deskvm/plasma.lock
-flock -n 9
+exec 9>/var/lib/deskvm/apt.lock
+flock -w 300 9
 [ ! -e /var/lib/deskvm/plasma-installed ] || exit 0
 touch /var/lib/deskvm/plasma-attempted
 

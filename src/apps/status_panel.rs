@@ -210,10 +210,9 @@ impl StatusItem {
             }
             *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now(), ready: None });
             let secs = started.elapsed().as_secs();
-            let up = MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&vm)));
-            let preparing = PREPARING.lock().unwrap().contains_key(&vm);
-            // A booted Debian connects in about 10 s; 30 s without it means the desktop is stuck.
-            let stuck = up && !preparing && !connected(&vm) && secs >= 30;
+            let stuck = !connected(&vm) && MANAGER.with(|m| {
+                m.get().is_some_and(|m| m.is_up(&vm) && m.quick_session_stalled())
+            });
             self.ivars().stuck.set(stuck);
             let step = if stuck { format!("{vm}'s desktop is not answering") } else { quick_progress().unwrap_or_default() };
             format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)

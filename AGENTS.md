@@ -13,6 +13,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 5. Verify before you claim: build with `./build.sh`, run it, and check the result (control
    socket `snap` screenshots, `deskvm list`, SSH into the guest). Say what you did not verify.
 6. Never rebuild the guest's desktop session by restarting `sddm` (see Gotchas).
+7. Push completed changes to their working branch so other DeskVM agents can pull them.
 
 ## Coordination protocol (all agents: Claude, Codex, anyone else)
 
@@ -74,9 +75,6 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- MacBook Air session · `craterline-new-fields` · smaller Debian image and on-demand
-  Quick Launch packages · 2026-12-10 · fresh-VM validation and template upload in progress.
-
 ### Owner decisions
 - **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
   x11 and don't want x11").
@@ -84,6 +82,9 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   should be perfect and thats it"). Debian Quick Launch was later accepted.
 - **Debian template is downloaded on first Quick Launch, with progress, not bundled**
   ("it shouldn't be bundled... auto downloaded with progress indication", 2026-12-10).
+- **Debian Quick Launch starts from a base guest and provisions the selected app**
+  (2026-12-10). Terminal needs only SSH. The full KDE Plasma desktop is available
+  through the install action in Overview.
 - **The status menu is the one place to open programs with minimum clicks**: Quick
   Launch plus every running VM's apps; no separate "VM Controls" popover that repeats it
   (2026-12-10).
@@ -96,10 +97,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Commit email `udirom@gmail.com`; never the work address. No force pushes.
 
 ### Open questions for the owner
-- **KDE Plasma on Debian: default or opt-in?** On 2026-12-10 the owner asked "why it comes
-  without kde desktop?"; Plasma became the default (installed on first boot). At 21:57 the
-  MacBook Air session made it opt-in again ("keep Plasma optional") in
-  `craterline-new-fields`. Keep the default until he answers.
+_None currently._
 
 ## Architecture map
 
@@ -116,7 +114,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
-| `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary; `ops::ensure_games` installs or updates it in every VM over SSH (after cloud-init, apt or dnf for pygame), marker `/opt/craterline/.deskvm-version`. `games=0` in `vm.conf` turns it off. |
+| `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary. DeskVM installs it over SSH on the first Craterline launch in Debian and during the guest setup in Ubuntu and Fedora. It uses `/opt/craterline/.deskvm-version` to track updates. `games=0` in `vm.conf` turns it off. |
 | `games/craterline/craterline/net.py`, `online.py` | Online play: stdlib WebSocket client on a thread (`net.Connection`, RFC 6455 codec shared with the local relay); `online.Session` = lobby + "shooter decides" sync (snapshots, leader, dropouts, reconnect + `welcome` snapshot for rejoins, turn timer / away seats); the saved seat for Rejoin is `store.save_online` (`~/.local/share/craterline/online.json`). `scenes.OnlineScene` is the Play Online menu and lobby. |
 | `games/craterline/tools/` | `relay_local.py` (the relay in plain Python, same protocol, optional TLS), `online_test.py` (headless matches between game processes through a relay; needs pygame, so run it in a VM). |
 | `relay/` | Craterline relay: Cloudflare Worker + one Durable Object per game code (`src/index.js`, `wrangler.toml`, protocol tests in `test/`). Deploy steps and protocol: `relay/README.md`. |
@@ -145,6 +143,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
   HUD controls from the active font and verify text in the guest as well as on the Mac.
 
+- **Shared Git metadata**: the primary `work/deskvm` folder contains the Git database
+  for the linked worktrees. Keep it in place when clearing test builds and VMs.
+
 - **VM creation on stock macOS**: Apple's LibreSSL `openssl passwd` lacks `-6`. Generate guest
   password hashes in Rust. SHA-crypt salts are limited to 16 encoded characters, so supply 12
   random bytes to the encoder before hashing.
@@ -157,6 +158,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   interfaces. Keep the authorization for the helper in its installed `.desktop` file. The
   IPv4-only DeskVM links should set Debian Netplan's `accept-ra: false`; the DHCPv6 failure
   otherwise kept the static address from being applied and delayed startup by two minutes.
+  When installing graphics after SSH has started the user manager, reload its units and start the
+  PipeWire sockets before greetd. Otherwise the agent sees KWin but cannot create a capture stream.
 
 - **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
   systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
@@ -372,6 +375,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-10)` **Missing macOS menu bar icon in Dev 10**: port the compact
   post-launch status item and the bundle identifier verified in Dev 11. Dev 12
   includes these fixes and the production multiplayer relay. See Progress.
+- `done (2026-12-10)` **Debian Quick Launch installs apps on demand**:
+  boot the 408 MB base, open Terminal over SSH, and install the selected graphical app
+  in the same guest. KDE Plasma requires its own install action.
 - `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
@@ -422,7 +428,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   drag-to-Applications DMG with a SHA-256 checksum. The first prerelease, `v0.1.0`, was built
   locally because the initial hosted macOS job stayed queued.
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
-  (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
+  (Info.plist `io.github.sofmase.deskvm.identity-preview`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
   signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
   ~/Applications) and links `deskvm` into the first writable of /opt/homebrew/bin, /usr/local/bin,
   ~/.local/bin. deskvm-net is found next to the resolved executable (symlinks followed).
@@ -533,6 +539,60 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Merge Debian on-demand Quick Launch** (`47a3815`): integrate the validated 408 MB Debian
+  base with the production relay, current Craterline, and compact menu. Verify the published
+  asset digest against `src/debian.rs`. The combined build passed 21 Rust tests and DMG
+  verification, and showed Firefox, Terminal, Dolphin and Craterline in the native menu
+  on the MacBook Air, using an isolated VM root. Guest provisioning was verified in the
+  Debian session before integration. Full Plasma installation was not exercised.
+- **Debian Quick Launch on demand** (`21d6f20`, `0bdbb85`, `d518501`):
+  publish `debian-template-2` (408,223,744 bytes) after checking its upstream image
+  against Debian's SHA-512 and the result with `qemu-img check`. Resumed the public
+  download in DeskVM and verified its SHA-256. In an isolated VM, Terminal connected
+  before KWin or any graphical package was installed. On a fresh guest, Firefox
+  installed and opened as a Mac window with the PipeWire fix. In another isolated
+  guest, reopening Firefox left the APT log untouched and queued Dolphin and
+  Craterline both opened as Mac windows without installing Plasma. Verified the DMG,
+  SSH, control-socket window output and all 21 Rust tests. The optional full Plasma
+  installation was not run.
+- **Permanent MacBook Air status item identifier** (`a12fa14`): build DeskVM with
+  `io.github.sofmase.deskvm.identity-preview`. The login LaunchAgent continues to
+  open the app by path. Built and verified the 21,001,557-byte development DMG,
+  installed from it in `/Applications`, and quit the separate trial app. AppKit
+  reported a visible status item on the built-in display and recorded a native
+  menu open. Checked the Quick Launch entries and passed all 21 Rust tests.
+  No guest was started in this check. Apple notarization remains pending.
+- **MacBook Air status item identifier trial** (build `8636d19`): on macOS 26.6.2,
+  launch the same DeskVM app at the same temporary path with each bundle identifier
+  in turn, ad hoc signed in both cases and using empty, isolated VM roots. With the
+  original identifier macOS parked the status item off-screen. With the preview
+  identifier the icon appeared in the native menu bar, the menu-open counter advanced,
+  and the owner confirmed seeing it. The trial did not change the installed identity.
+- **MacBook Air status item investigation**: register the status item after AppKit
+  finishes launching, keep its width fixed, and place the progress panel beside the
+  menu bar if the item is off-screen. Add `panel inspect` for window placement and
+  native menu-open events. Verified a 20,998,330-byte signed development DMG and
+  21 Rust tests. A separate test identity received a visible menu bar window. The
+  installed app recorded a native menu-open event, but the owner still could not
+  see its icon. Both Apple Menu Bar entries for DeskVM were on. Keep the owner's
+  display configuration. Unregistered inactive test apps, moved 51 confirmed
+  temporary app and VM copies to the Trash, and relaunched only the installed
+  copy. macOS still parked its status-item window outside the built-in display.
+  Use a separate bundle identifier in temporary menu bar tests and remove those
+  test registrations after the check.
+- **Compact DMG, opt-in Plasma and library Quick Launch** (`8ce22ff`): integrate the
+  on-demand Debian template download with the latest bundled Craterline. Serialize
+  access to the partial download and verify it before use. Keep standalone KWin
+  until the owner chooses Install KDE Plasma, and open the same status menu from
+  Quick Launch next to New VM. Verified the 20,992,989-byte ad hoc DMG contains no
+  QCOW2. On a fresh Apple silicon VM root, ran Quick Launch from the status menu
+  and observed the library button's menu via accessibility. Downloaded and verified
+  all 1,248,722,944 bytes, opened Craterline at 144.6 s from the cold click and
+  checked its installed self-test. Firefox, Konsole and Dolphin also opened in Mac
+  windows. Debian showed the enabled optional Plasma button and had no Plasma
+  Desktop package. A second VM reused the download. Passed 21 Rust, 15 weapon and
+  four combat UI tests. Menu Bar settings allowed DeskVM on the owner's Mac.
+  The cause of the missing icon in the owner's menu bar remains unverified.
 - **Integrate tested DeskVM session work** (`d31e683`, `d2b712d`): land the Dev 12 menu bar
   and production relay with Craterline's maps, weapons, match rules, and shot log. Keep
   `main`'s Debian desktop default, session recovery, RAM and CPU defaults, and power fixes.

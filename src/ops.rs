@@ -144,6 +144,7 @@ pub(crate) struct GuestInfo {
     /// A desktop session (Plasma, GNOME) is running.
     pub(crate) desktop: bool,
     pub(crate) plasma: crate::debian::Plasma,
+    pub(crate) debian_base: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -222,6 +223,7 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
+            "debian_base" => g.debian_base = v == "1",
             "plasma" => {
                 use crate::debian::Plasma;
                 g.plasma = match v {
@@ -386,9 +388,27 @@ pub(crate) fn ensure_games(cfg: &Config) -> bool {
     };
     let cfg = cfg.clone();
     std::thread::spawn(move || {
-        let b64 = base64_encode(CRATERLINE);
-        let script = format!(
-            r#"set -e
+        match install_craterline(&cfg) {
+            Ok(()) => ready.store(true, Ordering::Release),
+            Err(e) => {
+                crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
+                let mut games = GAMES.lock().unwrap();
+                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
+                    games.remove(&cfg.name); // try again on the next pass
+                }
+            }
+        }
+    });
+    false
+}
+
+pub(crate) fn install_craterline(cfg: &Config) -> Result<(), String> {
+    let b64 = base64_encode(CRATERLINE);
+    let script = format!(
+        r#"set -e
+mkdir -p "$HOME/.cache"
+exec 9>"$HOME/.cache/deskvm-craterline.lock"
+flock -w 300 9
 want={v}
 [ -x /usr/local/bin/craterline ] && [ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
 sudo cloud-init status --wait >/dev/null 2>&1 || true
@@ -409,25 +429,13 @@ echo "$want" | sudo tee /opt/craterline/.deskvm-version >/dev/null
 rm -rf "$tmp"
 echo installed
 "#,
-            v = CRATERLINE_VERSION
-        );
-        match ssh_run(&cfg, &script, Duration::from_secs(1800)) {
-            Ok(out) => {
-                ready.store(true, Ordering::Release);
-                if out.contains("installed") {
-                    crate::vm_log(&cfg, "games: Craterline installed");
-                }
-            }
-            Err(e) => {
-                crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
-                let mut games = GAMES.lock().unwrap();
-                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
-                    games.remove(&cfg.name); // try again on the next pass
-                }
-            }
-        }
-    });
-    false
+        v = CRATERLINE_VERSION
+    );
+    let out = ssh_run(cfg, &script, Duration::from_secs(1800))?;
+    if out.contains("installed") {
+        crate::vm_log(cfg, "games: Craterline installed");
+    }
+    Ok(())
 }
 
 static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));
@@ -680,7 +688,7 @@ then
 {power_conf}DESKVM_POWER
   sudo -n systemctl reload systemd-logind && echo power
 fi
-if systemctl is-failed --quiet greetd || pgrep -x agreety >/dev/null; then
+if systemctl is-enabled --quiet greetd && {{ systemctl is-failed --quiet greetd || pgrep -x agreety >/dev/null; }}; then
   sudo -n rm -f /run/greetd.run
   sudo -n systemctl reset-failed greetd || true
   sudo -n systemctl restart greetd && echo restarted
@@ -696,28 +704,6 @@ fi
             DONE.lock().unwrap().remove(&cfg.name);
             crate::vm_log(cfg, &format!("greetd session check: {e}"));
         }
-    }
-}
-
-/// KDE Plasma is the default desktop for DeskVM's Debian VMs; the template stays compact, so it
-/// is installed in the background on first boot (once per run: a failure waits for the Overview's
-/// retry). Once installed it takes over at the next start, or right away when the VM is in Apps
-/// mode with no program open (nothing on screen to lose).
-fn ensure_plasma(cfg: &Config, state: crate::debian::Plasma) {
-    use crate::debian::Plasma;
-    static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    match state {
-        Plasma::Available if STARTED.lock().unwrap().insert(cfg.name.clone()) => {
-            match crate::debian::install_plasma(cfg) {
-                Ok(_) => crate::vm_log(cfg, "installing KDE Plasma (default desktop) in the background"),
-                Err(e) => crate::vm_log(cfg, &format!("KDE Plasma install did not start: {e}")),
-            }
-        }
-        Plasma::Restart => {
-            let name = cfg.name.clone();
-            dispatch2::DispatchQueue::main().exec_async(move || crate::apps::restart_into_plasma_if_idle(&name));
-        }
-        _ => {}
     }
 }
 
@@ -771,12 +757,11 @@ pub(crate) fn start_monitor() {
                         }
                     }
                     certs::ensure(&cfg);
-                    if cfg.games {
-                        ensure_games(&cfg);
-                    }
-                    ensure_apps(&cfg);
-                    if cfg.distro == "debian" {
-                        ensure_plasma(&cfg, info.plasma);
+                    if !info.debian_base {
+                        if cfg.games && cfg.distro != "debian" {
+                            ensure_games(&cfg);
+                        }
+                        ensure_apps(&cfg);
                     }
                 }
                 if !cfg.pending_hostname.is_empty() {

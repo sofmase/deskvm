@@ -52,31 +52,36 @@ IP and disk, and DeskVM assigns a local SSH port.
 
 ### Debian quick launch
 
-Click the **DeskVM icon on the right side of the macOS menu bar** for direct Firefox, Terminal and
-Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
-controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
+Click the **DeskVM icon on the right side of the macOS menu bar**, or **Quick Launch** next to
+**New VM** in the library. Both open the same menu with Firefox, Terminal, Dolphin and Craterline at the
+top. Each VM has its own **Controls** submenu, and running VMs have **All Apps**.
+You can also use **VMs → Quick Launch** from the app menu.
 
 If the icon is missing on macOS Tahoe, check **System Settings → Menu Bar → Allow in the Menu Bar**.
 In a reported case, macOS also hid DeskVM when its launching app's entry was switched off.
 The shortcuts are also available from the DeskVM window menu.
 
-Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
-**Open app** menu for its installed applications.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
-12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
-in a Mac window. **Show Desktop** reveals the guest desktop with an application launcher and
-shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
-earlier Debian templates in the background when their VMs are running.
+12-GB sparse disk. Creating the first Debian VM downloads a 408 MB base image to the local
+cache. Interrupted downloads resume and DeskVM verifies the image before use.
+
+**Terminal** opens an SSH session into the guest in macOS Terminal as soon as Debian is ready.
+On the first graphical launch, DeskVM installs the shared KWin Wayland session and the selected
+app's packages. Subsequent launches use the same guest and install only packages that are missing.
+**Show Desktop** in the VM's **Controls** also sets up the graphical session and opens the guest
+desktop. The progress panel reports setup and installation errors. Choose the app again to retry.
 
 For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
 **Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
 When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
 application menu, file manager and System Settings. Quick Launch is available in either session.
+Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
-The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
-DeskVM installs Craterline from the app bundle using dependencies already in the template.
+The base image includes SSH and deskvm-coherence. Firefox ESR and Dolphin come from Debian's
+package repositories. DeskVM installs Craterline from the app bundle and fetches its dependencies
+on the first launch.
 You can install additional Debian software with APT from the terminal.
-DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
+DeskVM caches `deskvm-debian13-base-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
 DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
 disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
@@ -89,16 +94,14 @@ Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.
 `plasma-wayland-protocols`. Run the builder as root on a build machine.
 
 ```sh
-sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-arm64.qcow2
+sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-base-arm64.qcow2
 ```
 
 The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
 filesystem with enough space for an 8 GiB disk if you need a different location.
-Rebuild the template when updating its Debian packages or the bundled guest helper. The app does
-not bundle it: Quick Launch downloads it the first time it is needed (progress in the menu bar
-and the status menu, resumable, sha256-checked) from the `debian-template-N` GitHub release
-named by `IMAGE_URL` in `src/debian.rs`. To ship a new image, publish it as a new
-`debian-template-N` release and update `IMAGE_URL` and `IMAGE_SHA256`.
+Rebuild the template when updating its Debian packages or the bundled guest helper.
+Publish each reworked image as a new `debian-template-N` release and update
+`IMAGE_URL`, `IMAGE_SIZE` and `IMAGE_SHA256` in `src/debian.rs`.
 
 ### Craterline
 
@@ -156,7 +159,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 ```
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
-deskvm quick-app firefox|terminal|craterline  open a Debian app in a Mac window
+deskvm quick-app firefox|terminal|dolphin|craterline  open a Debian app on the Mac
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID

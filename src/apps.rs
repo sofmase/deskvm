@@ -1602,6 +1602,14 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
             }
         }
         Action::Show(vm) => {
+            if !connected(&vm) && Config::load(&vm).is_ok_and(|cfg| cfg.distro == "debian") {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.open_quick_app_from_menu(debian::App::Desktop, Some(&vm));
+                    }
+                });
+                return;
+            }
             let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
             if let Some(w) = w {
                 if w.apps_mode() {
@@ -1723,7 +1731,7 @@ impl AppsMenu {
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
         shortcuts.setAutoenablesItems(false);
-        for app in [debian::App::Firefox, debian::App::Terminal, debian::App::Craterline] {
+        for (app, _) in debian::App::SHORTCUTS {
             self.item(&shortcuts, app.name(), Some(Action::Quick(app, None)));
         }
         quick.setSubmenu(Some(&shortcuts));
@@ -1754,7 +1762,9 @@ impl AppsMenu {
                 continue;
             };
             let up = connected(vm);
-            self.item(menu, &format!("● {vm} — {}", if apps_mode { "Apps mode" } else { "Desktop mode" }), None);
+            let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
+            let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop mode" };
+            self.item(menu, &format!("● {vm} — {mode}"), None);
             self.item(menu, if apps_mode { "Show Desktop   ⌃⌘C" } else { "Show Desktop" }, Some(if apps_mode {
                 Action::Mode(vm.clone(), false)
             } else {
@@ -1763,7 +1773,7 @@ impl AppsMenu {
             if !apps_mode {
                 if up {
                     self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
-                } else {
+                } else if !base_ready {
                     self.item(menu, "Apps mode: waiting for the guest helper", None);
                 }
             }
@@ -1822,7 +1832,7 @@ impl AppsMenu {
             let item = self.item(menu, &library::capitalize(&progress), None);
             symbol(&item, "arrow.down.circle");
         }
-        for (app, icon) in [(debian::App::Firefox, "globe"), (debian::App::Terminal, "terminal"), (debian::App::Craterline, "gamecontroller")] {
+        for (app, icon) in debian::App::SHORTCUTS {
             let item = self.item(menu, app.name(), Some(Action::Quick(app, None)));
             symbol(&item, icon);
         }
@@ -1860,12 +1870,14 @@ impl AppsMenu {
                 controls.setSubmenu(Some(&sub));
                 continue;
             };
-            let mode = if apps_mode { "Apps mode" } else { "Desktop" };
+            let up = connected(vm);
+            let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
+            let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop" };
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {mode}")), mtm));
-            if !connected(vm) {
+            if !up && !base_ready {
                 let item = self.item(menu, "Starting…", None);
                 symbol(&item, "hourglass");
-            } else {
+            } else if up {
                 refresh_installed(vm);
                 let installed = INSTALLED.lock().unwrap().get(vm).map(|(_, a)| a.clone());
                 for (name, cmd) in recent::list(vm).into_iter().take(6) {
@@ -2037,37 +2049,12 @@ pub(crate) fn resume_pending(mtm: MainThreadMarker) {
     }
 }
 
-/// KDE Plasma finished installing: restart now if nothing is on screen (Apps mode, no windows,
-/// no Quick Launch waiting), else leave it for the next start.
-pub(crate) fn restart_into_plasma_if_idle(vm: &str) {
-    let busy = MANAGER.with(|m| m.get().is_none_or(|m| m.quick_launch_vm().is_some() || !m.is_up(vm)));
-    if busy || !vm_apps_mode(vm) || !connected(vm) || window_count(vm) != 0 {
-        return;
-    }
-    MANAGER.with(|m| {
-        if let Some(m) = m.get() {
-            if let Ok(cfg) = Config::load(vm) {
-                crate::vm_log(&cfg, "KDE Plasma installed: restarting into it (Apps mode, no windows open)");
-            }
-            m.restart_vm(vm);
-        }
-    });
-}
-
 /// What Quick Launch is doing right now ("downloading Debian: 37% of 1.2 GB"), while it is.
 pub(crate) fn quick_progress() -> Option<String> {
     let vm = MANAGER.with(|m| m.get().and_then(|m| m.quick_launch_vm()))?;
     let preparing = PREPARING.lock().unwrap().get(&vm).cloned();
-    let apps = MANAGER.with(|m| m.get().map(|m| m.quick_launch_apps()).unwrap_or_default());
-    Some(preparing.unwrap_or_else(|| {
-        if !connected(&vm) {
-            format!("starting {vm}")
-        } else if apps == [debian::App::Craterline] {
-            "preparing the game".into()
-        } else {
-            format!("opening in {vm}")
-        }
-    }))
+    let app_progress = || MANAGER.with(|m| m.get().and_then(|m| m.quick_app_progress()));
+    Some(preparing.or_else(app_progress).unwrap_or_else(|| format!("starting {vm}")))
 }
 
 pub(crate) fn test_status_panel(kind: &str, title: &str) -> String {
@@ -2083,15 +2070,14 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
     set_mode_inner(vm, apps_mode, mtm, true);
 }
 
-pub(crate) fn quick_launch(vm: &str, apps: &[debian::App], mtm: MainThreadMarker) {
-    set_mode_inner(vm, true, mtm, false);
-    for app in apps {
-        launch(vm, app.command());
-    }
-    // Keep the progress window up until the window arrives (or say it opened behind).
-    let names: Vec<&str> = apps.iter().map(|a| a.name()).collect();
-    if !names.is_empty() {
-        status_panel::expect_window(vm, &names.join(" and "));
+pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
+    if let Some(command) = app.command() {
+        set_mode_inner(vm, true, mtm, false);
+        launch(vm, command);
+        status_panel::expect_window(vm, app.name());
+    } else if app == debian::App::Desktop {
+        show_desktop(vm, mtm);
+        hide_quick_progress();
     }
 }
 
@@ -2238,6 +2224,14 @@ pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
 pub(crate) fn dump_quick_menu(mtm: MainThreadMarker) -> String {
     let hud = status_panel::progress_text().map(|t| format!("[progress window] {t}\n")).unwrap_or_default();
     hud + &dump_menu_of(mtm, true)
+}
+
+/// The library button offers the full status menu even when macOS hides its menu bar item.
+pub(crate) fn open_quick_menu(anchor: &NSButton) {
+    let Some(target) = MENU.with(|stored| stored.get().cloned()) else { return };
+    let menu = NSMenu::new(anchor.mtm());
+    target.fill_quick(&menu);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, 0.0), Some(anchor));
 }
 
 fn dump_menu_of(mtm: MainThreadMarker, quick: bool) -> String {
