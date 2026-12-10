@@ -381,6 +381,17 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+### 2026-12-10
+- **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
+  ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
+  flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream
+  stays for the cursor only, and its 1x cursor is pixel-doubled to the host scale. Xwayland
+  windows get their content rect from `xwininfo` (5.27 scripts report the whole frame).
+  Verified on an Ubuntu test VM (deleted): Konsole sharp at 2x with the right content rect,
+  xterm rect right; idle KWin ~1%; `top -d 0.1` in Konsole: KWin ~150% in Apps mode vs ~45% in
+  Desktop mode (each change is a full 2x window capture; Plasma 6 needs no captures, ~76% both).
+  1x Mac screen: cursor 32 px box at 1x as expected.
+
 ### 2026-12-09
 - **Apps mode: open menus no longer change their window's picture.** KWin draws a window's
   popups into its stream, which grows to hold them (Firefox ☰ menu: 1280x843 → 1280x902), and
