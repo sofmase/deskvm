@@ -282,6 +282,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-10)` **MacBook Air status item**: reproduce the missing menu
+  bar icon on the built-in display and verify how the native status menu opens.
 - `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
   download the Debian template on demand, keep Plasma optional and Craterline bundled,
   and expose the status menu from the library window.
@@ -446,6 +448,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **MacBook Air status item investigation**: register the status item after AppKit
+  finishes launching, keep its width fixed, and place the progress panel beside the
+  menu bar if the item is off-screen. Add `panel inspect` for window placement and
+  native menu-open events. Verified a 20,998,330-byte signed development DMG and
+  21 Rust tests. A separate test identity received a visible menu bar window. The
+  installed app recorded a native menu-open event, but the owner still could not
+  see its icon. Both Apple Menu Bar entries for DeskVM were on. Keep the owner's
+  display configuration while investigating stale test-app registrations.
 - **Compact DMG, opt-in Plasma and library Quick Launch** (`8ce22ff`): integrate the
   on-demand Debian template download with the latest bundled Craterline. Serialize
   access to the partial download and verify it before use. Keep standalone KWin

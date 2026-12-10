@@ -112,6 +112,12 @@ define_class!(
     }
 
     unsafe impl NSApplicationDelegate for Manager {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            // Register the item once AppKit has connected to the macOS menu bar.
+            apps::install_status_item(self.mtm());
+        }
+
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             if self.live_vms().is_empty() {

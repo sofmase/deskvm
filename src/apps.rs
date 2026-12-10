@@ -1540,6 +1540,13 @@ define_class!(
                 self.fill(menu);
             }
         }
+
+        #[unsafe(method(menuWillOpen:))]
+        fn menu_will_open(&self, menu: &NSMenu) {
+            if menu.title().to_string() == STATUS_MENU {
+                status_panel::record_open();
+            }
+        }
     }
 
     impl AppsMenu {
@@ -1967,7 +1974,7 @@ mod recent {
     }
 }
 
-/// Install the application's VMs menu and the status item in the macOS menu bar.
+/// Install the application's VMs menu.
 pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     let target = AppsMenu::new(mtm);
     let top = NSMenuItem::new(mtm);
@@ -1975,8 +1982,15 @@ pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     top.setSubmenu(Some(&menu));
     bar.addItem(&top);
-    let _ = MENU.with(|stored| stored.set(target.clone()));
-    status_panel::install(mtm, &target);
+    let _ = MENU.with(|stored| stored.set(target));
+}
+
+pub(crate) fn install_status_item(mtm: MainThreadMarker) {
+    MENU.with(|stored| {
+        if let Some(target) = stored.get() {
+            status_panel::install(mtm, target);
+        }
+    });
 }
 
 pub(crate) fn refresh_status_panel() {
@@ -2040,6 +2054,9 @@ pub(crate) fn quick_progress() -> Option<String> {
 }
 
 pub(crate) fn test_status_panel(kind: &str, title: &str) -> String {
+    if kind == "inspect" {
+        return status_panel::diagnostics();
+    }
     if status_panel::test_action(kind, title) { "ok\n" } else { "panel control unavailable\n" }.into()
 }
 
