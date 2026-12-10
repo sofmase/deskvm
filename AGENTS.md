@@ -384,6 +384,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
 - `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
 - `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
   Chrome keyring and preserve the guest's standard Chrome profile.
@@ -563,8 +564,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Retained external-harness workspaces** (`512c5b3`). A Deep Agents graph wrote and read a file and ran a shell command in a single offline Debian guest. Verified chunked binary file replay, authenticated two-conversation routing, privacy of human command output, active writer cancellation including a detached child, stale control rejection in both directions, continued execution in a second VM, broker restart with an unknown operation outcome, expiry, and native Activity rendering. 26 Rust tests passed. The deterministic model fixture exercised real SDK tools. Same-window graphical handoff and destination grants remain open.
 - **Disposable workspace tool and fork experiment** (`49242b4`). The Mac-side CLI and LangChain adapter run one command in a clean Debian guest over vsock. Two concurrent calls returned Linux aarch64, distinct invocation IDs, separate disk writes, separate stderr and the original exit statuses. Timed-out and missing commands cleaned up their disks. Checked 25 Rust tests. The same-identity warm copy retained the fixture PID and boot ID. VZ failed restore with a fresh machine identity. Keep independent workspaces on the disk path.
 - **Personal VM resume recovery** (`5b93a1d`). Failed restores preserve saved memory and defer a disk boot to a user choice. A live mismatched-identity fixture kept its saved-state checksum and its disk and EFI timestamps. The isolated library stayed responsive and then resumed a healthy VM with its original boot ID and in-memory marker. A filesystem test covered failed and successful preservation. The native recovery dialog buttons still need an end-to-end UI check.
+- **Sharp browsers on the lightweight desktop** (Dev 19): the standalone KWin session ran
+  at 1× when Qt Wayland was missing, even if DeskVM requested 2×. Include the Qt plugin in
+  `debian-template-4` and install it on demand for older images. Apply display settings
+  in the live Wayland session as soon as the plugin is available. Verified a fresh 2× boot
+  before any app installation, Firefox at 1280×961 points with a 2560×1922 surface, and
+  Chrome at 1018×961 points with a 2036×1922 surface. Verified the image checksum and
+  `qemu-img check`, and passed 21 Rust tests.
 - **Debian desktop template** (Dev 18): ship the graphical session and Craterline's
   dependencies in the separately downloaded `debian-template-3` image (895,156,224 bytes).
   A new VM boots into the lightweight Wayland desktop. Quick Launch uses 4 CPUs and

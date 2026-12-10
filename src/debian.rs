@@ -15,10 +15,10 @@ struct Template {
 }
 
 const DESKTOP: Template = Template {
-    file: "deskvm-debian13-desktop-arm64.qcow2",
-    url: "https://github.com/sofmase/deskvm/releases/download/debian-template-3/deskvm-debian13-desktop-arm64.qcow2",
-    sha256: "cd49552a5919edb2e0cbb51892d360ea0416119000e76e5d418901759b65be91",
-    bytes: 895_156_224,
+    file: "deskvm-debian13-desktop-v2-arm64.qcow2",
+    url: "https://github.com/sofmase/deskvm/releases/download/debian-template-4/deskvm-debian13-desktop-v2-arm64.qcow2",
+    sha256: "2e2758ad55d98004c1afa05fd4fcd56676d689bbe1236f7277e9e0b6bcd7da0b",
+    bytes: 895_942_656,
 };
 const COMMAND_LINE: Template = Template {
     file: "deskvm-debian13-base-arm64.qcow2",
@@ -115,7 +115,13 @@ sudo -n cloud-init status --wait >/dev/null 2>&1 || true
 sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
 {QUICK_INSTALLER}
 DESKVM_QUICK_INSTALLER
-"#, app.id());
+# An older image can start KWin before Qt Wayland is installed. Fit the live display
+# as soon as the package is available, using the environment of the graphical session.
+if systemctl --user is-active --quiet deskvm-coherence.service; then
+    systemd-run --user --quiet --wait --pipe -p RuntimeMaxSec=5s /bin/sh -s -- --once <<'DESKVM_DISPLAY' || true
+{display}DESKVM_DISPLAY
+fi
+"#, app.id(), display = crate::DISPLAY_SCRIPT);
     crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
     match app {
         App::Chrome => prepare_chrome(cfg),

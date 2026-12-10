@@ -438,8 +438,8 @@ fn indent(t: &str) -> String {
 pub(crate) const DISPLAY_SCRIPT: &str = r#"#!/bin/sh
 # deskvm (Plasma on Wayland): use deskvm's display scale, and switch to the display's
 # preferred mode (the deskvm window's size) whenever deskvm resizes it.
-k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
 fit() {
+  k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
   settings=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json, sys
 from pathlib import Path
 
@@ -466,10 +466,14 @@ for output in json.load(sys.stdin).get("outputs", []):
             print(f"output.{name}.mode.{preferred[0]}")
         if scale != output.get("scale"):
             print(f"output.{name}.scale.{scale:g}")
-        break' "$k" 2>/dev/null)
+        break' "$k" 2>/dev/null) || return 1
   # Each setting is one argument, with no paths or other user data.
   [ -z "$settings" ] || kscreen-doctor $settings >/dev/null 2>&1
 }
+if [ "${1:-}" = --once ]; then
+  fit
+  exit $?
+fi
 # Apply as soon as KWin offers the output, then catch mode changes as login settles.
 for delay in 0 0.3 0.7 1 2; do
   sleep "$delay"
