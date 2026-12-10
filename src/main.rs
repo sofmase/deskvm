@@ -2205,7 +2205,7 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
         manager.start_vm(&n);
     }
     if let Some(app) = quick {
-        manager.open_quick_app_from_menu(app);
+        manager.open_quick_app_from_menu(app, None);
     }
     for n in login::autostart_vms() {
         if !manager.is_up(&n) {
