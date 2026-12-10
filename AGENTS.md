@@ -514,6 +514,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `tools/restart.sh` waits for `stopped|suspended` (a saved VM reports `suspended`). An old
   instance blocked in an NSAlert (`runModal`) cannot quit (the quit is a default-mode
   performSelector); suspend its VMs over the socket, then SIGTERM it.
+- **Debian with Plasma: 3 GB was too little, and Shut Down/Restart did nothing**: with Plasma
+  (default since 2026-12-10) plus three Firefox windows the 3 GB guest had 87 MB free and
+  Firefox froze. Quick Launch VMs are now 4 CPUs / 6 GB (`debian::QUICK_RESOURCES`); the
+  owner's VM was raised the same way. Plasma takes logind's power-key inhibitor and ignores the
+  key, so the VM's power button (DeskVM's Shut Down and Restart) was a no-op;
+  `debian::POWER_KEY_CONF` (`HandlePowerKey=poweroff`, `PowerKeyIgnoreInhibited=yes`) is written
+  by install-plasma.sh and by `ops::ensure_autologin` for existing VMs, then
+  `systemctl reload systemd-logind`. Verified: after the drop-in, Controls › Restart rebooted
+  the owner's VM into 4 CPUs / 5.9 GB with Plasma and the session loop.
 - **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
   ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
   flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream

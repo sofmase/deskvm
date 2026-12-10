@@ -671,15 +671,26 @@ then
 {config}DESKVM_GREETD
   echo fixed
 fi
+power=/etc/systemd/logind.conf.d/deskvm-power.conf
+if ! cmp -s "$power" - <<'DESKVM_POWER'
+{power_conf}DESKVM_POWER
+then
+  sudo -n install -d /etc/systemd/logind.conf.d
+  sudo -n install -m 644 /dev/stdin "$power" <<'DESKVM_POWER'
+{power_conf}DESKVM_POWER
+  sudo -n systemctl reload systemd-logind && echo power
+fi
 if systemctl is-failed --quiet greetd || pgrep -x agreety >/dev/null; then
   sudo -n rm -f /run/greetd.run
   sudo -n systemctl reset-failed greetd || true
   sudo -n systemctl restart greetd && echo restarted
 fi
-"#, loop_path = crate::debian::SESSION_LOOP_PATH, session_loop = crate::debian::SESSION_LOOP);
+"#, loop_path = crate::debian::SESSION_LOOP_PATH, session_loop = crate::debian::SESSION_LOOP,
+        power_conf = crate::debian::POWER_KEY_CONF);
     match ssh_run(cfg, &script, Duration::from_secs(20)) {
         Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had stopped: started it again"),
         Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: the session now starts again after a logout"),
+        Ok(out) if out.contains("power") => crate::vm_log(cfg, "Shut Down and Restart now work with Plasma (logind takes the power key)"),
         Ok(_) => {}
         Err(e) => {
             DONE.lock().unwrap().remove(&cfg.name);

@@ -6,7 +6,7 @@ pub(crate) const IMAGE: &str = "deskvm-debian13-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
 pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-1/deskvm-debian13-arm64.qcow2";
 pub(crate) const IMAGE_SHA256: &str = "cc9ef3316af8e6c2e7b24366338a0be1d1c26a00850a63b0a908dbd13c9f4fb3";
-pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
+pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (4, 6, 12);
 
 /// greetd for DeskVM's Debian VMs: autologin into the session loop at boot; the stock text
 /// greeter stays the default session (greetd runs `default_session` as its greeter, so it
@@ -14,6 +14,11 @@ pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
 pub(crate) fn greetd_config(user: &str) -> String {
     format!("[terminal]\nvt = 7\n[default_session]\ncommand = \"/usr/sbin/agreety --cmd {SESSION_LOOP_PATH}\"\nuser = \"_greetd\"\n[initial_session]\ncommand = \"{SESSION_LOOP_PATH}\"\nuser = \"{user}\"\n")
 }
+
+/// Plasma takes logind's power-key inhibitor and then ignores the key, so DeskVM's Shut Down and
+/// Restart (the VM's power button) did nothing on Debian once Plasma was installed. With this
+/// logind takes the key regardless (same as the Ubuntu and Fedora cloud-init file).
+pub(crate) const POWER_KEY_CONF: &str = "# deskvm: Shut down / Restart in deskvm (the VM power button) powers off.\n[Login]\nHandlePowerKey=poweroff\nPowerKeyIgnoreInhibited=yes\n";
 
 pub(crate) const SESSION_LOOP_PATH: &str = "/usr/local/bin/deskvm-session-loop";
 

@@ -16,6 +16,17 @@ apt-get -q -y --no-install-recommends -o Acquire::Retries=3 -o DPkg::Lock::Timeo
     kscreen plasma-pa powerdevil polkit-kde-agent-1
 test -x /usr/bin/startplasma-wayland
 
+# Plasma takes logind's power-key inhibitor and then ignores the key: DeskVM's Shut Down and
+# Restart press the VM's power button, so let logind take it.
+install -d /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/deskvm-power.conf <<'DESKVM_POWER'
+# deskvm: Shut down / Restart in deskvm (the VM power button) powers off.
+[Login]
+HandlePowerKey=poweroff
+PowerKeyIgnoreInhibited=yes
+DESKVM_POWER
+systemctl reload systemd-logind || true
+
 # Keep greetd's existing autologin and the original small session as a fallback.
 install -d /etc/xdg/autostart
 for service in deskvm-desktop deskvm-background waybar; do
