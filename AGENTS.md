@@ -287,7 +287,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### App
 - `in progress (2026-12-10)` **MacBook Air status item**: reproduce the missing menu
-  bar icon on the built-in display and verify how the native status menu opens.
+  bar icon on the built-in display. The identifier comparison reproduced the issue
+  and found a working preview. Any permanent identifier migration is a separate decision.
 - `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
   download the Debian template on demand, keep Plasma optional and Craterline bundled,
   and expose the status menu from the library window.
@@ -452,6 +453,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **MacBook Air status item identifier trial** (build `8636d19`): on macOS 26.6.2,
+  launch the same DeskVM app at the same temporary path with each bundle identifier
+  in turn, ad hoc signed in both cases and using empty, isolated VM roots. With the
+  original identifier macOS parked the status item off-screen. With the preview
+  identifier the icon appeared in the native menu bar, the menu-open counter advanced,
+  and the owner confirmed seeing it. The trial did not change the installed identity.
 - **MacBook Air status item investigation**: register the status item after AppKit
   finishes launching, keep its width fixed, and place the progress panel beside the
   menu bar if the item is off-screen. Add `panel inspect` for window placement and
