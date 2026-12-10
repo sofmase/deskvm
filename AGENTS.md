@@ -13,7 +13,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 5. Verify before you claim: build with `./build.sh`, run it, and check the result (control
    socket `snap` screenshots, `deskvm list`, SSH into the guest). Say what you did not verify.
 6. Never rebuild the guest's desktop session by restarting `sddm` (see Gotchas).
-7. Push completed changes to their working branch so other DeskVM agents can pull them.
+7. Push completed changes to `main` and publish the verified macOS DMG from that commit.
 
 ## Coordination protocol (all agents: Claude, Codex, anyone else)
 
@@ -26,17 +26,15 @@ habit of your own tooling.
 **Branches and `main`**
 1. `main` is the only integration branch and the only source for releases and tags. The
    owner runs what is on `main`, so finished work belongs on `main` the same day.
-2. Start every session with `git fetch --all --prune`, then list remote branches that are not
-   in `main`:
-   `for b in $(git for-each-ref refs/remotes/origin --format='%(refname:short)' | grep -v -e HEAD -e 'origin/main$'); do echo "$b $(git rev-list --count main..$b)"; done`.
-   Any branch with commits ahead belongs to someone: read it before you touch the same area.
-3. Work on a short-lived branch named `<agent>/<topic>` (`codex/craterline-relay`,
-   `claude/status-menu`) or directly on `main` for small changes. Before every push:
-   `git fetch`, then rebase on `origin/main` (or merge it in), build, and run `cargo test --release`.
-   Never force-push (blocked by org policy on the owner's Mac anyway).
-4. Land your branch on `main` as soon as it is verified. A branch that is done but not on
-   `main` is not done. If you stop before landing it, add it under **Working now** with
-   what is missing.
+2. Start every session with `git fetch --all --prune`, switch to `main` and fast-forward it
+   from `origin/main`. Check other sessions' outstanding work before editing shared areas.
+3. Work directly on current `main`. Fetch again before pushing, integrate concurrent
+   updates and rerun the affected tests. Run `cargo test --release` and use a normal push.
+4. A completed change must land on GitHub `main` in the same session and get a new macOS
+   Apple silicon DMG. Build from the exact `main` commit with `./tools/package-dmg.sh`,
+   verify the image, and publish it and its SHA-256 in a new GitHub release tagged to that
+   commit. Verify the public assets and share the release link. Coordinate the next tag
+   across sessions. Record any blocker under **Working now**.
 5. Merging someone else's branch: do it when it merges cleanly and does not contradict an
    entry under **Owner decisions**. If it conflicts with a decision, or the conflict is a
    product choice rather than mechanics, stop and ask the owner; do not pick a side yourself.
@@ -94,6 +92,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   (2026-12-10).
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
+- **Work from current `main` and publish a DMG after each completed change** (2026-12-10).
 - Commit email `udirom@gmail.com`; never the work address. No force pushes.
 
 ### Open questions for the owner
@@ -372,6 +371,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Craterline tank destruction**: three distinct animated blast
+  patterns with earth, metal, sparks, and smoke. Online results show missing wreck effects
+  once even when the local replay misses an elimination.
 - `done (2026-12-10)` **Missing macOS menu bar icon in Dev 10**: port the compact
   post-launch status item and the bundle identifier verified in Dev 11. Dev 12
   includes these fixes and the production multiplayer relay. See Progress.
@@ -537,6 +539,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+### 2026-12-11
+- **Craterline destruction and release workflow**: the original Scorched Earth developer's
+  FAQ documents multiple ways to die in releases 1.1 and 1.2. Add original rupture, fountain,
+  and staggered blast effects with palette-sampled dirt and rotating fragments. The existing
+  chain blast still carves terrain and does damage. Cosmetic randomness is separate from
+  battle state, and online snapshots do not replay old wrecks. The owner requested current
+  `main` as the work baseline and a verified GitHub DMG after each completed change.
+  Verified 21 Rust tests, 15 weapon tests, seven combat UI tests, offline self-test, a rendered
+  crater for each style, and local and live multiplayer including rejoin. Packaged for Dev 13.
 
 ### 2026-12-10
 - **Merge Debian on-demand Quick Launch** (`47a3815`): integrate the validated 408 MB Debian
