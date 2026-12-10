@@ -3,7 +3,7 @@
 set -eu
 test -f /etc/deskvm-template
 test -x /usr/local/bin/deskvm-session
-/usr/local/sbin/deskvm-install-quick-app desktop
+/usr/local/sbin/deskvm-install-quick-app desktop "${1:?missing desktop user}"
 install -d /var/lib/deskvm
 exec 9>/var/lib/deskvm/apt.lock
 flock -w 300 9

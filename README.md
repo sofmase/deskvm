@@ -154,7 +154,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 ```
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
-deskvm quick-app firefox|terminal|craterline  open a Debian app in a Mac window
+deskvm quick-app firefox|terminal|dolphin|craterline  open a Debian app on the Mac
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID

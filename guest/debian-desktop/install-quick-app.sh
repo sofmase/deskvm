@@ -42,6 +42,13 @@ fi
 
 test -r "$screencast"
 if grep -qx 'debian-13-base' /etc/deskvm-template; then
+    # The SSH login has already started the user manager. Load and activate the
+    # units installed since that login so the first Wayland session can capture windows.
+    user_manager="${2:?missing desktop user}@.host"
+    if ! systemctl --user --machine="$user_manager" is-active --quiet pipewire.socket; then
+        systemctl --user --machine="$user_manager" daemon-reload
+        systemctl --user --machine="$user_manager" start pipewire.socket pipewire-pulse.socket wireplumber.service
+    fi
     # The base image boots with SSH and a console. Start Wayland only when requested.
     if ! systemctl is-enabled --quiet greetd.service; then
         systemctl set-default graphical.target

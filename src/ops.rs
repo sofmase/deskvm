@@ -758,7 +758,7 @@ pub(crate) fn start_monitor() {
                     }
                     certs::ensure(&cfg);
                     if !info.debian_base {
-                        if cfg.games {
+                        if cfg.games && cfg.distro != "debian" {
                             ensure_games(&cfg);
                         }
                         ensure_apps(&cfg);

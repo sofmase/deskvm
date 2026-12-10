@@ -83,7 +83,7 @@ DESKVM_QUICK_INSTALLER
 {installer}
 DESKVM_INSTALL_PLASMA
     sudo -n systemd-run --quiet --unit=deskvm-plasma-install --collect --property=Type=exec \
-        /usr/local/sbin/deskvm-install-plasma || systemctl is-active --quiet deskvm-plasma-install.service
+        /usr/local/sbin/deskvm-install-plasma "$(id -un)" || systemctl is-active --quiet deskvm-plasma-install.service
 fi
 echo 'Installing KDE Plasma in the background.'
 "#),
@@ -95,7 +95,7 @@ echo 'Installing KDE Plasma in the background.'
 pub(crate) fn prepare_app(cfg: &crate::Config, app: App) -> Result<(), String> {
     let script = format!(r#"set -e
 sudo -n cloud-init status --wait >/dev/null 2>&1 || true
-sudo -n sh -s -- {} <<'DESKVM_QUICK_INSTALLER'
+sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
 {QUICK_INSTALLER}
 DESKVM_QUICK_INSTALLER
 "#, app.id());
