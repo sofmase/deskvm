@@ -7,7 +7,7 @@ case "${1:-}" in
     desktop) packages= ;;
     firefox) packages='firefox-esr fonts-noto-color-emoji' ;;
     # Chrome's first-run terms dialog uses Qt in DeskVM's Wayland session.
-    chrome) packages='google-chrome-stable qt6-wayland' ;;
+    chrome) packages='google-chrome-stable qt6-wayland gnome-keyring' ;;
     dolphin) packages='dolphin qt6-wayland kf6-breeze-icon-theme' ;;
     craterline) packages='python3-pygame python3-numpy fonts-dejavu-core' ;;
     *) exit 2 ;;

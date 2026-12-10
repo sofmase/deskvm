@@ -79,8 +79,11 @@ Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The base image includes SSH and deskvm-coherence. Firefox ESR and Dolphin come from Debian's
 package repositories. Google Chrome Stable comes from Google's signed ARM64 repository and is
-installed on first selection. Chrome presents Google's terms on first launch. DeskVM installs
-Craterline from the app bundle and fetches its dependencies on the first launch.
+installed on first selection. Chrome Quick Launch uses a persistent DeskVM profile and an
+automatically unlocked, encrypted keyring. Google's terms appear when that profile first opens.
+An existing Chrome profile is available from the guest's application launcher. The VM's Chrome
+keyring key lives on the Mac outside the guest disk and accompanies VM clones and exports.
+DeskVM installs Craterline from the app bundle and fetches its dependencies on first launch.
 You can install additional Debian software with APT from the terminal.
 DeskVM caches `deskvm-debian13-base-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.

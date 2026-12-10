@@ -940,6 +940,22 @@ pub(crate) fn delete_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------ clone, grow
 
+fn copy_chrome_keyring(src: &Path, dest: &Path) -> Result<(), String> {
+    let relative = Path::new(crate::debian::CHROME_KEYRING_FILE);
+    let source = src.join(relative);
+    match std::fs::symlink_metadata(&source) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err("The Chrome keyring key is not a regular file.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    let destination = dest.join(relative);
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    clone_file(&source, &destination)
+}
+
 /// A new VM from a stopped one: same disk (APFS clone), new MAC, SSH port, machine id and hostname.
 pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
     if !valid_name(new_name) {
@@ -954,6 +970,7 @@ pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
         for f in ["disk", "efi-vars", "ssh_key", "ssh_key.pub"] {
             clone_file(&src.dir.join(f), &dir.join(f))?;
         }
+        copy_chrome_keyring(&src.dir, &dir)?;
         let mut cfg = src.clone();
         cfg.name = new_name.to_string();
         cfg.dir = dir.clone();
@@ -1024,7 +1041,7 @@ pub(crate) fn ensure_guest_mount(cfg: &Config) -> Result<(), String> {
 // ------------------------------------------------------------------ export / import
 
 /// Export a stopped VM to one Apple Archive file (`.deskvm`, LZFSE): disk, firmware variables,
-/// SSH key and settings. Private-network keys and state stay behind (sign in again after
+/// SSH key, Chrome keyring key and settings. Private-network keys and state stay behind (sign in again after
 /// import); snapshots and logs are not included.
 pub(crate) fn export_vm(cfg: &Config, dest: &Path) -> Result<(), String> {
     if crate::suspend_file_exists(&cfg.name) {
@@ -1039,6 +1056,7 @@ pub(crate) fn export_vm(cfg: &Config, dest: &Path) -> Result<(), String> {
                 clone_file(&cfg.dir.join(f), &stage.join(f))?;
             }
         }
+        copy_chrome_keyring(&cfg.dir, &stage)?;
         let mut c = cfg.clone();
         c.dir = stage.clone();
         c.overlay.clear();
@@ -1099,6 +1117,19 @@ pub(crate) fn import_vm(file: &Path, name: Option<&str>) -> Result<String, Strin
         }
         // Extraction writes the empty parts of the disk as zeros: make it sparse again.
         sparsify(&inner.join("disk"))?;
+        let chrome_key = inner.join(crate::debian::CHROME_KEYRING_FILE);
+        match std::fs::symlink_metadata(&chrome_key) {
+            Ok(metadata) if metadata.is_file() => {
+                if !std::fs::symlink_metadata(inner.join("guest")).is_ok_and(|m| m.is_dir()) {
+                    return Err("The Chrome keyring key must be in the guest settings directory.".into());
+                }
+                std::fs::set_permissions(chrome_key, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(_) => return Err("The Chrome keyring key is not a regular file.".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
         let old_name = inner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         std::fs::rename(&inner, vm_path(&new_name)).map_err(|e| e.to_string())?;
         let mut cfg = Config::load(&new_name)?;

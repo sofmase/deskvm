@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quick-app.sh");
+const CHROME_LAUNCHER: &str = include_str!("../guest/debian-desktop/deskvm-chrome.sh");
+pub(crate) const CHROME_KEYRING_FILE: &str = "guest/chrome-keyring";
 
 pub(crate) const IMAGE: &str = "deskvm-debian13-base-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
@@ -100,9 +102,53 @@ sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
 DESKVM_QUICK_INSTALLER
 "#, app.id());
     crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
-    if app == App::Craterline {
-        crate::ops::install_craterline(cfg)?;
+    match app {
+        App::Chrome => prepare_chrome(cfg),
+        App::Craterline => crate::ops::install_craterline(cfg),
+        _ => Ok(()),
     }
+}
+
+fn prepare_chrome(cfg: &crate::Config) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = cfg.dir.join(CHROME_KEYRING_FILE);
+    {
+        let _lock = crate::template_disk::lock_cache(&cfg.dir.join(".chrome-keyring"))
+            .map_err(|e| format!("Could not lock the Chrome keyring key: {e}"))?;
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            // This key stays outside the guest disk, on DeskVM's read-only settings share.
+            crate::ops::ssh_run(cfg, r#"
+if [ -e "$HOME/.local/share/deskvm/chrome/keyrings/login.keyring" ]; then
+    echo "The encrypted Chrome keyring already exists. Restore its DeskVM key from a VM backup." >&2
+    exit 1
+fi
+"#, Duration::from_secs(10))?;
+            let mut random = [0; 32];
+            getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+            let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+            let temporary = path.with_extension("part");
+            let mut file = std::fs::OpenOptions::new()
+                .write(true).create(true).truncate(true).mode(0o600).open(&temporary)
+                .map_err(|e| format!("Could not create the Chrome keyring key: {e}"))?;
+            if let Err(error) = file.write_all(password.as_bytes()).and_then(|()| file.sync_all())
+                .and_then(|()| std::fs::rename(&temporary, &path)) {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(format!("Could not save the Chrome keyring key: {error}"));
+            }
+        }
+    }
+    let script = format!(r#"set -e
+if ! cmp -s /usr/local/bin/deskvm-chrome - <<'DESKVM_CHROME'
+{CHROME_LAUNCHER}DESKVM_CHROME
+then
+    sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-chrome <<'DESKVM_CHROME'
+{CHROME_LAUNCHER}DESKVM_CHROME
+fi
+/usr/local/bin/deskvm-chrome --prepare
+"#);
+    crate::ops::ssh_run(cfg, &script, Duration::from_secs(25))?;
     Ok(())
 }
 
@@ -240,7 +286,7 @@ impl App {
     pub(crate) fn command(self) -> Option<&'static str> {
         match self {
             Self::Firefox => Some("firefox-esr --new-window about:blank"),
-            Self::Chrome => Some("google-chrome-stable --ozone-platform=wayland --new-window about:blank"),
+            Self::Chrome => Some("/usr/local/bin/deskvm-chrome"),
             Self::Dolphin => Some("dolphin"),
             Self::Craterline => Some("craterline"),
             Self::Desktop | Self::Terminal => None,
