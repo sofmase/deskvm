@@ -95,6 +95,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   comes to the front (2026-12-10).
 - **Opening the desktop means Desktop mode**: programs opened inside the VM stay inside it
   (2026-12-10).
+- **Overview fits without scrolling at the library window's minimum size** (2026-12-11).
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - **Craterline online matches** can start with CPU opponents before friends arrive.
@@ -379,6 +380,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Overview fits the library window without scrolling**.
 - `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
 - `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
 - `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
@@ -559,6 +561,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Overview layout** (Dev 20): fit the machine, usage and connection rows into the
+  minimum 920×560 library window. Keep the Plasma action next to its status and retain
+  the connection controls. Track the form's natural height separately so a height-only
+  resize cannot leave an empty scroll range. Verified identical viewport and document
+  heights in AppKit for stopped and running Debian, Ubuntu first setup, height-only
+  resize and switching tabs. Full Ubuntu setup was outside this check.
 - **Sharp browsers on the lightweight desktop** (Dev 19): the standalone KWin session ran
   at 1× when Qt Wayland was missing, even if DeskVM requested 2×. Include the Qt plugin in
   `debian-template-4` and install it on demand for older images. Apply display settings
