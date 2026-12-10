@@ -28,6 +28,11 @@ open it, and drag `deskvm.app` to Applications. The DMG includes the networking 
 Apple silicon. Check the release notes for its signing status. The initial `v0.1.0` preview uses
 ad hoc signing, so Gatekeeper may require approval.
 
+For Terminal commands, open DeskVM and choose **VMs → Install Terminal Command**. This links
+`deskvm` into `~/.local/bin` and makes it available in new zsh or Bash login windows. Other shells
+can add `~/.local/bin` to their PATH. The **Copy** button next to a VM's SSH command also works
+before this setup by using the app's full path.
+
 ## Build
 
 ```sh

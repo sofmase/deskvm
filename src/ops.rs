@@ -107,14 +107,19 @@ pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
     if let Some(i) = args.iter().position(|a| a == "BatchMode=yes") {
         args.drain(i - 1..=i);
     }
-    let cleaned: Vec<String> = args.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    let cleaned: Vec<String> = args.iter().map(|arg| shell_arg(arg)).collect();
     std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
     let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     run(Command::new("open").arg(&path)).map(|_| ())
 }
 
+fn shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub(crate) fn ssh_command_line(cfg: &Config) -> String {
-    format!("deskvm ssh {}", cfg.name)
+    let executable = crate::cli::executable().map(|p| shell_arg(&p.to_string_lossy())).unwrap_or_else(|_| "deskvm".into());
+    format!("{executable} ssh {}", shell_arg(&cfg.name))
 }
 
 // ------------------------------------------------------------------ guest stats

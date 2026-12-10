@@ -1335,16 +1335,22 @@ impl Manager {
             p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(" (").next().unwrap_or("")).unwrap_or("Private"), ""));
         }
         f.key("Command");
-        let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
+        let ssh_command = ops::ssh_command_line(cfg);
+        let cmd = label(&ssh_command, 12.0, false, false, f.mtm);
         cmd.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
         cmd.setSelectable(true);
-        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, 220.0, 16.0));
+        cmd.setToolTip(Some(&ns(&ssh_command)));
+        if let Some(cell) = cmd.cell() {
+            cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        }
+        let cmd_width = (f.width - 2.0 * Form::X - LABEL_W - 132.0).max(160.0);
+        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, cmd_width, 16.0));
         f.view.addSubview(&cmd);
         let copy = make_button("Copy", sel!(copySSH:), self, f.mtm);
-        copy.setFrame(rect(Form::X + LABEL_W + 226.0, f.y - 4.0, 70.0, 28.0));
+        copy.setFrame(rect(Form::X + LABEL_W + cmd_width + 6.0, f.y - 4.0, 70.0, 28.0));
         f.view.addSubview(&copy);
         let note = label("", 11.0, false, true, f.mtm);
-        note.setFrame(rect(Form::X + LABEL_W + 302.0, f.y + 3.0, 100.0, 16.0));
+        note.setFrame(rect(Form::X + LABEL_W + cmd_width + 82.0, f.y + 3.0, 50.0, 16.0));
         f.view.addSubview(&note);
         p.labels.insert("ssh_note", note);
         f.y += 34.0;

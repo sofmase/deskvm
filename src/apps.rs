@@ -1487,6 +1487,7 @@ enum Action {
     Show(String),
     Library,
     Login,
+    InstallCli,
     Autostart(String),
 }
 
@@ -1561,6 +1562,16 @@ define_class!(
                         alert.setInformativeText(&ns(&e));
                         alert.runModal();
                     }
+                }
+                Some(Action::InstallCli) => {
+                    let (title, text) = match cli::install() {
+                        Ok(text) => ("Terminal command installed", text),
+                        Err(error) => ("Could not install the Terminal command", error),
+                    };
+                    let alert = NSAlert::new(self.mtm());
+                    alert.setMessageText(&ns(title));
+                    alert.setInformativeText(&ns(&text));
+                    alert.runModal();
                 }
                 Some(Action::Autostart(vm)) => {
                     let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);
@@ -1694,6 +1705,7 @@ impl AppsMenu {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login_item = self.item(menu, "Open deskvm at login", Some(Action::Login));
         login_item.setState(if login::enabled() { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        self.item(menu, "Install Terminal Command", Some(Action::InstallCli));
         self.item(menu, "Open deskvm…", Some(Action::Library));
     }
 
