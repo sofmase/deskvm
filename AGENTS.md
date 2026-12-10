@@ -488,6 +488,32 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   inside the VM also got a Mac window. `start_vm_with_desktop` now calls
   `apps::show_desktop` (Desktop mode) in that case; verified a program launched in the guest
   afterwards stayed inside it (0 Mac windows).
+- **Fix: the 15:25 "session comes back after logout" change broke Debian VMs**: making the
+  desktop session greetd's `default_session` runs it as greetd's *greeter*; when the session
+  ended (18:08 guest time), greetd failed 6 times ("greeter exited without creating a
+  session"), hit systemd's start limit and stayed dead, so every Quick Launch waited 90 s and
+  failed. Never put the desktop session in `default_session`. Now: stock agreety greeter as
+  default_session, `initial_session` runs `/usr/local/bin/deskvm-session-loop`
+  (`debian::SESSION_LOOP`), which restarts deskvm-session inside the same login after a logout
+  or crash (backs off to 30 s after 5 quick failures). `ops::ensure_autologin` now runs before
+  the stats (without a session they can fail, which had skipped the repair), rewrites the
+  loop and config when they differ, and when greetd failed or agreety runs it removes
+  `/run/greetd.run` (greetd runs initial_session once per boot) and restarts greetd. Verified on
+  the owner's VM: repaired by itself ("the desktop session had stopped: started it again"),
+  then a Plasma logout (`qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logout`) came back
+  as a new session with the helper reconnected. Note: `systemctl stop greetd` does not end
+  a running session (it only killed the loop): do not use it to simulate a dead session.
+- **Stuck desktop in the progress window**: Quick Launch into a running VM whose helper has
+  not connected for 30 s shows "<vm>'s desktop is not answering · m:ss [Restart VM]"
+  (`Manager::restart_for_quick_launch`, deadline +150 s); the failure alert offers
+  "Restart <vm>". Immediate Quick Launches (VM already connected) now get the progress
+  window too (`apps::quick_launch` → `expect_window`). `panel hud` presses the progress
+  window's button; `quickmenu` shows `[button]`. Verified in an isolated root: killed the
+  session, Terminal → stuck at 0:30 → Restart VM → Konsole window ~11 s later. Show from the
+  socket is not a user click, so activation was refused (expected); a real click is untested.
+- `tools/restart.sh` waits for `stopped|suspended` (a saved VM reports `suspended`). An old
+  instance blocked in an NSAlert (`runModal`) cannot quit (the quit is a default-mode
+  performSelector); suspend its VMs over the socket, then SIGTERM it.
 - **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
   ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
   flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream

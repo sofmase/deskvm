@@ -493,17 +493,10 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     let session_files = if prebuilt {
         format!(r#"  - path: /etc/greetd/config.toml
     content: |
-      [terminal]
-      vt = 7
-      # Logging out starts the session again: a DeskVM Debian VM is only useful with its
-      # session (Apps mode lives in it), and nobody signs in at a console in a Mac window.
-      [default_session]
-      command = "/usr/local/bin/deskvm-session"
-      user = "{user}"
-      [initial_session]
-      command = "/usr/local/bin/deskvm-session"
-      user = "{user}"
-  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
+{greetd}  - path: {loop_path}
+    permissions: "0755"
+    content: |
+{session_loop}  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
   - path: /etc/xdg/menus/applications.menu
     content: |
       <Menu>
@@ -511,7 +504,8 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
         <DefaultAppDirs/>
         <Include><All/></Include>
       </Menu>
-"#)
+"#, greetd = indent(&debian::greetd_config(user)), loop_path = debian::SESSION_LOOP_PATH,
+            session_loop = indent(debian::SESSION_LOOP))
     } else {
         format!("  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
          \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n")
