@@ -52,9 +52,9 @@ IP and disk, and DeskVM assigns a local SSH port.
 
 ### Debian quick launch
 
-Click the **DeskVM icon in the macOS menu bar** to open the control panel. It has one-click
-Debian shortcuts, a VM picker with its current mode, power and display controls, and an **Open App**
-list for the selected running VM. **Open Library** takes you back to the full VM settings.
+Click the **DeskVM icon on the right side of the macOS menu bar** for direct Firefox, Terminal and
+Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
+controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
 
 Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
 **Open app** menu for its installed applications.

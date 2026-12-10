@@ -8,6 +8,11 @@ use objc2_foundation::NSRectEdge;
 const WIDTH: f64 = 380.0;
 const INSET: f64 = 18.0;
 const INNER: f64 = WIDTH - 2.0 * INSET;
+const SHORTCUTS: [(debian::App, &str); 3] = [
+    (debian::App::Firefox, "globe"),
+    (debian::App::Terminal, "terminal"),
+    (debian::App::Craterline, "gamecontroller"),
+];
 
 #[derive(PartialEq, Eq)]
 struct Model {
@@ -72,13 +77,24 @@ define_class!(
     unsafe impl NSObjectProtocol for StatusPanel {}
 
     impl StatusPanel {
-        #[unsafe(method(toggleStatusPanel:))]
-        fn toggle(&self, _sender: Option<&AnyObject>) {
-            if self.ivars().popover.isShown() {
-                self.ivars().popover.close();
-            } else {
-                self.show(None);
+        #[unsafe(method(statusQuickLaunch:))]
+        fn quick_launch(&self, sender: Option<&AnyObject>) {
+            let Some(item) = sender.and_then(|object| object.downcast_ref::<NSMenuItem>()) else { return };
+            if let Some(&(app, _)) = SHORTCUTS.get(item.tag() as usize) {
+                let vm = self.ivars().selection.borrow().clone();
+                perform_action(Action::Quick(app, vm), self.mtm());
             }
+        }
+
+        #[unsafe(method(openStatusControls:))]
+        fn open_controls(&self, _sender: Option<&AnyObject>) {
+            // Wait for the status menu to finish tracking before showing the popover.
+            DispatchQueue::main().exec_async(|| { show(None); });
+        }
+
+        #[unsafe(method(openStatusLibrary:))]
+        fn open_library(&self, _sender: Option<&AnyObject>) {
+            perform_action(Action::Library, self.mtm());
         }
 
         #[unsafe(method(changePanelVM:))]
@@ -109,6 +125,7 @@ define_class!(
 impl StatusPanel {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
+        item.setAutosaveName(Some(&ns("DeskVM.QuickAccess")));
         let popover = NSPopover::new(mtm);
         popover.setBehavior(NSPopoverBehavior::Transient);
         let controller = NSViewController::new(mtm);
@@ -127,13 +144,33 @@ impl StatusPanel {
             } else {
                 button.setTitle(&ns("DeskVM"));
             }
-            button.setToolTip(Some(&ns("DeskVM virtual machines")));
-            unsafe {
-                button.setTarget(Some(&*this));
-                button.setAction(Some(sel!(toggleStatusPanel:)));
+            button.setToolTip(Some(&ns("DeskVM Quick Launch")));
+        }
+        let menu = NSMenu::new(mtm);
+        for (index, (app, symbol)) in SHORTCUTS.into_iter().enumerate() {
+            let item = this.menu_item(&menu, app.name(), sel!(statusQuickLaunch:));
+            item.setTag(index as isize);
+            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None) {
+                item.setImage(Some(&image));
             }
         }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        this.menu_item(&menu, "VM Controls…", sel!(openStatusControls:));
+        this.menu_item(&menu, "Open Library", sel!(openStatusLibrary:));
+        this.ivars().item.setMenu(Some(&menu));
         this
+    }
+
+    fn menu_item(&self, menu: &NSMenu, title: &str, action: Sel) -> Retained<NSMenuItem> {
+        let item = unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm()), &ns(title), Some(action), &ns(""),
+            );
+            item.setTarget(Some(self));
+            item
+        };
+        menu.addItem(&item);
+        item
     }
 
     fn show(&self, selection: Option<&str>) -> bool {
@@ -184,16 +221,13 @@ impl StatusPanel {
         text(&view, "DeskVM", rect(INSET, height - 43.0, 190.0, 25.0), 20.0, true, false, mtm);
         self.button("Open Library", rect(246.0, height - 46.0, 116.0, 28.0), Some(Action::Library), &view);
         text(&view, "Debian Quick Launch", rect(INSET, height - 74.0, INNER, 18.0), 12.0, true, true, mtm);
-        for (index, (app, symbol)) in [
-            (debian::App::Firefox, "globe"), (debian::App::Terminal, "terminal"),
-            (debian::App::Craterline, "gamecontroller"),
-        ].into_iter().enumerate() {
+        for (index, (app, symbol)) in SHORTCUTS.into_iter().enumerate() {
             let button = self.button(app.name(), rect(INSET + index as f64 * 116.0, height - 136.0, 112.0, 53.0),
                 Some(Action::Quick(app, model.vm.clone())), &view);
             button.setBezelStyle(NSBezelStyle::FlexiblePush);
             if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None) {
                 button.setImage(Some(&image));
-                button.setImagePosition(NSCellImagePosition::ImageAbove);
+                button.setImagePosition(NSCellImagePosition::ImageLeading);
             }
         }
         let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(INSET, height - 151.0, INNER, 1.0));
@@ -299,6 +333,24 @@ pub(super) fn visible_view() -> Option<Retained<NSView>> {
 
 /// Exercise the visible AppKit controls from the control socket.
 pub(super) fn test_action(kind: &str, title: &str) -> bool {
+    if kind == "menu" {
+        DispatchQueue::main().exec_async(|| PANEL.with(|p| {
+            if let Some(button) = p.get().and_then(|panel| panel.ivars().item.button(panel.mtm())) {
+                // Start the native tracking loop after replying to the control socket.
+                unsafe { button.performClick(None) };
+            }
+        }));
+        return true;
+    }
+    if kind == "status" {
+        return PANEL.with(|p| {
+            let Some(panel) = p.get() else { return false };
+            let Some(item) = panel.ivars().item.menu(panel.mtm()).and_then(|m| m.itemWithTitle(&ns(title))) else { return false };
+            let Some(action) = item.action() else { return false };
+            let app = NSApplication::sharedApplication(panel.mtm());
+            unsafe { app.sendAction_to_from(action, item.target().as_deref(), Some(&item)) }
+        });
+    }
     let Some(view) = visible_view() else { return false };
     for child in &view.subviews() {
         let object: &AnyObject = child.as_ref();
