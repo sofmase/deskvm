@@ -403,8 +403,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   5.27 changes (they are behind `k6 == false`, and `.desktop` gained one key).
 - `done (2026-12-09)` **Craterline multiplayer** (decided with Udi 2026-12-09): play anyone who installed
   deskvm, on any network, no player is the server.
-  - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, free tier, Udi's
-    Cloudflare account; he runs `wrangler login` once). Players dial out over WebSocket
+  - **Relay:** a Cloudflare Worker + one Durable Object per game (`relay/`, Workers Free,
+    Udi's Cloudflare account). Players dial out over WebSocket
     (`wss://…/game/CODE`), so any NAT/firewall works. The relay only forwards messages, keeps
     no game state, caps message size and players per game, drops idle games.
   - **Lobby:** "Host online" shows a 6-letter code; "Join online" takes one. Seats sorted by
@@ -414,8 +414,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
     snap to it. No determinism needed (physics uses a frame-dependent `dt`, app.py:179).
     Later: lockstep (send only weapon/angle/power) with a fixed step and per-turn state hash.
   - A player who drops is taken over by `ai.py`. Hot-seat and Tailscale direct play stay.
-  - Built: see Progress log 2026-12-09. Left: `todo` deploy the relay (Udi: `npx wrangler login`,
-    `npx wrangler deploy`, then set `RELAY_URL` in `net.py`); `done (2026-12-09)` rejoin after
+  - `done (2026-12-10)` production relay deployed at `craterline-relay.udirom.workers.dev` and
+    configured as the game's default. `done (2026-12-09)` rejoin after
     a drop (auto-reconnect with the same id, snapshot from the leader at the next turn, "Rejoin
     <CODE>" from a saved seat; branch `craterline-rejoin`); `done (2026-12-09)` turn timer
     (20/45/90 s/off, computer shot on timeout, away after 2, shop limit; same branch);
@@ -436,6 +436,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Craterline production relay** (`craterline-cloudflare-relay`): deployed Worker version
+  `f6781c8c-104f-450f-a9a4-bd4c0254a9a4` with a SQLite-backed Durable Object per room.
+  `cloudflare.config.ts` and `npm run deploy` use `cf` 1.1.0 for production, while `wrangler dev`
+  uses `wrangler.toml` locally. The installed global `cf` 0.15 expects build output v0 and
+  current Wrangler emits v1. Verified the repo's deploy dry run, HTTPS health, 8/8 local
+  and 7/7 live protocol checks (short idle timeout tested locally), and two live games
+  with 75 matching turns, including a player leaving. The Mac app is not rebuilt in this check.
 - **Status menu redesign + Debian auto-download**: the status item is one native menu, no
   popover. Order: Quick Launch (Firefox/Terminal/Craterline, plus a progress row while it
   works), then per VM (running first) a header `vm · Apps mode|Desktop|Stopped|Suspended`,

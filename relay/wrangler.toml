@@ -1,4 +1,4 @@
-# Craterline relay: deploy with `npx wrangler login` once, then `npx wrangler deploy` (see README.md).
+# Local Wrangler simulator. Deploy with cloudflare.config.ts (see README.md).
 name = "craterline-relay"
 main = "src/index.js"
 compatibility_date = "2025-11-01"
