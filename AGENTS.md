@@ -30,7 +30,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 | `src/qcow2.rs` | Reading the Ubuntu cloud image (qcow2) into a raw disk. |
 | `net/` | `deskvm-net`: Go replacement for gvproxy (same flags, plus `-mode none|tailscale|netbird|wireguard`) with private networks run on the Mac. HTTP API on `<vm>/net.sock`: `/status`, `/status.txt`, `POST /ports`. Built by `build.sh` into `target/release/`; deskvm falls back to gvproxy when it is missing and no private network is set. |
 | `net/third_party/gvisor-tap-vsock` | Patched copy: `forwarder.Dial` and `dns.Overlay` hooks. |
-| `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary; `ops::ensure_games` installs or updates it in every VM over SSH (after cloud-init, apt or dnf for pygame), marker `/opt/craterline/.deskvm-version`. `games=0` in `vm.conf` turns it off. |
+| `games/craterline/` | Craterline, the bundled game (Python + pygame). `build.rs` packs it into the binary. DeskVM installs it over SSH on the first Craterline launch in Debian and during the guest setup in Ubuntu and Fedora. It uses `/opt/craterline/.deskvm-version` to track updates. `games=0` in `vm.conf` turns it off. |
 | `games/craterline/craterline/net.py`, `online.py` | Online play: stdlib WebSocket client on a thread (`net.Connection`, RFC 6455 codec shared with the local relay); `online.Session` = lobby + "shooter decides" sync (snapshots, leader, dropouts, reconnect + `welcome` snapshot for rejoins, turn timer / away seats); the saved seat for Rejoin is `store.save_online` (`~/.local/share/craterline/online.json`). `scenes.OnlineScene` is the Play Online menu and lobby. |
 | `games/craterline/tools/` | `relay_local.py` (the relay in plain Python, same protocol, optional TLS), `online_test.py` (headless matches between game processes through a relay; needs pygame, so run it in a VM). |
 | `relay/` | Craterline relay: Cloudflare Worker + one Durable Object per game code (`src/index.js`, `wrangler.toml`, protocol tests in `test/`). Deploy steps and protocol: `relay/README.md`. |
@@ -74,6 +74,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   interfaces. Keep the authorization for the helper in its installed `.desktop` file. The
   IPv4-only DeskVM links should set Debian Netplan's `accept-ra: false`; the DHCPv6 failure
   otherwise kept the static address from being applied and delayed startup by two minutes.
+  When installing graphics after SSH has started the user manager, reload its units and start the
+  PipeWire sockets before greetd. Otherwise the agent sees KWin but cannot create a capture stream.
 
 - **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
   systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
@@ -286,8 +288,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-10)` **Debian Quick Launch installs apps on demand**:
-  boot a base guest, then install the selected app and reuse that guest for later launches.
+- `done (2026-12-10)` **Debian Quick Launch installs apps on demand**:
+  boot the 408 MB base, open Terminal over SSH, and install the selected graphical app
+  in the same guest. KDE Plasma requires its own install action.
 - `done (2026-12-10)` **MacBook Air status item**: the regular build uses the verified
   bundle identifier. The slim DMG installed a visible menu bar icon on the built-in display.
 - `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
@@ -454,6 +457,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Debian Quick Launch on demand** (`21d6f20`, `0bdbb85`, `d518501`):
+  publish `debian-template-2` (408,223,744 bytes) after checking its upstream image
+  against Debian's SHA-512 and the result with `qemu-img check`. Resumed the public
+  download in DeskVM and verified its SHA-256. In an isolated VM, Terminal connected
+  before KWin or any graphical package was installed. On a fresh guest, Firefox
+  installed and opened as a Mac window with the PipeWire fix. In another isolated
+  guest, reopening Firefox left the APT log untouched and queued Dolphin and
+  Craterline both opened as Mac windows without installing Plasma. Verified the DMG,
+  SSH, control-socket window output and all 21 Rust tests. The optional full Plasma
+  installation was not run.
 - **Permanent MacBook Air status item identifier** (`a12fa14`): build DeskVM with
   `io.github.sofmase.deskvm.identity-preview`. The login LaunchAgent continues to
   open the app by path. Built and verified the 21,001,557-byte development DMG,
