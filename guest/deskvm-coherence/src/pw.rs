@@ -130,6 +130,9 @@ fn connect(
             *pw::keys::MEDIA_ROLE => "Screen",
         },
     )?;
+    // Plasma 5.27 at 2x: the pictures come from screenshots (shot.rs); the stream is kept for the
+    // cursor only, so KWin may render the window into it at most once a second.
+    let slow = store.lock().unwrap().hires;
     let ud = Ud { id, store, ev, size: (0, 0), bgra: true, opaque: false, verbose };
     let listener = stream
         .add_local_listener_with_user_data(ud)
@@ -216,7 +219,6 @@ fn connect(
                         let mut s = ud.store.lock().unwrap();
                         if s.hires {
                             drop(s);
-                            let _ = ud.ev.send(Ev::Shoot(ud.id));
                             stream.queue_raw_buffer(raw);
                             return;
                         }
@@ -233,7 +235,7 @@ fn connect(
 
     use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
     use spa::param::video::VideoFormat;
-    let obj = spa::pod::object!(
+    let mut obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
         spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
@@ -268,6 +270,13 @@ fn connect(
             spa::utils::Fraction { num: 1000, denom: 1 }
         ),
     );
+    if slow {
+        obj.properties.push(spa::pod::Property {
+            key: FormatProperties::VideoMaxFramerate.as_raw(),
+            flags: spa::pod::PropertyFlags::empty(),
+            value: spa::pod::Value::Fraction(spa::utils::Fraction { num: 1, denom: 1 }),
+        });
+    }
     let values: Vec<u8> =
         spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
             .map_err(|_| pw::Error::CreationFailed)?

@@ -488,10 +488,10 @@ impl App {
                     }
                     // Back to the (1x) window streams.
                     for id in ids {
+                        self.stop_stream(id); // also stops the damage calls
                         let w = self.wins.get_mut(&id).unwrap();
                         let uuid = w.info.uuid.clone();
                         w.streaming = true;
-                        self.kwin.send(serde_json::json!({"op": "damage", "id": uuid.clone(), "on": false}));
                         self.wl.send(wl::Cmd::Stream { id, uuid });
                     }
                 }
@@ -514,7 +514,22 @@ impl App {
                     if self.verbose {
                         eprintln!("deskvm-coherence: cursor {w}x{h} hot {},{}", hot.0, hot.1);
                     }
-                    self.send(proto::cursor_image(w, h, hot.0, hot.1, &bgra), None);
+                    // Plasma 5.27 window streams (and their cursor) are 1x: the host takes the
+                    // cursor at its own scale, so scale it up (pixel doubling) to keep its size.
+                    let k = if self.k6 { 1 } else { self.scale.clamp(1, 4) as u32 };
+                    if k > 1 && w > 0 && w * k <= 512 && h * k <= 512 {
+                        let (bw, bh) = (w * k, h * k);
+                        let mut big = Vec::with_capacity((bw * bh * 4) as usize);
+                        for y in 0..bh {
+                            let row = &bgra[((y / k) * w * 4) as usize..][..(w * 4) as usize];
+                            for x in 0..bw {
+                                big.extend_from_slice(&row[((x / k) * 4) as usize..][..4]);
+                            }
+                        }
+                        self.send(proto::cursor_image(bw, bh, hot.0 * k as i32, hot.1 * k as i32, &big), None);
+                    } else {
+                        self.send(proto::cursor_image(w, h, hot.0, hot.1, &bgra), None);
+                    }
                 }
             }
             Ev::GuestClipboard(text) => {
@@ -1218,7 +1233,7 @@ impl App {
         let hires = !self.k6 && scale > 1 && self.hires_ok;
         st.hires = hires;
         w.store = Arc::new(Mutex::new(st));
-        w.streaming = !hires;
+        w.streaming = true;
         let uuid = w.info.uuid.clone();
         let store = w.store.clone();
         self.send(msg, None);
@@ -1227,10 +1242,10 @@ impl App {
         }
         if hires {
             self.kwin.send(serde_json::json!({"op": "damage", "id": uuid.clone(), "on": true}));
-            self.shot.request(shot::Req { id, uuid, store, done: None });
-        } else {
-            self.wl.send(wl::Cmd::Stream { id, uuid });
+            self.shot.request(shot::Req { id, uuid: uuid.clone(), store, done: None });
         }
+        // On 5.27 at 2x the stream still carries the cursor (pictures come from shot.rs).
+        self.wl.send(wl::Cmd::Stream { id, uuid });
     }
 
     fn unannounce(&mut self, id: u32, tell: bool) {
