@@ -14,16 +14,17 @@ import numpy as np
 
 from craterline import ai, online
 from craterline.battle import Battle, Match, Projectile
-from craterline.config import W, PLAYER_COLORS, SHIELD_HP, WEAPON_BY_KEY
+from craterline.config import CLASSIC_STYLE_NAMES, FIELD_PACK_WEAPONS, H, HUD_H, W, PLAYER_COLORS, SHIELD_HP, STYLE_NAMES, WEAPON_BY_KEY
+from craterline.terrain import gen_heights
 
 NEW_WEAPONS = ("comet", "echo", "faultline", "ward")
 GROUND = 580
 FRAME = 1 / 60
 
 
-def field(teams=0, extended_arsenal=True):
+def field(teams=0, extended_arsenal=True, rounds=1, wrap_edges=False):
     specs = [(name, color, 0) for color, name in PLAYER_COLORS[:4]]
-    match = Match(specs, 1, "Meadow", teams=teams, extended_arsenal=extended_arsenal)
+    match = Match(specs, rounds, "Meadow", teams=teams, extended_arsenal=extended_arsenal, wrap_edges=wrap_edges)
     b = Battle(match, "Meadow", 9, fast=True, tod="day")
     b.terrain.solid[:, :GROUND] = False
     b.terrain.solid[:, GROUND:] = True
@@ -62,6 +63,71 @@ def settle(b):
 
 
 class WeaponsTest(unittest.TestCase):
+    def test_sunburst_carves_a_big_crater_with_independent_visuals(self):
+        b, reduced = field(), field()
+        reduced.reduced_blasts = True
+        for battle in (b, reduced):
+            impact(battle, "sunburst", 621, GROUND)
+            self.assertTrue(battle.blasts[0].sunburst)
+            self.assertGreater(battle.blasts[0].dur, 2)
+            self.assertGreater(battle.terrain.surface_y(621), GROUND + 120)
+        self.assertEqual(online.digest(b), online.digest(reduced))
+
+    def test_pinwheel_sends_four_fragments_across_both_sides(self):
+        b = field()
+        with patch.object(b, "explode", wraps=b.explode) as explode:
+            p = impact(b, "pinwheel", 685, GROUND)
+            self.assertTrue(p.dead)
+            self.assertEqual(sum(not q.dead for q in b.projectiles), 4)
+            settle(b)
+        centers = [c.args[0] for c in explode.call_args_list if c.args[2] == 19]
+        self.assertEqual(len(centers), 4)
+        self.assertLess(min(centers), 635)
+        self.assertGreater(max(centers), 735)
+
+    def test_rampart_builds_cover_without_impact_damage(self):
+        b = field()
+        impact(b, "rampart", 700, GROUND)
+        settle(b)
+        self.assertLess(b.terrain.surface_y(700), GROUND - 45)
+        self.assertEqual(b.terrain.surface_y(660), GROUND)
+        self.assertEqual([t.hp for t in b.tanks], [100] * 4)
+
+    def test_wrapping_shells_and_preview_use_both_sides(self):
+        for x, vx in ((W - 1, 120), (1, -120)):
+            with self.subTest(x=x):
+                for wrap in (False, True):
+                    b = field(wrap_edges=wrap)
+                    p = Projectile("pebble", "shell", {"r": 20, "dmg": 38}, x, 290, vx, 0, b.cur)
+                    b.step_projectile(p, 0.02)
+                    expected = x + vx * 0.02 + 0.5 * b.wind_eff * 7 * 0.02 ** 2
+                    self.assertAlmostEqual(p.x, expected % W if wrap else expected)
+        b = field(wrap_edges=True)
+        b.cur.x = W - 48
+        xs, _, i, hit = b.trace(b.cur, 38, 72)
+        self.assertTrue(hit)
+        self.assertTrue((np.abs(np.diff(xs[:i + 1])) > W / 2).any())
+
+    def test_round_limits_and_new_map_shapes(self):
+        b = field(rounds=0)
+        b.match.round_no = 250
+        self.assertFalse(b.match.finished(after_current=True))
+        self.assertEqual(b.match.round_label(), "Round 251")
+        b.match.rounds = 251
+        self.assertTrue(b.match.finished(after_current=True))
+        self.assertFalse(b.match.finished())
+        new_styles = STYLE_NAMES[len(CLASSIC_STYLE_NAMES):]
+        self.assertEqual(len(new_styles), 3)
+        masks = set()
+        for style in new_styles:
+            a = gen_heights(style, W, H, np.random.default_rng(27))
+            b = gen_heights(style, W, H, np.random.default_rng(27))
+            self.assertTrue(np.array_equal(a, b))
+            self.assertGreater(a.max() - a.min(), 120)
+            self.assertTrue(((HUD_H < a) & (a < H)).all())
+            masks.add(a.tobytes())
+        self.assertEqual(len(masks), 3)
+
     def test_comet_preview_matches_its_vertical_drop(self):
         b = field()
         load(b, "comet", angle=57, power=69)
@@ -152,7 +218,7 @@ class WeaponsTest(unittest.TestCase):
         self.assertTrue(set(NEW_WEAPONS) <= seen)
 
     def test_shot_payload_replays_new_and_legacy_weapons(self):
-        for key in (*NEW_WEAPONS, "pebble"):
+        for key in (*NEW_WEAPONS, *sorted(FIELD_PACK_WEAPONS), "pebble"):
             with self.subTest(key=key):
                 modern = key != "pebble"
                 shooter, replay = field(teams=2, extended_arsenal=modern), field(teams=2, extended_arsenal=modern)
@@ -190,6 +256,31 @@ class WeaponsTest(unittest.TestCase):
                         self.assertFalse(ai.buy(p, "ward"))
                 welcome = session.snapshot("peer")
                 self.assertEqual(welcome["cfg"].get("arsenal"), msg.get("arsenal"))
+
+    def test_lobby_negotiates_maps_weapons_rounds_and_wrap(self):
+        for supports in (False, True):
+            with self.subTest(modern=supports), patch.object(online.net, "Connection"):
+                s = online.Session(None, "AAAAAA", True, "Host", me="new")
+                s.status = "lobby"
+                s.on_message({"t": "hi", "from": "peer", "name": "Peer", "arsenal": online.ARSENAL_VERSION,
+                              "field_pack": online.FIELD_PACK_VERSION if supports else 0})
+                with patch.object(s, "send") as send:
+                    s.set_cfg(rounds=0, wrap=1, style=len(STYLE_NAMES))
+                lobby = send.call_args.args[0]
+                self.assertEqual(lobby["style"], 0)
+                self.assertEqual(lobby.get("field_style"), len(STYLE_NAMES) if supports else None)
+                with patch.object(s, "begin") as begin:
+                    self.assertTrue(s.start())
+                msg = begin.call_args.args[0]
+                m = s.new_match(msg["seats"], msg["names"], msg)
+                self.assertEqual(m.wrap_edges, supports)
+                self.assertEqual(m.rounds, 0 if supports else online.DEFAULT_ROUNDS)
+                self.assertEqual(m.style, STYLE_NAMES[-1] if supports else "Random")
+                self.assertEqual(m.field_pack, supports)
+                self.assertTrue(m.extended_arsenal)
+                for p in m.players:
+                    self.assertEqual(FIELD_PACK_WEAPONS.intersection(p.inv), FIELD_PACK_WEAPONS if supports else set())
+                self.assertEqual(s.snapshot("peer")["cfg"].get("field_pack"), msg.get("field_pack"))
 
     def test_legacy_snapshot_clears_missing_ammo_without_removing_modern_keys(self):
         modern = field().cur.player

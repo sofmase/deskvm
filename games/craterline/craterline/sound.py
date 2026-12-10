@@ -84,6 +84,10 @@ def _build(rng):
     s["round"] = np.concatenate(notes)
     t = _t(0.2)
     s["shield"] = np.sin(2 * np.pi * (300 + 900 * t) * t) * _env(t, 0.01, 8) * 0.5
+    t = _t(2.3)
+    thrum = _sweep(56 + 95 * np.exp(-t * 4))
+    texture = _band_noise(rng.standard_normal(t.size), 20, 130)
+    s["rumble"] = (0.41 * thrum + 0.55 * texture) * _env(t, 0.19, 1.45)
     return s
 
 

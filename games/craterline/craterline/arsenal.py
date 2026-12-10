@@ -25,6 +25,9 @@ WEAPON_ROLES = {
     "echo": ("Delayed second blast", (242, 154, 223)),
     "faultline": ("Terrain trench", (249, 188, 110)),
     "ward": ("Team shielding", (131, 241, 196)),
+    "sunburst": ("Siege blast", (255, 177, 90)),
+    "pinwheel": ("Impact cluster", (240, 141, 180)),
+    "rampart": ("Build cover", (211, 180, 117)),
     "starfall": ("Massive blast", (255, 216, 118)),
 }
 
@@ -76,6 +79,26 @@ def draw_glyph(dst, key, cx, cy, s=1.0):
             pygame.draw.polygon(dst, col, shield, max(1, round(2*s)))
             pygame.draw.line(dst, INK, (cx-6*s, cy), (cx+6*s, cy), max(1, round(2*s)))
             pygame.draw.line(dst, INK, (cx, cy-6*s), (cx, cy+6*s), max(1, round(2*s)))
+    elif key == "sunburst":
+        col = weapon_color(key)
+        pygame.draw.ellipse(dst, col, (cx - 23*s, cy + 3*s, 46*s, 15*s), max(1, round(2*s)))
+        pygame.draw.circle(dst, ui.shade(col, 0.65), (cx, cy - 3*s), round(13*s))
+        pygame.draw.circle(dst, col, (cx, cy - 5*s), round(9*s))
+        pygame.draw.circle(dst, INK, (cx - 2*s, cy - 7*s), round(4*s))
+    elif key == "pinwheel":
+        col = weapon_color(key)
+        for i in range(4):
+            a = i * math.pi / 2 + math.pi / 4
+            point = (cx + math.cos(a)*19*s, cy + math.sin(a)*19*s)
+            pygame.draw.line(dst, ui.shade(col, 0.62), c, point, max(1, round(3*s)))
+            pygame.draw.circle(dst, col, point, round(4*s))
+        pygame.draw.circle(dst, INK, c, round(4*s))
+    elif key == "rampart":
+        col = weapon_color(key)
+        for i in range(3):
+            width = (40 - 8*i) * s
+            pygame.draw.rect(dst, ui.shade(col, 0.62 + i*0.18),
+                             (cx - width/2, cy + (9 - i*10)*s, width, 8*s), border_radius=max(1, round(2*s)))
     elif kind == "shell":
         r = {"pebble": 7, "boulder": 11, "thunderhead": 16}.get(key, 9)
         pygame.draw.circle(dst, (30, 30, 34), c, int(r * s) + 2)

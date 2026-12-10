@@ -104,12 +104,19 @@ named by `IMAGE_URL` in `src/debian.rs`. To ship a new image, publish it as a ne
 
 Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
 **E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
-or press Enter to equip it. Tab cycles through weapons with ammo. The Supply Depot opens
-between rounds.
+or press Enter to equip it. Tab cycles through weapons with ammo. During battle, look near
+the top for the active weapon and its result. Press **F2** or click **Shot log** to review
+the last six shots of the round, including computer and online turns. The Supply Depot
+opens between rounds.
 
-In the **Target Range**, try any weapon with unlimited ammo across three courses. The targets
+In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
-Online games with an older client use the original arsenal for everyone in that match.
+Try **Sunburst** for a large crater, **Pinwheel** for shells that split on impact, and **Rampart**
+to raise dirt cover. The **Sunburst effects** option softens its impact flash. The additional
+weapons and fields are available online when everyone in the lobby supports them.
+Choose **Endless** below one round or set any finite round count in **New Game**. Set **Screen
+edges** to **Wrap** to have airborne shells cross between the left and right edges. Multiplayer
+lobbies offer those rules when everyone is on a compatible version.
 
 ### Guest audio
 

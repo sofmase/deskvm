@@ -87,11 +87,18 @@ WEAPONS = [
      {"r": 22, "dmg": 17, "step": 16, "pulses": 6, "interval": 0.075, "depth": 15}),
     ("ward", "Prism Ward", "Adds up to 45 shield to friendly tanks near impact.", 450, 2, "ward",
      {"r": 76, "shield": 45}),
+    ("sunburst", "Sunburst", "A rare siege shell with a vast crater and a rolling shockwave.", 1750, 1, "sunburst",
+     {"r": 128, "dmg": 136}),
+    ("pinwheel", "Pinwheel", "Breaks open on impact and flings four shells across the ground.", 780, 2, "pinwheel",
+     {"r": 12, "dmg": 14, "fragment_r": 19, "fragment_dmg": 27}),
+    ("rampart", "Rampart", "Raises a tall ridge of dirt to screen a tank or block a low shot.", 530, 2, "rampart",
+     {}),
     ("starfall", "Starfall", "Not for sale. A falling star.", 0, 0, "shell",
      {"r": 150, "dmg": 220}),
 ]
 HIDDEN_WEAPONS = {"starfall"}
 NEW_WEAPONS = {"comet", "echo", "faultline", "ward"}
+FIELD_PACK_WEAPONS = {"sunburst", "pinwheel", "rampart"}
 WEAPON_KEYS = [w[0] for w in WEAPONS]
 WEAPON_BY_KEY = {w[0]: w for w in WEAPONS}
 
@@ -143,8 +150,30 @@ STYLES = {
         "crust": (248, 250, 255), "crust2": (220, 232, 246), "loose": (190, 206, 226),
         "band": 16, "stars": True,
     },
+    "Glass Basin": {
+        "sky": [(28, 50, 92), (86, 148, 166), (166, 245, 215)],
+        "sun": (217, 255, 216), "ridge": [(73, 118, 144), (43, 83, 111)],
+        "strata": [(57, 116, 122), (43, 97, 109), (65, 142, 133), (45, 89, 111)],
+        "crust": (142, 235, 200), "crust2": (86, 174, 159), "loose": (62, 118, 122),
+        "band": 12, "stars": True,
+    },
+    "Twin Summits": {
+        "sky": [(33, 25, 61), (124, 64, 103), (246, 170, 143)],
+        "sun": (255, 219, 173), "ridge": [(122, 77, 123), (72, 53, 98)],
+        "strata": [(83, 64, 97), (69, 51, 83), (108, 77, 111), (58, 45, 69)],
+        "crust": (218, 158, 141), "crust2": (144, 97, 124), "loose": (104, 69, 97),
+        "band": 18, "stars": True,
+    },
+    "Tidal Steps": {
+        "sky": [(25, 59, 95), (87, 144, 191), (218, 232, 207)],
+        "sun": (255, 245, 212), "ridge": [(87, 130, 148), (57, 91, 128)],
+        "strata": [(91, 113, 112), (74, 91, 102), (123, 132, 111), (66, 78, 89)],
+        "crust": (231, 199, 124), "crust2": (170, 162, 104), "loose": (124, 112, 82),
+        "band": 10, "stars": False,
+    },
 }
 STYLE_NAMES = list(STYLES.keys())
+CLASSIC_STYLE_NAMES = STYLE_NAMES[:STYLE_NAMES.index("Glass Basin")]
 
 def _font(*names):
     """The first DejaVu file that exists: Debian/Ubuntu and Fedora keep them in different places."""

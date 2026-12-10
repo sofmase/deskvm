@@ -13,6 +13,7 @@ DEFAULTS = {
     "aim_help": 1,         # 0 off, 1 short arc, 2 full arc
     "weather": True,
     "shake": True,
+    "reduced_blasts": False,
     "shot_trail": True,
     "setup": None,         # last New Game setup
     "online_name": "",     # name shown to other players online

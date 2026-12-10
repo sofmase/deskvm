@@ -9,7 +9,8 @@ import pygame
 from .config import (W, H, HUD_H, GRAVITY, WIND_ACCEL, POWER_TO_SPEED, MAX_WIND, TANK_MAX_HP,
                      FALL_SAFE, FALL_DMG, TURN_CAP, MONEY_PER_HP, KILL_BONUS, SURVIVOR_BONUS,
                      ROUND_STIPEND, WEAPON_KEYS, WEAPON_BY_KEY, ITEMS, SHIELD_HP,
-                     REPAIR_HP, START_MONEY, INK, TEAM_NAMES, TEAM_COLORS, NEW_WEAPONS)
+                     REPAIR_HP, START_MONEY, INK, TEAM_NAMES, TEAM_COLORS, NEW_WEAPONS,
+                     FIELD_PACK_WEAPONS)
 from .terrain import Terrain, make_background, make_space_background
 from . import ui
 
@@ -18,19 +19,21 @@ MAX_PARTICLES = 650
 MAGNET_R = 120
 LIGHT = {"day": 1.06, "dusk": 1.0, "night": 0.62}
 PROJECTILE_COLORS = {"dive": (98, 225, 255), "echo": (218, 153, 248),
-                     "fault": (255, 184, 89), "ward": (136, 244, 183)}
+                     "fault": (255, 184, 89), "ward": (136, 244, 183),
+                     "sunburst": (255, 166, 70), "pinwheel": (240, 141, 180), "rampart": (211, 180, 117)}
 STARTER_AMMO = {"boulder": 2, "skipper": 1, "comet": 1}
 
 
 class Player:
-    def __init__(self, idx, name, color, kind, team=None, extended_arsenal=True):
+    def __init__(self, idx, name, color, kind, team=None, extended_arsenal=True, field_pack=True):
         self.idx = idx
         self.name = name
         self.color = color
         self.kind = kind            # 0 human, 1..3 CPU easy/normal/hard
         self.team = team
         self.money = START_MONEY
-        self.inv = {k: 0 for k in WEAPON_KEYS if extended_arsenal or k not in NEW_WEAPONS}
+        self.inv = {k: 0 for k in WEAPON_KEYS
+                    if (extended_arsenal or k not in NEW_WEAPONS) and (field_pack or k not in FIELD_PACK_WEAPONS)}
         self.inv.update({i[0]: 0 for i in ITEMS})
         self.inv["pebble"] = -1     # unlimited
         if extended_arsenal:
@@ -66,11 +69,14 @@ class Player:
 
 
 class Match:
-    def __init__(self, specs, rounds, style, teams=0, aim_help=1, extended_arsenal=True):
+    def __init__(self, specs, rounds, style, teams=0, aim_help=1, extended_arsenal=True, field_pack=True,
+                 wrap_edges=False):
         # specs: list of (name, color, kind)
-        self.players = [Player(i, n, c, k, (i % teams) if teams else None, extended_arsenal=extended_arsenal)
-                        for i, (n, c, k) in enumerate(specs)]
         self.extended_arsenal = extended_arsenal
+        self.field_pack = field_pack and extended_arsenal
+        self.wrap_edges = wrap_edges
+        self.players = [Player(i, n, c, k, (i % teams) if teams else None, extended_arsenal, self.field_pack)
+                        for i, (n, c, k) in enumerate(specs)]
         self.rounds = rounds
         self.style = style
         self.teams = teams
@@ -80,6 +86,15 @@ class Match:
         self.flags = {}
         self.cheat_rounds = set()
         self.online = None          # online.Session for a game over the relay
+
+    def finished(self, after_current=False):
+        return bool(self.rounds) and self.round_no + after_current >= self.rounds
+
+    def round_label(self, compact=False):
+        n = self.round_no + 1
+        if compact:
+            return f"R{n}/{self.rounds}" if self.rounds else f"R{n}"
+        return f"Round {n} of {self.rounds}" if self.rounds else f"Round {n}"
 
     def standings(self):
         return sorted(self.players, key=lambda p: (-p.wins, -p.kills, -p.damage, p.idx))
@@ -143,14 +158,15 @@ class Projectile:
 
 
 class Blast:
-    __slots__ = ("x", "y", "r", "t", "dur", "dirt", "hue")
+    __slots__ = ("x", "y", "r", "t", "dur", "dirt", "hue", "sunburst")
 
-    def __init__(self, x, y, r, dirt=False, hue=None):
+    def __init__(self, x, y, r, dirt=False, hue=None, sunburst=False):
         self.x, self.y, self.r = x, y, r
         self.t = 0.0
-        self.dur = 0.4 + r / 150.0
+        self.dur = 2.5 if sunburst else 0.4 + r / 150.0
         self.dirt = dirt
         self.hue = hue
+        self.sunburst = sunburst
 
 
 def hue_rgb(h, s=0.85, v=1.0):
@@ -159,13 +175,15 @@ def hue_rgb(h, s=0.85, v=1.0):
 
 
 class Battle:
-    def __init__(self, match, style, seed, sound=None, fast=False, tod="dusk", weather=None, shake_on=True):
+    def __init__(self, match, style, seed, sound=None, fast=False, tod="dusk", weather=None, shake_on=True,
+                 reduced_blasts=False):
         self.match = match
         self.style = style
         self.sound = sound
         self.fast = fast
         self.tod = tod
         self.shake_on = shake_on
+        self.reduced_blasts = reduced_blasts
         self.rng = np.random.default_rng(seed)
         self.prng = random.Random(seed)
         self.terrain = Terrain(style, self.rng, light=LIGHT.get(tod, 1.0))
@@ -204,6 +222,7 @@ class Battle:
         self.particles = []
         self.beams = []
         self.floaters = []
+        self.last_fire = None
         self.pending = []
         self.fires = []
         self.burn = {}
@@ -314,6 +333,8 @@ class Battle:
         ts = np.arange(1, int(t_max / dt)) * dt
         drift = np.minimum(ts, -vy / self.g) if (weapon or tank.weapon) == "comet" else ts
         xs = x0 + vx * drift + 0.5 * ax * drift * drift
+        if self.match.wrap_edges:
+            xs %= W
         ys = y0 + vy * ts + 0.5 * self.g * ts * ts
         xi = xs.astype(int)
         yi = ys.astype(int)
@@ -364,8 +385,9 @@ class Battle:
         if self.phase != "aim" or t.player.inv.get("repair", 0) <= 0 or t.hp >= TANK_MAX_HP:
             return False
         t.player.inv["repair"] -= 1
-        t.hp = min(TANK_MAX_HP, t.hp + REPAIR_HP)
-        self.floaters.append([t.x, t.y - 40, "+%d" % REPAIR_HP, (130, 230, 130), 1.2])
+        gain = min(TANK_MAX_HP - t.hp, REPAIR_HP)
+        t.hp += gain
+        self.floaters.append([t.x, t.y - 76, "+%d" % gain, (130, 230, 130), 1.2])
         self.play("buy")
         return True
 
@@ -386,6 +408,7 @@ class Battle:
         if self.sync is not None:
             self.sync.fired(self, t)
         key = t.weapon if t.player.has(t.weapon) else "pebble"
+        self.last_fire = (key, t.player.name, tuple((tank.hp, tank.shield) for tank in self.tanks))
         t.player.use(key)
         spec = WEAPON_BY_KEY[key]
         kind, params = spec[5], spec[6]
@@ -488,7 +511,7 @@ class Battle:
             return
         if t.player.god:
             if amount >= 1:
-                self.floaters.append([t.x, t.y - 44, "0", (255, 220, 120), 0.8])
+                self.floaters.append([t.x, t.y - 76, "0", (255, 220, 120), 0.8])
             return
         if t.shield > 0:
             absorbed = min(t.shield, amount)
@@ -516,7 +539,7 @@ class Battle:
                 owner.player.money += KILL_BONUS
             self.pending.append([0.35, ("deathblast", t, owner)])
 
-    def explode(self, x, y, r, dmg, owner, sound=True, hue=None):
+    def explode(self, x, y, r, dmg, owner, sound=True, hue=None, sunburst=False):
         cols = []
         for _ in range(6):
             sx = x + self.prng.uniform(-r, r) * 0.7
@@ -526,7 +549,7 @@ class Battle:
         self.terrain.carve(x, y, r)
         if self.match.flags.get("rainbow"):
             hue = self.time * 0.37 + x * 0.002
-        self.blasts.append(Blast(x, y, r, hue=hue))
+        self.blasts.append(Blast(x, y, r, hue=hue, sunburst=sunburst))
         self.shake = max(self.shake, min(16.0, r / 4.5))
         for t in self.tanks:
             if not t.alive:
@@ -543,6 +566,8 @@ class Battle:
         self.add_particles(x, y, 4 + r // 12, (90, 88, 92), speed=40, kind=1, life=1.8, size=5, up=30)
         if sound:
             self.play("boom_l" if r >= 50 else "boom_s", 0.6 + min(0.4, r / 120))
+            if sunburst:
+                self.play("rumble", 0.78)
 
     # ------------------------------------------------------------ projectiles
     def impact(self, p, x, y, tank, prevx, prevy):
@@ -567,6 +592,25 @@ class Battle:
             self.play("dirt", 0.65)
         elif k == "ward":
             self.ward_burst(x, y, prm, p.owner)
+            p.dead = True
+        elif k == "sunburst":
+            self.explode(x, y, prm["r"], prm["dmg"], p.owner, sunburst=True)
+            p.dead = True
+        elif k == "pinwheel":
+            self.explode(x, y, prm["r"], prm["dmg"], p.owner, hue=0.92)
+            fragment = {"r": prm["fragment_r"], "dmg": prm["fragment_dmg"]}
+            carry = max(-38.0, min(38.0, p.vx * 0.15))
+            for vx, vy in ((-145, -165), (-78, -116), (78, -116), (145, -165)):
+                self.projectiles.append(Projectile(p.key, "shell", fragment, x, y - 9, vx + carry, vy, p.owner))
+            p.dead = True
+        elif k == "rampart":
+            if 0 <= x < W:
+                ground = min(H - 2, self.terrain.surface_y(x))
+                for lift, width in ((0, 26), (12, 24), (24, 22), (36, 18), (48, 15)):
+                    self.terrain.add_dirt(x, ground - lift, width)
+                self.blasts.append(Blast(x, ground - 24, 32, dirt=True))
+                self.add_particles(x, ground - 36, 20, self.terrain.pal["loose"], speed=95, kind=0, life=0.7)
+                self.play("dirt")
             p.dead = True
         elif k == "roller":
             if tank:
@@ -718,15 +762,20 @@ class Battle:
             if p.kind == "cluster" and p.vy > 0:
                 self.split_cluster(p)
                 return
+            prevx = p.x
+            if self.match.wrap_edges:
+                wrapped = nx % W
+                prevx += wrapped - nx
+                nx = wrapped
             if nx < -60 or nx > W + 60 or p.age > 40:
                 p.dead = True
                 return
             if ny >= H - 1:
-                self.impact(p, nx, H - 2, None, p.x, p.y)
+                self.impact(p, nx, H - 2, None, prevx, p.y)
                 return
             hit = self.tank_hit(nx, ny, p.owner if p.age < 0.3 else None)
             if hit or self.terrain.is_solid(nx, ny):
-                self.impact(p, nx, ny, hit, p.x, p.y)
+                self.impact(p, nx, ny, hit, prevx, p.y)
             else:
                 p.x, p.y = nx, ny
         elif p.mode == "echo":
@@ -1052,8 +1101,16 @@ class Battle:
         dst.blit(self.world, (ox, oy))
         if show_trace and len(self.trace_points) > 1:
             points = [(x + ox, y + oy) for x, y in self.trace_points]
-            pygame.draw.lines(dst, (32, 31, 53), False, points, 3)
-            pygame.draw.lines(dst, ui.lerp_col(self.trace_color, (236, 225, 198), 0.25), False, points, 1)
+            ends = []
+            if self.match.wrap_edges:
+                ends = [i for i, (a, b) in enumerate(zip(points, points[1:]), 1) if abs(a[0] - b[0]) > W / 2]
+            start = 0
+            for end in (*ends, len(points)):
+                if end - start >= 2:
+                    line = points[start:end]
+                    pygame.draw.lines(dst, (32, 31, 53), False, line, 3)
+                    pygame.draw.lines(dst, ui.lerp_col(self.trace_color, (236, 225, 198), 0.25), False, line, 1)
+                start = end
         for t in self.tanks:
             self.draw_tank(dst, t, ox, oy)
         for f in self.fires:
@@ -1097,8 +1154,8 @@ class Battle:
         self.draw_weather(dst)
         for t in self.tanks:
             self.draw_label(dst, t, ox, oy)
-        for f in self.floaters:
-            ui.text(dst, f[2], (int(f[0]) + ox, int(f[1]) + oy), 18, f[3], bold=True, anchor="center", shadow=True)
+        if self.floaters:
+            self.draw_floaters(dst, ox, oy)
         for p in self.projectiles:
             if p.y < HUD_H + 4 and 0 <= p.x < W:
                 x = int(p.x)
@@ -1156,6 +1213,35 @@ class Battle:
             pygame.draw.circle(dst, sc, (x, y - 9), 23, 2)
             pygame.draw.circle(dst, ui.shade(sc, 0.7), (x, y - 9), 20, 1)
 
+    def tank_display_rects(self, ox, oy):
+        """Screen bounds of the hull, equipment and crew labels, including shake."""
+        for t in self.tanks:
+            x, y = int(t.x) + ox, int(t.y) + oy
+            if t.alive:
+                yield pygame.Rect(x - 32, y - (68 if t.chute else 40), 65, 74 if t.chute else 46)
+                w, h = ui.font(13, True).size(t.player.name)
+                label_y = y - 22 * int(t.chute)
+                yield pygame.Rect(x - w // 2 - 14, label_y - 46 - h, w + 17, h + 12)
+                if t is self.cur and self.phase == "aim":
+                    yield pygame.Rect(x - 8, label_y - 70, 17, 16)
+            elif t.wreck:
+                yield pygame.Rect(x - 14, y - 15, 29, 18)
+
+    def draw_floaters(self, dst, ox, oy):
+        occupied = list(self.tank_display_rects(ox, oy))
+        for x, y, label, color, _ in reversed(self.floaters):
+            image = ui.render(label, 18, color, True)
+            rect = image.get_rect(center=(int(x) + ox, int(y) + oy))
+            rect.left = max(3, min(rect.left, W - rect.width - 4))
+            # Keep a number near its impact, moving upward to clear a nearby crew or number.
+            while rect.top >= HUD_H:
+                hit = rect.inflate(2, 4).collidelist(occupied)
+                if hit == -1:
+                    ui.text(dst, label, rect.topleft, 18, color, bold=True, shadow=True)
+                    occupied.append(rect.inflate(2, 4))
+                    break
+                rect.bottom = occupied[hit].top - 3
+
     def draw_label(self, dst, t, ox, oy):
         if not t.alive:
             return
@@ -1181,7 +1267,7 @@ class Battle:
         tr = p.trail
         n = len(tr)
         hot = p.key == "starfall"
-        tint = PROJECTILE_COLORS.get(p.kind)
+        tint = PROJECTILE_COLORS.get(p.kind) or PROJECTILE_COLORS.get(p.key)
         for i, (tx, ty) in enumerate(tr if p.mode not in ("echo", "fault") else ()):
             if i % 2:
                 continue
@@ -1240,6 +1326,11 @@ class Battle:
         elif p.kind == "ward":
             pygame.draw.polygon(dst, tint, [(x, y - 8), (x + 5, y), (x, y + 8), (x - 5, y)])
             pygame.draw.line(dst, (236, 255, 247), (x, y - 6), (x, y + 3), 2)
+        elif tint:
+            radius = 8 if p.kind == "sunburst" else (5 if p.kind != "shell" else 3)
+            pygame.draw.circle(dst, (36, 29, 43), (x, y), radius + 1)
+            pygame.draw.circle(dst, tint, (x, y), radius)
+            pygame.draw.circle(dst, INK, (x - 1, y - 1), max(1, radius // 2))
         else:
             r = 3 if p.p.get("r", 20) < 30 else (4 if p.p.get("r", 20) < 60 else 6)
             pygame.draw.circle(dst, (30, 30, 34), (x, y), r + 1)
@@ -1248,6 +1339,9 @@ class Battle:
     def draw_blast(self, dst, b, ox, oy):
         k = b.t / b.dur
         x, y = int(b.x) + ox, int(b.y) + oy
+        if b.sunburst:
+            self.draw_sunburst(dst, x, y, b.r, b.t)
+            return
         if b.dirt:
             rr = int(b.r * min(1.0, k * 4))
             pygame.draw.circle(dst, ui.lerp_col((200, 170, 120), self.terrain.pal["loose"], k), (x, y), max(1, rr), 3)
@@ -1270,6 +1364,60 @@ class Battle:
         else:
             kk = (k - 0.55) / 0.45
             pygame.draw.circle(dst, ui.lerp_col(mid, cool, kk), (x, y), int(rr * (1 + 0.2 * kk)), max(1, int(7 * (1 - kk))))
+
+    def draw_sunburst(self, dst, x, y, radius, t):
+        # A ground shock front, a rising column and a wind-sheared canopy. This only draws pixels
+        # so display settings never affect the crater, damage or online turn result.
+        sky = self.bg.get_at((min(W - 1, max(0, x)), min(H - 1, max(HUD_H, y - radius))))[:3]
+        for delay, stretch, color in ((0.0, 1.0, (255, 223, 167)), (0.13, 0.78, (255, 157, 86))):
+            wave = (t - delay) / 0.82
+            if 0 <= wave < 1:
+                wide = int(radius * stretch * (0.58 + 2.2 * wave))
+                high = max(2, wide // 4)
+                col = ui.lerp_col(color, sky, 0.63 * wave + (0.28 if self.reduced_blasts else 0))
+                pygame.draw.ellipse(dst, col, (x - wide, y - high, 2 * wide, 2 * high), max(1, int(5 - 4 * wave)))
+        if t < 0.29:
+            fire = min(1.0, t / 0.26)
+            outer = int(radius * (0.52 + 0.54 * fire))
+            ember = ui.lerp_col((248, 148, 76), (178, 78, 55), fire)
+            core = ui.lerp_col((246, 162, 95) if self.reduced_blasts else (255, 244, 192), (249, 116, 48), fire)
+            pygame.draw.circle(dst, ember, (x, y), outer)
+            pygame.draw.circle(dst, core, (x, y - outer // 10), outer * 4 // 5)
+            if not self.reduced_blasts:
+                heat = ui.lerp_col((255, 251, 220), (255, 182, 87), fire)
+                pygame.draw.circle(dst, heat, (x, y - outer // 7), outer // 2)
+        if t < 0.82:
+            ember = ui.lerp_col((255, 216, 136), sky, t / 0.82)
+            for i in range(18):
+                a = i * (2 * math.pi / 18) + math.sin(i) * 0.14
+                reach = radius * (0.26 + t * (1.55 + 0.50 * math.sin(i * 3.1)))
+                px = int(x + math.cos(a) * reach)
+                py = int(y + math.sin(a) * reach * 0.55 - t * radius / 3)
+                pygame.draw.line(dst, ember, (px, py),
+                                 (int(px - math.cos(a) * 8), int(py - math.sin(a) * 5)), 2)
+        rise = min(1.0, t / 0.95)
+        fade = max(0, (t - 0.93) / 1.57)
+        drift = self.wind_eff * 6 * t
+        if t >= 0.12:
+            for i in range(9):
+                f = i / 8
+                cy = int(y - radius * (0.1 + f * 1.25) * rise)
+                cx = int(x + drift * f + math.sin(f * 10 + t * 2) * 11 * rise)
+                rr = int(radius * (0.16 + f * 0.10) * (0.45 + 0.55 * rise))
+                shade = ui.lerp_col((126, 68, 55), (91, 75, 87), f)
+                pygame.draw.circle(dst, ui.lerp_col(shade, sky, fade), (cx, cy), rr)
+            cy = y - int(radius * (0.23 + 1.19 * rise))
+            for dx, dy, size in ((-0.60, 0.10, 0.29), (0.61, 0.10, 0.27), (-0.31, -0.13, 0.36),
+                                 (0.29, -0.13, 0.35), (0, -0.24, 0.40)):
+                cx = int(x + drift + dx * radius * rise)
+                p = (cx, cy + int(dy * radius * rise))
+                rr = int(radius * size * (0.44 + 0.56 * rise))
+                smoke = ui.lerp_col((241, 149, 81), (96, 76, 93), rise)
+                shade = ui.lerp_col(ui.shade(smoke, 0.78), sky, fade)
+                rim = ui.lerp_col(ui.shade(smoke, 1.16), sky, fade)
+                pygame.draw.circle(dst, shade, p, rr)
+                pygame.draw.circle(dst, ui.lerp_col(smoke, sky, fade), (p[0] - rr // 9, p[1] - rr // 6), rr * 4 // 5)
+                pygame.draw.circle(dst, rim, (p[0] - rr // 4, p[1] - rr // 3), rr // 2)
 
 
 class PracticeBattle(Battle):

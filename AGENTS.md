@@ -148,6 +148,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
+  HUD controls from the active font and verify text in the guest as well as on the Mac.
+
 - **VM creation on stock macOS**: Apple's LibreSSL `openssl passwd` lacks `-6`. Generate guest
   password hashes in Rust. SHA-crypt salts are limited to 16 encoded characters, so supply 12
   random bytes to the encoder before hashing.
@@ -381,6 +384,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   order in ROADMAP.md "Phase 3". Nothing built yet; next step is the fork experiment.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
+- `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
+  floating damage numbers clear of tanks. Review six recent shots with F2 or Shot log.
+- `done (2026-12-10)` **Craterline maps and arsenal**: three new fields, three weapons, six
+  training courses, Sunburst effects, optional horizontal wrap and unlimited rounds.
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
   native status menu and center the icons beside the card labels in VM Controls.
 - `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
@@ -526,8 +533,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   (KDE menu Games → Craterline, `craterline`). Source now in this repo (`games/craterline/`),
   installed in every VM by default; headless `--selftest` passes. Second pass: 13 cheats (backquote console or typed codes,
   cheated rounds flagged), Kite / Cinderflow / Blink Flare / Lodestone, teams, day-dusk-night and
-  weather, options screen, Hall of Fame. Known small overlaps: damage number over a tank name,
-  turn banner over the moon, banner says the weather in moon mode.
+  weather, options screen, Hall of Fame. Known small issues: turn banner over the moon,
+  banner says the weather in moon mode.
 
 ## Progress log (newest first)
 
@@ -650,6 +657,23 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   xterm rect right; idle KWin ~1%; `top -d 0.1` in Konsole: KWin ~150% in Apps mode vs ~45% in
   Desktop mode (each change is a full 2x window capture; Plasma 6 needs no captures, ~76% both).
   1x Mac screen: cursor 32 px box at 1x as expected.
+- **Craterline combat feedback and shot log** (`78f254b`): move weapon and shot feedback away
+  from the ground and clear visible equipment and crew labels. Keep six settled shots per
+  round, including shots made by CPUs and remote crews. Verify feedback on both screen edges,
+  a high tank with a parachute, on-screen damage numbers and authoritative online results.
+  Four focused UI tests, 15 weapon tests, the complete offline self-test on macOS and Debian,
+  and six loopback multiplayer scenarios with 413 matching turn digests passed. Built and
+  checked the ad hoc DMG. Launched the packaged game through Quick Launch on a fresh Debian VM,
+  checked SSH and the low-tank scene in Apps Mode, and opened and closed the log in the Mac
+  window. The development build is local.
+- **Craterline fields, weapons, and match rules** (`9130c9f`): add Glass Basin, Twin Summits and
+  Tidal Steps, Sunburst's crater, shockwaves and smoke, Pinwheel's impact fragments and Rampart
+  dirt cover. Add Wrap to local setup and compatible lobbies, and Endless and uncapped finite
+  round counts. Use the Scorched Earth 1.5 shareware executable's option strings and bundled
+  manual as research. Verified 15 focused tests, the four-round self-test on macOS and from the
+  installed Debian game, all six loopback multiplayer scenarios, a full 13-round match with
+  200 matching turn digests, and the local Endless transition into round 14. Built and verified
+  the development DMG and launched the bundled game as a Mac window from a fresh Debian VM.
 - **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
   Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
   The status item keeps its menu bar position with an autosave name. Within VM Controls

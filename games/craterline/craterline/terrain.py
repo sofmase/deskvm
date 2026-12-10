@@ -57,6 +57,29 @@ def gen_heights(style, w, h, rng):
             prev = lvl
             pos += seg
         y += 4 * vn(40)
+    elif style == "Glass Basin":
+        u = x / max(1, w - 1)
+        rim = np.clip((np.abs(u - 0.5) - 0.17) / 0.32, 0, 1)
+        rim = rim * rim * (3 - 2 * rim)
+        y = h * (0.83 - 0.39 * rim) - 46 * np.exp(-((u - 0.50) / 0.11) ** 2)
+        y += 20 * vn(w * 0.28) + 4 * vn(w * 0.025)
+    elif style == "Twin Summits":
+        u = x / max(1, w - 1)
+        y = h * 0.82 + 22 * vn(w * 0.24)
+        for c in (0.31, 0.69):
+            center = c + rng.uniform(-0.04, 0.04)
+            width = rng.uniform(0.09, 0.14)
+            y -= h * rng.uniform(0.34, 0.43) * np.clip(1 - np.abs(u - center) / width, 0, 1) ** 0.75
+        y += 9 * vn(w * 0.043)
+    elif style == "Tidal Steps":
+        u = x / max(1, w - 1)
+        if rng.random() < 0.5:
+            u = 1 - u
+        y = np.full(w, h * 0.58)
+        for center, step in ((0.15, 0.14), (0.34, 0.08), (0.56, -0.19), (0.75, -0.13), (0.88, 0.09)):
+            t = np.clip((u - center) / 0.055 + 0.5, 0, 1)
+            y += h * step * t * t * (3 - 2 * t)
+        y += 7 * vn(w * 0.11)
     else:  # Frost Dunes
         period = rng.uniform(170, 250)
         ph = x / period * 2 * math.pi + rng.uniform(0, 6)

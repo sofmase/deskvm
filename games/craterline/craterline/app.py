@@ -88,7 +88,7 @@ class App:
         lvl = self.settings["cpu_level"]
         cfg = {"n": 2, "rounds": 5, "style": 0, "kinds": [0, lvl, lvl, lvl, lvl, lvl],
                "names": [PALETTE[i][1] for i in range(6)], "colors": list(range(6)), "teams": 0,
-               "aim": self.settings["aim_help"]}
+               "aim": self.settings["aim_help"], "wrap": False}
         saved = self.settings.get("setup")
         if isinstance(saved, dict):
             for k, v in saved.items():
@@ -111,13 +111,17 @@ class App:
             else:
                 self.toast("Audio unavailable", "Press M twice to retry the audio device.")
 
-    def start_match(self, specs, rounds, style, teams=0, aim_help=1):
-        self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help)))
+    def start_match(self, specs, rounds, style, teams=0, aim_help=1, wrap_edges=False):
+        self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help,
+                                              wrap_edges=wrap_edges)))
 
     # ------------------------------------------------------------ cheats glue
     def toast(self, title, msg):
         self.toasts.append([title, msg or "", 2.8])
         self.toasts = self.toasts[-3:]
+
+    def toast_rect(self, index):
+        return pygame.Rect(W - 412, HUD_H + 30 + index * 60, 400, 54)
 
     def cheats_used_hint(self):
         m = getattr(self.scene, "match", None)
@@ -129,7 +133,8 @@ class App:
             return False
         if getattr(getattr(sc, "match", None), "online", None) is not None:
             return False           # cheats would split the machines' games apart
-        return isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
+        return (isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
+                and not getattr(sc, "shot_log_open", False))
 
     def run_code(self, code, arg=""):
         if code == "give" and not arg:
@@ -182,10 +187,9 @@ class App:
 
     def draw(self):
         self.scene.draw(self.screen)
-        paused = getattr(self.scene, "pause", None) is not None
+        paused = getattr(self.scene, "pause", None) is not None or getattr(self.scene, "shot_log_open", False)
         for i, (title, msg, left) in enumerate([] if paused else self.toasts):
-            r = pygame.Rect(0, 0, 400, 54)
-            r.topright = (W - 12, HUD_H + 30 + i * 60)
+            r = self.toast_rect(i)
             k = min(1.0, left / 0.3)
             s = pygame.Surface(r.size, pygame.SRCALPHA)
             s.fill((14, 16, 26, int(235 * k)))
@@ -526,6 +530,14 @@ def _selftest(outdir):
             break
     assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
     assert sc.impact is not None and sc.impact[0] == "pebble"
+    assert list(sc.shot_log) == [("pebble", "You", sc.impact[1])]
+    _key(pygame.K_F2)
+    frames(1)
+    assert sc.shot_log_open
+    snap("shot_log")
+    _click(sc.shot_log_rects()[1].center)
+    frames(1)
+    assert sc.human_turn()
     assert len(b.trace_points) > 5, "the actual shot's trail should remain after impact"
     _key(pygame.K_v)
     frames(1)
@@ -634,7 +646,8 @@ def _selftest(outdir):
     _key(pygame.K_DOWN)
     _key(pygame.K_RIGHT)                    # 2 teams
     _key(pygame.K_DOWN)                     # aim help (Short arc)
-    _key(pygame.K_DOWN)
+    _key(pygame.K_DOWN)                     # screen edges (Open)
+    _key(pygame.K_DOWN)                     # crew 1: Human
     _key(pygame.K_DOWN)                     # crew 2: Hard
     _key(pygame.K_DOWN)
     _key(pygame.K_LEFT)                     # crew 3: Normal
