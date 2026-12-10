@@ -19,6 +19,7 @@ mod firstboot;
 mod login;
 mod ops;
 mod qcow2;
+mod recovery;
 mod sandbox;
 mod template_disk;
 
@@ -1053,7 +1054,7 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
 
 /// Where a suspended VM's memory is saved.
 pub(crate) fn suspend_file(cfg: &Config) -> PathBuf {
-    cfg.dir.join("suspended.vzvmsave")
+    cfg.dir.join(recovery::STATE)
 }
 
 /// The Mac folders a VM sees, as one virtiofs share (missing folders are left out).
@@ -1757,7 +1758,7 @@ impl VmWindow {
         self.window().makeFirstResponder(Some(&**self.ivars().view.get().unwrap()));
     }
 
-    fn start(&self, show_desktop: bool) {
+    fn start(&self, show_desktop: bool, interactive: bool) {
         if !unsafe { self.vm().canStart() } {
             return;
         }
@@ -1770,28 +1771,70 @@ impl VmWindow {
             }
         }
         let state = suspend_file(&self.ivars().cfg);
-        if state.exists() && self.ivars().can_save.get() {
+        match state.try_exists() {
+            Ok(false) => {
+                self.cold_start();
+                return;
+            }
+            Err(e) => {
+                self.resume_failed(&e.to_string(), false);
+                return;
+            }
+            Ok(true) => {}
+        }
+        if self.ivars().can_save.get() {
             let this = self.retain();
             let handler = RcBlock::new(move |err: *mut NSError| {
-                let _ = std::fs::remove_file(suspend_file(&this.ivars().cfg));
                 match unsafe { err.as_ref() } {
                     None => {
                         let resumed = this.retain();
-                        let h = RcBlock::new(move |_e: *mut NSError| resumed.after_resume());
+                        let h = RcBlock::new(move |err: *mut NSError| {
+                            if let Some(e) = unsafe { err.as_ref() } {
+                                resumed.resume_failed(&e.localizedDescription().to_string(), interactive);
+                            } else {
+                                let cfg = &resumed.ivars().cfg;
+                                if let Err(e) = std::fs::remove_file(suspend_file(cfg)) {
+                                    vm_log(cfg, &format!("could not remove consumed suspend file: {e}"));
+                                }
+                                recovery::clear_markers(&cfg.dir);
+                                resumed.after_resume();
+                            }
+                        });
                         unsafe { this.vm().resumeWithCompletionHandler(&h) };
                     }
-                    Some(e) => {
-                        // Settings changed since the suspend, or the file is stale: boot normally.
-                        vm_log(&this.ivars().cfg, &format!("could not resume, starting fresh: {}", e.localizedDescription()));
-                        this.cold_start();
-                    }
+                    Some(e) => this.resume_failed(&e.localizedDescription().to_string(), interactive),
                 }
             });
             unsafe { self.vm().restoreMachineStateFromURL_completionHandler(&file_url(&state), &handler) };
             return;
         }
-        let _ = std::fs::remove_file(&state);
-        self.cold_start();
+        self.resume_failed("The current VM configuration cannot restore saved memory.", interactive);
+    }
+
+    fn resume_failed(&self, reason: &str, interactive: bool) {
+        let cfg = &self.ivars().cfg;
+        vm_log(cfg, &format!("resume failed, saved state retained: {reason}"));
+        let recorded = std::fs::write(cfg.dir.join(recovery::ERROR), reason).is_ok();
+        *self.ivars().last_error.borrow_mut() = Some(reason.to_owned());
+        let name = cfg.name.clone();
+        let report = move || {
+            DispatchQueue::main().exec_async(move || MANAGER.with(|manager| {
+                if let Some(manager) = manager.get() {
+                    manager.close_failed_resume(&name);
+                    if interactive && recorded {
+                        manager.start_vm(&name);
+                    }
+                }
+            }));
+        };
+        if self.raw_state() == VZVirtualMachineState::Paused && unsafe { self.vm().canStop() } {
+            let closed = RcBlock::new(move |err: *mut NSError| {
+                if err.is_null() { report.clone()(); }
+            });
+            unsafe { self.vm().stopWithCompletionHandler(&closed) };
+        } else if is_down(self.raw_state()) {
+            report();
+        }
     }
 
     fn cold_start(&self) {
@@ -1972,6 +2015,9 @@ impl VmWindow {
             return "suspending".into();
         }
         if is_down(self.raw_state()) && suspend_file(&self.ivars().cfg).exists() {
+            if self.ivars().cfg.dir.join(recovery::ERROR).exists() {
+                return "resume failed · recovery available".into();
+            }
             return "suspended".into();
         }
         let s = state_name(self.raw_state());
@@ -2218,14 +2264,14 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
     // tick is what force-stops VMs after 60 s and finally lets the app exit.
     unsafe { objc2_foundation::NSRunLoop::mainRunLoop().addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes) };
     if let Some(n) = start {
-        manager.start_vm(&n);
+        manager.start_unattended(&n);
     }
     if let Some(app) = quick {
         manager.open_quick_app_from_menu(app, None);
     }
     for n in login::autostart_vms() {
         if !manager.is_up(&n) {
-            manager.start_vm(&n);
+            manager.start_unattended(&n);
         }
     }
     #[allow(deprecated)]

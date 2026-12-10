@@ -2434,6 +2434,55 @@ impl Manager {
         self.start_vm_with_desktop(name, true)
     }
 
+    pub(crate) fn start_unattended(&self, name: &str) -> String {
+        let old = self.ivars().quiet_start.replace(true);
+        let result = self.start_vm(name);
+        self.ivars().quiet_start.set(old);
+        result
+    }
+
+    pub(crate) fn close_failed_resume(&self, name: &str) {
+        let stopped = self.ivars().running.borrow().get(name).is_some_and(|window|
+            is_down(window.raw_state()) && window.ivars().last_error.borrow().is_some());
+        if !stopped { return; }
+        let failed = self.ivars().running.borrow_mut().remove(name);
+        if let Some(window) = failed {
+            window.stop_network();
+            if let Some(view) = window.ivars().view.get() {
+                unsafe { view.setVirtualMachine(None) };
+            }
+            window.window().close();
+        }
+    }
+
+    fn choose_resume_recovery(&self, cfg: &Config, reason: &str) -> Result<(), String> {
+        if self.ivars().quiet_start.get() {
+            return Err(format!("Resume failed for {}: {reason}. Open the VM in the library for recovery.", cfg.name));
+        }
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&ns(&format!("Could not resume {}", cfg.name)));
+        alert.setInformativeText(&ns(&format!("{reason}\n\nRetry to recover open apps and unsaved work. Starting from saved files keeps a recovery copy of the disk, firmware and memory, then boots Linux. Only files saved to disk appear in the new session.")));
+        alert.addButtonWithTitle(&ns("Retry resume"));
+        alert.addButtonWithTitle(&ns("Cancel"));
+        alert.addButtonWithTitle(&ns("Start from saved files"));
+        match alert.runModal() {
+            1000 => Ok(()),
+            1002 => {
+                match crate::recovery::preserve(&cfg.dir) {
+                    Ok(path) => {
+                        crate::vm_log(cfg, &format!("saved recovery copy at {}", path.display()));
+                        Ok(())
+                    }
+                    Err(error) => {
+                        self.alert("Could not save the recovery copy", &format!("{error}\n\nFree space and try again. Your original saved state is still available."));
+                        Err(error)
+                    }
+                }
+            }
+            _ => Err("Recovery canceled. The saved VM is still available.".into()),
+        }
+    }
+
     fn start_vm_with_desktop(&self, name: &str, show_desktop: bool) -> String {
         let existing = self.ivars().running.borrow().get(name).cloned();
         if let Some(w) = existing {
@@ -2458,6 +2507,15 @@ impl Manager {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if crate::suspend_file(&cfg).exists() {
+            match std::fs::read_to_string(cfg.dir.join(crate::recovery::ERROR)) {
+                Ok(reason) => if let Err(message) = self.choose_resume_recovery(&cfg, &reason) {
+                    return message;
+                },
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return error.to_string(),
+                Err(_) => {}
+            }
+        }
         // Suspended in Apps mode: resume without the desktop and go back to Apps mode once the
         // guest helper reconnects.
         let apps_marker = crate::suspend_file(&cfg).with_extension("apps");
@@ -2467,10 +2525,9 @@ impl Manager {
         } else {
             show_desktop
         };
-        let _ = std::fs::remove_file(&apps_marker);
         match VmWindow::new(cfg, self.mtm()) {
             Ok(w) => {
-                w.start(show_desktop);
+                w.start(show_desktop, !self.ivars().quiet_start.get());
                 self.ivars().running.borrow_mut().insert(name.to_string(), w);
                 self.refresh_header();
                 "starting".into()
@@ -2694,6 +2751,7 @@ impl Manager {
     pub(crate) fn state_text(&self, name: &str) -> String {
         match self.ivars().running.borrow().get(name) {
             Some(w) => w.status_text(),
+            None if crate::suspend_file_exists(name) && crate::vm_path(name).join(crate::recovery::ERROR).exists() => "resume failed · recovery available".into(),
             None if crate::suspend_file_exists(name) => "suspended".into(),
             None => "stopped".into(),
         }
@@ -2709,7 +2767,7 @@ impl Manager {
                 None => w.status_text(),
             },
             Some(w) => w.status_text(),
-            None => "stopped".into(),
+            None => self.state_text(name),
         }
     }
 
@@ -3126,12 +3184,7 @@ impl Manager {
                 }
                 _ => "usage: mode NAME apps|desktop\n".into(),
             },
-            "start" => {
-                self.ivars().quiet_start.set(true);
-                let answer = self.start_vm(&name);
-                self.ivars().quiet_start.set(false);
-                answer + "\n"
-            }
+            "start" => self.start_unattended(&name) + "\n",
             "fullscreen" => match self.ivars().running.borrow().get(&name) {
                 Some(w) => {
                     let want = match line.split_whitespace().nth(2) {
