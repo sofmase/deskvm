@@ -286,9 +286,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-10)` **MacBook Air status item**: reproduce the missing menu
-  bar icon on the built-in display. The identifier comparison reproduced the issue
-  and found a working preview. Any permanent identifier migration is a separate decision.
+- `done (2026-12-10)` **MacBook Air status item**: the regular build uses the verified
+  bundle identifier. The slim DMG installed a visible menu bar icon on the built-in display.
 - `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
   download the Debian template on demand, keep Plasma optional and Craterline bundled,
   and expose the status menu from the library window.
@@ -342,7 +341,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   drag-to-Applications DMG with a SHA-256 checksum. The first prerelease, `v0.1.0`, was built
   locally because the initial hosted macOS job stayed queued.
 - `done (2026-12-09)` **deskvm.app** bundle: `./build.sh` also makes `target/release/deskvm.app`
-  (Info.plist `io.github.sofmase.deskvm`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
+  (Info.plist `io.github.sofmase.deskvm.identity-preview`, AppIcon.icns from `assets/icon.png`, deskvm-net inside,
   signed with the virtualization entitlement); `./install.sh` copies it to /Applications (else
   ~/Applications) and links `deskvm` into the first writable of /opt/homebrew/bin, /usr/local/bin,
   ~/.local/bin. deskvm-net is found next to the resolved executable (symlinks followed).
@@ -453,6 +452,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Permanent MacBook Air status item identifier** (`a12fa14`): build DeskVM with
+  `io.github.sofmase.deskvm.identity-preview`. The login LaunchAgent continues to
+  open the app by path. Built and verified the 21,001,557-byte development DMG,
+  installed from it in `/Applications`, and quit the separate trial app. AppKit
+  reported a visible status item on the built-in display and recorded a native
+  menu open. Checked the Quick Launch entries and passed all 21 Rust tests.
+  No guest was started in this check. Apple notarization remains pending.
 - **MacBook Air status item identifier trial** (build `8636d19`): on macOS 26.6.2,
   launch the same DeskVM app at the same temporary path with each bundle identifier
   in turn, ad hoc signed in both cases and using empty, isolated VM roots. With the
