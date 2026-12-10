@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Retina desktop startup**: match the initial virtual display
+  to the Mac window and apply the correct KDE scale during login and window resizes.
 - `done (2026-12-10)` **KDE Plasma for Debian Quick Apps**: offer an optional
   Plasma Wayland session on an existing Debian VM while keeping the template compact.
 - `done (2026-12-10)` **Fast Apps Mode on Retina**: fill the Mac window with the
@@ -422,6 +424,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Retina desktop size** (`bcaa121`): a new 1280×800-point window now boots with a
+  2560×1600 scanout in Sharp. Apply scale as soon as KWin exposes the output. On a resize,
+  KScreen may keep the old mode first in its preferred list, so match the virtual DRM
+  connector's current dimensions. Verified a fresh Debian guest reached 2560×1600 at 2×,
+  and Plasma followed 1152×720, 1300×752 and 960×620 point windows at 2×. Upgraded the
+  live Debian guest's display service without restarting it and checked 2960×1824 at 2×.
+  All 21 Rust tests passed. Other distributions were not booted for this change.
 - **Optional Plasma and Fast app rendering** (`36ba896`): the Debian Overview can install
   a minimal Plasma Wayland session from the Debian repository and restart into it with the
   existing greetd autologin and standalone KWin fallback. Keep the template unchanged.
