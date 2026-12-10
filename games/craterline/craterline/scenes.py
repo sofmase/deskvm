@@ -1,4 +1,5 @@
 """Screens: title, options, hall of fame, setup, battle, shop, standings, pause menu."""
+from collections import deque
 import math
 import time
 
@@ -22,6 +23,7 @@ CONTROLS = [
     ("E · Tab · 1–0", "open arsenal · cycle · quick slots"),
     ("Drag", "left-drag on the field to aim"),
     ("V", "show or hide the latest shot trail"),
+    ("F2", "review recent shots"),
     ("B / H / K", "shield / patch kit / lodestone"),
     ("`", "cheat console"),
     ("M · F11", "mute · fullscreen"),
@@ -674,6 +676,8 @@ class SetupScene:
 class GameScene:
     battle_type = Battle
     practice = False
+    practice_card = None
+    round_over_card = pygame.Rect(W // 2 - 300, 155, 600, 150)
 
     def __init__(self, app, match, online=None):
         self.app = app
@@ -709,6 +713,9 @@ class GameScene:
         self.shot = None
         self.impact = None
         self.impact_t = 0.0
+        self.shot_log = deque(maxlen=6)
+        self.shot_log_open = False
+        self.shot_log_button = None
         self.vitals = [(t.hp, t.shield) for t in self.battle.tanks] if self.battle is not None else []
         self.hit_pulses = {}
         self.trace_key_down = False
@@ -762,7 +769,7 @@ class GameScene:
     def human_turn(self):
         b = self.battle
         return (b is not None and not self.waiting and b.phase == "aim" and self.pause is None
-                and self.control(b.cur) == "human")
+                and not self.shot_log_open and self.control(b.cur) == "human")
 
     def handle(self, e):
         if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_v):
@@ -780,6 +787,21 @@ class GameScene:
                     self.arsenal = None
                 return
             self.arsenal = None
+        if self.shot_log_open:
+            if ((e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE)
+                    or (e.type == pygame.MOUSEBUTTONDOWN and e.button == 1
+                        and self.shot_log_rects()[1].collidepoint(e.pos))):
+                self.shot_log_open = False
+            return
+        if self.battle is not None and not self.waiting:
+            if ((e.type == pygame.KEYDOWN and e.key == pygame.K_F2)
+                    or (e.type == pygame.MOUSEBUTTONDOWN and e.button == 1
+                        and self.shot_log_button is not None and self.shot_log_button.collidepoint(e.pos))):
+                self.shot_log_open = True
+                self.dragging = False
+                self.held.clear()
+                self.app.sound.play("click", 0.5)
+                return
         if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
             self.pause = PauseMenu(self.app)
             self.dragging = False
@@ -825,7 +847,7 @@ class GameScene:
             elif k == pygame.K_PAGEDOWN:
                 t.power = max(5.0, round(t.power) - 10)
             elif k in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
-                self.fire()
+                b.fire()
             elif k == pygame.K_e:
                 self.open_arsenal()
             elif k == pygame.K_TAB:
@@ -852,7 +874,7 @@ class GameScene:
                     self.dragging = True
                     self.aim_at(e.pos)
             elif e.button == 3:
-                self.fire()
+                b.fire()
         elif e.type == pygame.MOUSEMOTION and self.dragging:
             self.aim_at(e.pos)
         elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
@@ -877,15 +899,6 @@ class GameScene:
         self.held.clear()
         self.app.sound.play("click", 0.5)
 
-    def fire(self):
-        b = self.battle
-        weapon = b.cur.weapon
-        before = [(t.hp, t.shield) for t in b.tanks]
-        b.fire()
-        if b.phase == "flight":
-            self.shot = weapon, before
-            self.impact = None
-
     def update_impact(self, dt):
         self.impact_t -= dt
         b = self.battle
@@ -898,10 +911,13 @@ class GameScene:
                 self.hit_pulses[i] = (0.43, (134, 222, 255))
         self.vitals = vitals
 
-        if self.shot is None or b.phase not in ("aim", "over"):
+        if self.shot is not b.last_fire:
+            self.shot = b.last_fire
+            self.impact = None
+            self.impact_t = 0.0
+        if self.shot is None or self.impact is not None or b.phase not in ("aim", "over"):
             return
-        weapon, before = self.shot
-        self.shot = None
+        weapon, shooter, before = self.shot
         damage = shields = knockouts = restored = 0
         for (hp, shield), t in zip(before, b.tanks):
             damage += max(0, hp - t.hp)
@@ -919,6 +935,7 @@ class GameScene:
             result.append(f"{knockouts} KO")
         self.impact = weapon, "  ·  ".join(result) or "No tank damage"
         self.impact_t = 3.3
+        self.shot_log.append((weapon, shooter, self.impact[1]))
 
     def draw_hit_pulses(self, dst):
         b = self.battle
@@ -942,7 +959,7 @@ class GameScene:
             return
         self.app.sound.play("click", 0.5)
         if bid == "fire":
-            self.fire()
+            b.fire()
         elif bid == "a-":
             t.angle = max(0.0, round(t.angle) - 1)
         elif bid == "a+":
@@ -981,7 +998,7 @@ class GameScene:
             self.online.pump_game(self)     # online games go on behind the pause menu
             if self.battle is None or self.waiting or self.online.frozen():
                 return                      # frozen: link down, or a snapshot is on its way
-        elif self.pause:
+        elif self.pause or self.shot_log_open:
             return
         b = self.battle
         if self.match.flags.get("money"):
@@ -1237,6 +1254,7 @@ class GameScene:
             ui.text(dst, label, (W // 2, y), 30, p.color, bold=True, anchor="center", shadow=True)
         if b.phase == "over":
             self.draw_round_over(dst)
+        self.draw_combat_feedback(dst)
         if self.online is not None:
             left = self.online.turn_left()
             if left is not None:
@@ -1250,13 +1268,14 @@ class GameScene:
                 self.draw_note(dst, *note)
         if self.arsenal is not None and human:
             self.arsenal.draw(dst, b.cur, self.app.mouse)
+        if self.shot_log_open:
+            self.draw_shot_log(dst)
         if self.pause:
             self.pause.draw(dst)
 
     def draw_round_over(self, dst):
         b = self.battle
-        r = pygame.Rect(0, 0, 600, 150)
-        r.center = (W // 2, 230)
+        r = self.round_over_card
         ui.panel(dst, r, PANEL, ACCENT, 14, 2)
         if b.win_label:
             verb = "hold" if b.win_label.startswith("Team") else "holds"
@@ -1427,34 +1446,86 @@ class GameScene:
                     anchor="topright", shadow=True)
         if self.app.sound.muted:
             ui.text(dst, "sound off (M)", (12, HUD_H + 8), 13, (246, 242, 230), shadow=True)
-        if human:
-            note = pygame.Rect(12, H - 68, 602, 56)
-            ui.panel(dst, note, PANEL, EDGE, 9)
-            dst.blit(weapon_badge(t.weapon, 34), (note.x + 10, note.y + 11))
-            ui.text(dst, spec[2], (note.x + 54, note.y + 9), 15, INK, bold=True, max_width=note.w - 66)
-            ui.text(dst, "Drag to aim  ·  Space fire  ·  E arsenal  ·  V shot trail",
-                    (note.x + 54, note.y + 32), 13, INK_DIM)
-        elif self.shot is not None and b.phase == "flight":
-            guided = any(q.kind == "guided" for q in b.projectiles)
-            self.draw_shot_card(dst, self.shot[0], "Hold Left or Right to steer" if guided else "In flight")
-        elif self.shot is not None and b.phase == "settle":
-            self.draw_shot_card(dst, self.shot[0], "Resolving impact")
-        if self.impact is not None and self.impact_t > 0:
-            self.draw_shot_card(dst, *self.impact)
+    def combat_card_rect(self):
+        """Prefer the top right. Leave the hulls and labels clear even on high ground."""
+        b = self.battle
+        blocked = list(b.tank_display_rects(*b.shake_offset()))
+        blocked += [self.app.toast_rect(i) for i in range(len(self.app.toasts))]
+        if self.practice_card is not None:
+            blocked.append(self.practice_card)
+        if b.phase == "over":
+            blocked.append(self.round_over_card)
+        for y in range(HUD_H + 35, H - 62, 68):
+            for x in (W - 386, 12):
+                r = pygame.Rect(x, y, 374, 62)
+                if r.collidelist(blocked) == -1:
+                    return r
+        return None
 
-    def draw_shot_card(self, dst, weapon, label):
+    def draw_combat_feedback(self, dst):
+        b = self.battle
+        self.shot_log_button = None
+        if self.impact_t > 0 and b.phase in ("aim", "over"):
+            weapon, label = self.impact
+        elif b.last_fire is not None and b.phase in ("flight", "settle"):
+            weapon = b.last_fire[0]
+            if any(p.kind == "guided" and not p.dead for p in b.projectiles):
+                label = "Hold Left or Right to steer" if self.control(b.cur) == "human" else "Guided shell in flight"
+            elif b.phase == "settle":
+                label = "Resolving impact"
+            else:
+                label = "In flight"
+        else:
+            weapon = b.cur.weapon
+            label = WEAPON_BY_KEY[weapon][2]
+        r = self.combat_card_rect()
+        if r is None:
+            return
         col = weapon_color(weapon)
-        r = pygame.Rect(W - 401, H - 68, 389, 56)
+        button_label = "Shot log · F2"
+        button_width = ui.font(12, True).size(button_label)[0] + 18
+        button = ui.Button((r.right - button_width - 6, r.y + 4, button_width, 24),
+                           button_label, "shot_log", size=12)
         ui.panel(dst, r, PANEL, ui.shade(col, 0.55), 9)
-        dst.blit(weapon_badge(weapon, 34), (r.x + 10, r.y + 11))
-        ui.text(dst, WEAPON_BY_KEY[weapon][1], (r.x + 54, r.y + 8), 15, col, bold=True)
-        ui.text(dst, label, (r.x + 54, r.y + 31), 14, INK, max_width=r.w - 65)
+        dst.blit(weapon_badge(weapon, 32), (r.x + 9, r.y + 15))
+        ui.text(dst, WEAPON_BY_KEY[weapon][1], (r.x + 49, r.y + 8), 15, col, bold=True,
+                max_width=button.rect.left - r.x - 55)
+        lines = ui.wrap(label, 14, r.w - 59)
+        for i, line in enumerate(lines):
+            ui.text(dst, line, (r.x + 49, r.y + (32 if len(lines) == 1 else 27) + 16 * i), 14, INK)
+        button.draw(dst, self.app.mouse)
+        self.shot_log_button = button.rect
+
+    def shot_log_rects(self):
+        panel = pygame.Rect(0, 0, 728, 99 + max(1, len(self.shot_log)) * 63)
+        panel.center = (W // 2, H // 2)
+        close = pygame.Rect(panel.right - 113, panel.y + 16, 90, 32)
+        return panel, close
+
+    def draw_shot_log(self, dst):
+        r, close = self.shot_log_rects()
+        dst.blit(ui.dim_overlay((W, H), 155), (0, 0))
+        ui.panel(dst, r, PANEL, EDGE, 12)
+        ui.text(dst, "Shot Log", (r.x + 24, r.y + 15), 25, INK, bold=True)
+        ui.text(dst, "Recent shots this round", (r.x + 24, r.y + 49), 14, INK_DIM)
+        ui.Button(close, "Close  Esc", "close", size=13).draw(dst, self.app.mouse)
+        if not self.shot_log:
+            ui.text(dst, "Shot results appear here after impact.", (r.x + 24, r.y + 100), 17, INK_DIM)
+        for i, (weapon, shooter, label) in enumerate(reversed(self.shot_log)):
+            row = pygame.Rect(r.x + 22, r.y + 81 + i * 63, r.w - 44, 56)
+            ui.panel(dst, row, PANEL_HI, radius=7)
+            dst.blit(weapon_badge(weapon, 34), (row.x + 10, row.y + 11))
+            ui.text(dst, WEAPON_BY_KEY[weapon][1], (row.x + 56, row.y + 8), 16, weapon_color(weapon), bold=True)
+            ui.text(dst, shooter, (row.right - 14, row.y + 9), 14, INK_DIM,
+                    anchor="topright", max_width=260)
+            ui.text(dst, label, (row.x + 56, row.y + 32), 14, INK)
 
 
 # ====================================================================== practice
 class PracticeScene(GameScene):
     battle_type = PracticeBattle
     practice = True
+    practice_card = pygame.Rect(14, HUD_H + 12, 476, 127)
     WINDS = (0.0, 6.0, -6.0)
     COURSES = (
         ("Meadow", "day", None, 9, 0.0, 2),
@@ -1486,7 +1557,7 @@ class PracticeScene(GameScene):
         self.banner_t = 0.0
 
     def handle(self, e):
-        if e.type == pygame.KEYDOWN and self.pause is None and self.arsenal is None:
+        if e.type == pygame.KEYDOWN and self.pause is None and self.arsenal is None and not self.shot_log_open:
             action = self.KEYS.get(e.key)
             if action and self.human_turn():
                 self.hud_click(action)
@@ -1523,7 +1594,7 @@ class PracticeScene(GameScene):
     def draw_hud(self, dst):
         super().draw_hud(dst)
         b = self.battle
-        r = pygame.Rect(14, HUD_H + 12, 476, 127)
+        r = self.practice_card
         ui.panel(dst, r, PANEL, EDGE)
         ui.text(dst, b.style + " Range", (r.x + 14, r.y + 10), 17, ACCENT, bold=True)
         shots = b.turns + (b.phase != "aim")

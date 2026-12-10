@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-10)` **Craterline combat feedback**: keep weapon briefings and shot
+  results clear of tanks, and make completed shots reviewable.
 - `done (2026-12-10)` **Craterline maps and arsenal**: three new fields, three weapons, six
   training courses, Sunburst effects, optional horizontal wrap and unlimited rounds.
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the

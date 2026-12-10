@@ -222,6 +222,7 @@ class Battle:
         self.particles = []
         self.beams = []
         self.floaters = []
+        self.last_fire = None
         self.pending = []
         self.fires = []
         self.burn = {}
@@ -384,8 +385,9 @@ class Battle:
         if self.phase != "aim" or t.player.inv.get("repair", 0) <= 0 or t.hp >= TANK_MAX_HP:
             return False
         t.player.inv["repair"] -= 1
-        t.hp = min(TANK_MAX_HP, t.hp + REPAIR_HP)
-        self.floaters.append([t.x, t.y - 40, "+%d" % REPAIR_HP, (130, 230, 130), 1.2])
+        gain = min(TANK_MAX_HP - t.hp, REPAIR_HP)
+        t.hp += gain
+        self.floaters.append([t.x, t.y - 76, "+%d" % gain, (130, 230, 130), 1.2])
         self.play("buy")
         return True
 
@@ -406,6 +408,7 @@ class Battle:
         if self.sync is not None:
             self.sync.fired(self, t)
         key = t.weapon if t.player.has(t.weapon) else "pebble"
+        self.last_fire = (key, t.player.name, tuple((tank.hp, tank.shield) for tank in self.tanks))
         t.player.use(key)
         spec = WEAPON_BY_KEY[key]
         kind, params = spec[5], spec[6]
@@ -508,7 +511,7 @@ class Battle:
             return
         if t.player.god:
             if amount >= 1:
-                self.floaters.append([t.x, t.y - 44, "0", (255, 220, 120), 0.8])
+                self.floaters.append([t.x, t.y - 76, "0", (255, 220, 120), 0.8])
             return
         if t.shield > 0:
             absorbed = min(t.shield, amount)
@@ -1151,8 +1154,8 @@ class Battle:
         self.draw_weather(dst)
         for t in self.tanks:
             self.draw_label(dst, t, ox, oy)
-        for f in self.floaters:
-            ui.text(dst, f[2], (int(f[0]) + ox, int(f[1]) + oy), 18, f[3], bold=True, anchor="center", shadow=True)
+        if self.floaters:
+            self.draw_floaters(dst, ox, oy)
         for p in self.projectiles:
             if p.y < HUD_H + 4 and 0 <= p.x < W:
                 x = int(p.x)
@@ -1209,6 +1212,35 @@ class Battle:
             sc = ui.lerp_col((90, 120, 160), (170, 235, 255), k)
             pygame.draw.circle(dst, sc, (x, y - 9), 23, 2)
             pygame.draw.circle(dst, ui.shade(sc, 0.7), (x, y - 9), 20, 1)
+
+    def tank_display_rects(self, ox, oy):
+        """Screen bounds of the hull, equipment and crew labels, including shake."""
+        for t in self.tanks:
+            x, y = int(t.x) + ox, int(t.y) + oy
+            if t.alive:
+                yield pygame.Rect(x - 32, y - (68 if t.chute else 40), 65, 74 if t.chute else 46)
+                w, h = ui.font(13, True).size(t.player.name)
+                label_y = y - 22 * int(t.chute)
+                yield pygame.Rect(x - w // 2 - 14, label_y - 46 - h, w + 17, h + 12)
+                if t is self.cur and self.phase == "aim":
+                    yield pygame.Rect(x - 8, label_y - 70, 17, 16)
+            elif t.wreck:
+                yield pygame.Rect(x - 14, y - 15, 29, 18)
+
+    def draw_floaters(self, dst, ox, oy):
+        occupied = list(self.tank_display_rects(ox, oy))
+        for x, y, label, color, _ in reversed(self.floaters):
+            image = ui.render(label, 18, color, True)
+            rect = image.get_rect(center=(int(x) + ox, int(y) + oy))
+            rect.left = max(3, min(rect.left, W - rect.width - 4))
+            # Keep a number near its impact, moving upward to clear a nearby crew or number.
+            while rect.top >= HUD_H:
+                hit = rect.inflate(2, 4).collidelist(occupied)
+                if hit == -1:
+                    ui.text(dst, label, rect.topleft, 18, color, bold=True, shadow=True)
+                    occupied.append(rect.inflate(2, 4))
+                    break
+                rect.bottom = occupied[hit].top - 3
 
     def draw_label(self, dst, t, ox, oy):
         if not t.alive:

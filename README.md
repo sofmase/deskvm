@@ -98,8 +98,10 @@ Rebuild the template when updating its Debian packages or the bundled guest help
 
 Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
 **E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
-or press Enter to equip it. Tab cycles through weapons with ammo. The Supply Depot opens
-between rounds.
+or press Enter to equip it. Tab cycles through weapons with ammo. During battle, look near
+the top for the active weapon and its result. Press **F2** or click **Shot log** to review
+the last six shots of the round, including computer and online turns. The Supply Depot
+opens between rounds.
 
 In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.

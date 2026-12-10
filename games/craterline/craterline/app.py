@@ -120,6 +120,9 @@ class App:
         self.toasts.append([title, msg or "", 2.8])
         self.toasts = self.toasts[-3:]
 
+    def toast_rect(self, index):
+        return pygame.Rect(W - 412, HUD_H + 30 + index * 60, 400, 54)
+
     def cheats_used_hint(self):
         m = getattr(self.scene, "match", None)
         return bool(m and m.cheat_rounds)
@@ -130,7 +133,8 @@ class App:
             return False
         if getattr(getattr(sc, "match", None), "online", None) is not None:
             return False           # cheats would split the machines' games apart
-        return isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
+        return (isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
+                and not getattr(sc, "shot_log_open", False))
 
     def run_code(self, code, arg=""):
         if code == "give" and not arg:
@@ -183,10 +187,9 @@ class App:
 
     def draw(self):
         self.scene.draw(self.screen)
-        paused = getattr(self.scene, "pause", None) is not None
+        paused = getattr(self.scene, "pause", None) is not None or getattr(self.scene, "shot_log_open", False)
         for i, (title, msg, left) in enumerate([] if paused else self.toasts):
-            r = pygame.Rect(0, 0, 400, 54)
-            r.topright = (W - 12, HUD_H + 30 + i * 60)
+            r = self.toast_rect(i)
             k = min(1.0, left / 0.3)
             s = pygame.Surface(r.size, pygame.SRCALPHA)
             s.fill((14, 16, 26, int(235 * k)))
@@ -527,6 +530,14 @@ def _selftest(outdir):
             break
     assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
     assert sc.impact is not None and sc.impact[0] == "pebble"
+    assert list(sc.shot_log) == [("pebble", "You", sc.impact[1])]
+    _key(pygame.K_F2)
+    frames(1)
+    assert sc.shot_log_open
+    snap("shot_log")
+    _click(sc.shot_log_rects()[1].center)
+    frames(1)
+    assert sc.human_turn()
     assert len(b.trace_points) > 5, "the actual shot's trail should remain after impact"
     _key(pygame.K_v)
     frames(1)
