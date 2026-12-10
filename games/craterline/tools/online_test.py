@@ -19,6 +19,9 @@ Scenario c: three crews, 2-second turns (--idle-timer); one crew is idle: its cl
 goes away (the leader's computer plays it), then the player presses a key and gets it back.
 Scenario d: three crews; the relay itself restarts mid-game; everyone reconnects, the lowest id
 goes on from its own game and hands it to the others.
+Scenario e: the host starts alone with CPUs. A new player watches the battle before
+taking a CPU's seat and firing their own shots. Remaining CPUs play through the match.
+Scenario f: all tanks are occupied. A late player watches through the end of the match.
 
 Passes when every pair of machines logged the same state digest for every turn and round start
 they both saw, the finishers ended with the same standings, and each scenario's own story is
@@ -58,7 +61,7 @@ def start_relay(port):
     return p
 
 
-def run_bots(relay, rounds, bots, timer=0, timeout=300, shots=None, during=None):
+def run_bots(relay, rounds, bots, timer=0, timeout=300, shots=None, during=None, start_crews=None):
     """bots: list of dicts {id, args, rejoin}. rejoin: when that bot quits through the menu
     (rc 4), a new process starts with the same home and rejoins with the saved seat.
     during(elapsed): called while the bots run (scenario d restarts the relay from here)."""
@@ -70,7 +73,7 @@ def run_bots(relay, rounds, bots, timer=0, timeout=300, shots=None, during=None)
     def launch(key, i, role, extra):
         out = os.path.join(tmp, "bot%s.json" % key)
         cmd = [sys.executable, os.path.join(GAME, "main.py"), "--online-bot", role, "--code", code,
-               "--out", out, "--rounds", str(rounds), "--crews", str(len(bots)), "--timeout", str(timeout),
+               "--out", out, "--rounds", str(rounds), "--crews", str(start_crews or len(bots)), "--timeout", str(timeout),
                "--timer", str(timer)] + extra
         if shots:
             cmd += ["--shots", shots]
@@ -78,6 +81,8 @@ def run_bots(relay, rounds, bots, timer=0, timeout=300, shots=None, during=None)
         procs[key] = (i, out, subprocess.Popen(cmd, env=dict(env, CRATERLINE_HOME=home)))
 
     for i, bot in enumerate(bots):
+        if bot.get("delay"):
+            time.sleep(bot["delay"])
         extra = (["--id", bot["id"]] if bot.get("id") else []) + bot.get("args", [])
         launch(str(i), i, "host" if i == 0 else "join", extra)
         time.sleep(0.3)
@@ -189,7 +194,7 @@ def main():
     ap.add_argument("--relay", help="use a running relay instead of starting relay_local.py")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--timeout", type=float, default=300)
-    ap.add_argument("--only", default="1,2,a,b,c,d", help="scenarios to run (d needs our own relay)")
+    ap.add_argument("--only", default="1,2,a,b,c,d,e,f", help="scenarios to run (d needs our own relay)")
     ap.add_argument("--shots", help="save PNGs of the online screens here")
     ap.add_argument("--idle-timer", type=int, default=2, help="turn time in scenario c (seconds)")
     a = ap.parse_args()
@@ -212,7 +217,7 @@ def main():
             _, res = run_bots(relay, 2, [{}, {}, {"args": ["--quit-after", "4"]}], timeout=a.timeout, shots=a.shots)
             ok &= check("2. three crews, one leaves after 4 turns", res, gone=("2",))
         if "a" in only:
-            bots = [{"id": "b1"}, {"id": "a0", "args": ["--cut-after", "5"]}, {"id": "c2"}]
+            bots = [{"id": "b1", "args": ["--cpu", "1"]}, {"id": "a0", "args": ["--cut-after", "5"]}, {"id": "c2"}]
             _, res = run_bots(relay, 4, bots, timeout=a.timeout, shots=a.shots)
 
             def story_a(res):
@@ -285,6 +290,41 @@ def main():
                         errs.append("bot %s never reconnected" % k)
                 return errs
             ok &= check("d. the relay restarts mid-game", res, story=story_d)
+        if "e" in only:
+            bots = [{"id": "host", "args": ["--cpu", "3"]}, {"id": "guest", "delay": 1}]
+            _, res = run_bots(relay, max(2, a.rounds), bots, timeout=a.timeout, shots=a.shots, start_crews=1)
+
+            def story_e(res):
+                host, guest = res.get("0", {}), res.get("1", {})
+                watched = events(guest, "watching")
+                claimed = events(guest, "claim")
+                if not watched or not claimed:
+                    return ["guest did not spectate and take over a CPU tank"]
+                r, n, seat = claimed[0][3:]
+                start_r, start_n = watched[0][2:4]
+                errors = []
+                if (r, n) <= (start_r, start_n):
+                    errors.append("guest took over during the turn they joined")
+                if not any(e[4:] == [seat, "guest"] for e in events(guest, "shot")):
+                    errors.append("guest never fired their own tank")
+                cpu_seats = {i for i, pid in enumerate(host.get("seats", [])) if pid.startswith("#cpu")}
+                if len(cpu_seats) != 2 or not any(e[4] in cpu_seats and e[5] == "host"
+                                                  for e in events(host, "shot")):
+                    errors.append("remaining CPUs did not play on the host")
+                print("  joined at round %d turn %d (shot replay: %s), took crew %d at round %d turn %d"
+                      % (start_r + 1, start_n, watched[0][4], seat + 1, r + 1, n))
+                return errors
+            ok &= check("e. solo host vs CPUs, guest spectates then takes a CPU seat", res, story=story_e)
+        if "f" in only:
+            bots = [{"id": "host"}, {"id": "player"}, {"id": "viewer", "delay": 0.6}]
+            _, res = run_bots(relay, max(3, a.rounds), bots, timeout=a.timeout, shots=a.shots, start_crews=2)
+
+            def story_f(res):
+                viewer = res.get("2", {})
+                if not events(viewer, "watching") or events(viewer, "claim") or "viewer" in viewer.get("seats", []):
+                    return ["the viewer did not remain a spectator in the full match"]
+                return []
+            ok &= check("f. late spectator, no CPU tank available", res, story=story_f)
         print("wall time: %.1f s" % (time.time() - t0))
     finally:
         if relay_proc:

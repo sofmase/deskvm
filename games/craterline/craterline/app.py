@@ -913,7 +913,7 @@ def _selftest(outdir):
 
 # ====================================================================== online test bot
 def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, name=None, pid=None, timer=0,
-               cut_after=0, leave_after=0, idle=False, shots=None):
+               cut_after=0, leave_after=0, idle=False, shots=None, cpu=0):
     """One headless machine of an online game, played by the computer (tools/online_test.py).
 
     role 'host' creates the game with `code` and starts it once `crews` players are in;
@@ -941,7 +941,7 @@ def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, 
     result = {"role": role, "ok": False}
     if role == "host":
         app.online = online.Session(app, code, True, app.settings["online_name"], me=pid)
-        app.online.set_cfg(rounds=rounds, style=0, aim=1, timer=timer)
+        app.online.set_cfg(rounds=rounds, style=0, aim=1, timer=timer, bots=cpu)
     elif role == "rejoin":
         if not sc.saved:
             result["error"] = "no saved seat to rejoin"
@@ -982,6 +982,8 @@ def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, 
                 scene.done()
         elif isinstance(scene, scenes.GameScene) and scene.battle is not None:
             b = scene.battle
+            if session.my_seat() is None:
+                snap("spectating")
             turns_seen.add((scene.match.round_no, b.turns))
             mine = b.cur.player.peer == session.me
             safe = b.phase == "aim" and not mine and session.conn.outbox.empty() and not session.frozen()
@@ -1004,7 +1006,7 @@ def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, 
             if left is not None and left < timer - 0.3:
                 snap("clock_mine" if scene.control(b.cur) == "human" else "clock_remote")
             me = session.my_player()
-            if idle and not acted and me.away:
+            if idle and not acted and me is not None and me.away:
                 snap("away")
                 seat = session.my_seat()
                 away_at = max(e[0] for e in session.events if e[1] == "away" and e[4] == seat)
@@ -1026,6 +1028,10 @@ def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, 
     else:
         if session is not None:
             result["error"] = "timed out in %s" % type(app.scene).__name__
+            if session.game is not None and session.game.battle is not None:
+                b = session.game.battle
+                result["error"] += ", round %d turn %d (%s), queued %s" % (
+                    session.match.round_no + 1, b.turns, b.phase, [msg["t"] for msg in list(session.inbox)[:6]])
     if session is not None:
         result.update(me=session.me, seats=session.seats, log=session.log, events=session.events)
     result["frames"] = frame
@@ -1034,6 +1040,8 @@ def online_bot(role, code, out, rounds=3, crews=2, quit_after=0, timeout=300.0, 
         json.dump(result, f)
     if app.online is not None:
         app.online.close()
+    if session is not None:
+        session.conn.close(wait=0.5)
     pygame.quit()
     if result.get("rc") == 4:
         time.sleep(0.2)             # the goodbye frame goes out on the network thread

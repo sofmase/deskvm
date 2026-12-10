@@ -92,6 +92,9 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   (2026-12-10).
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
+- **Craterline online matches** can start with CPU opponents before friends arrive.
+  Late players watch the in-progress turn and take a CPU tank at the next eligible turn
+  boundary (2026-12-11).
 - **Work from current `main` and publish a DMG after each completed change** (2026-12-10).
 - Commit email `udirom@gmail.com`; never the work address. No force pushes.
 
@@ -371,6 +374,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Craterline online CPU opponents and drop-in play**.
 - `done (2026-12-11)` **Craterline Retina presentation**: use a high-DPI Cocoa renderer
   with nearest-neighbor sampling for the native macOS window. Map input through the
   pixel viewport and preserve the game's logical geometry.
@@ -546,6 +550,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Craterline online CPU opponents** (Dev 16): start with one CPU by default and configure
+  the number in the lobby. Drop-in spectators replay the current shot and take over a live
+  CPU tank at a turn boundary, or keep watching if all tanks have players. Existing players
+  retain leadership priority. Flush the final result before closing the WebSocket so viewers
+  reach the scoreboard. Verified native headless matches through the local and production
+  relays, including spectator-only, drop-in and leader reconnect, plus Rust and game tests.
+  This verification used macOS game clients.
 - **Craterline on Retina**: preserve the 1280×800 game surface and present it with
   nearest-neighbor sampling in a high-DPI Cocoa window. Verified a 2560×1600 drawable
   at 1280×800 points, exact sampled pixel colors, resizing, fullscreen, and mouse mapping

@@ -246,6 +246,8 @@ class WeaponsTest(unittest.TestCase):
                     self.assertTrue(session.start())
                 msg = begin.call_args.args[0]
                 self.assertEqual(bool(msg.get("arsenal")), bool(capability))
+                self.assertEqual(msg["bots"], 0)
+                self.assertNotIn("drop_in", msg)
                 match = session.new_match(msg["seats"], msg["names"], msg)
                 self.assertEqual(match.extended_arsenal, bool(capability))
                 for p in match.players:
