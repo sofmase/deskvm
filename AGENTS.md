@@ -83,6 +83,9 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - **Debian Quick Launch starts from a base guest and provisions the selected app**
   (2026-12-10). Terminal needs only SSH. The full KDE Plasma desktop is available
   through the install action in Overview.
+- **Debian boots into a lightweight desktop with a launcher, terminal and file manager**
+  (2026-12-11). New Quick Launch VMs have 4 CPUs and 4 GB of RAM. Browser packages and
+  the full Plasma desktop are installed on demand.
 - **Quick Launch Chrome uses a persistent, encrypted profile** and opens without a KDE
   Wallet configuration dialog (2026-12-11).
 - **The status menu is the one place to open programs with minimum clicks**: Quick
@@ -376,6 +379,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
 - `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
   Chrome keyring and preserve the guest's standard Chrome profile.
 - `done (2026-12-11)` **Craterline online CPU opponents and drop-in play**.
@@ -554,6 +558,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Debian desktop template** (Dev 18): ship the graphical session and Craterline's
+  dependencies in the separately downloaded `debian-template-3` image (895,156,224 bytes).
+  A new VM boots into the lightweight Wayland desktop. Quick Launch uses 4 CPUs and
+  4 GB. Filter the bare macOS `LC_CTYPE=UTF-8` from the terminal and the SSH CLI.
+  Verified Debian's upstream checksum, `qemu-img check`, a fresh VM through Cloudflare WARP,
+  the desktop panel, guest terminal and a Craterline window without an APT install,
+  and UTF-8 in both SSH launch paths without the locale warning. Verified 21 Rust tests.
+  Full Plasma provisioning was outside this check.
 - **Chrome encrypted profile** (`a780e4b`): run Chrome with a dedicated Secret Service
   and an encrypted keyring unlocked by the VM's host-side key over the read-only metadata
   share. Verified Chrome's Mac window, a test secret encrypted on disk, and automatic

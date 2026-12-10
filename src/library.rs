@@ -2893,7 +2893,7 @@ impl Manager {
         let a = NSAlert::new(mtm);
         a.setMessageText(&ns("New Linux VM"));
         a.setInformativeText(&ns(
-            "Debian includes a ready-to-use session for individual apps. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
+            "Debian starts with a lightweight desktop. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));

@@ -76,7 +76,10 @@ chmod 755 "$root/usr/sbin/policy-rc.d"
 
 chroot "$root" apt-get -o Acquire::Retries=3 update -q
 chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dpkg::Use-Pty=0 -q -y --no-install-recommends install \
-  greetd dbus-user-session libpam-systemd openssh-server sudo cloud-init netplan.io systemd-resolved
+  greetd dbus-user-session libpam-systemd openssh-server sudo cloud-init netplan.io systemd-resolved \
+  kwin-wayland kwin-common kscreen libgl1-mesa-dri xwayland waybar swaybg fuzzel foot \
+  thunar adwaita-icon-theme pipewire pipewire-pulse wireplumber fonts-dejavu-core \
+  python3-pygame python3-numpy
 chroot "$root" apt-get clean
 rm -rf "$root/var/lib/apt/lists"/*
 
@@ -94,8 +97,8 @@ install -D -m 644 "$agent/deskvm-coherence.desktop" "$root/usr/share/application
 install -D -m 644 "$agent/deskvm-coherence.service" "$root/usr/lib/systemd/user/deskvm-coherence.service"
 sh guest/debian-desktop/install.sh "$root"
 systemctl --root="$root" enable ssh.service systemd-networkd.service systemd-resolved.service
-systemctl --root="$root" disable greetd.service
-systemctl --root="$root" set-default multi-user.target
+systemctl --root="$root" enable greetd.service
+systemctl --root="$root" set-default graphical.target
 
 install -d "$root/etc/systemd/system/greetd.service.d"
 cat > "$root/usr/local/bin/deskvm-session" <<'EOF'
@@ -121,6 +124,7 @@ printf '[Unit]\nAfter=cloud-final.service\n' > "$root/etc/systemd/system/greetd.
 printf 'datasource_list: [NoCloud, None]\n' > "$root/etc/cloud/cloud.cfg.d/99-deskvm-template.cfg"
 printf 'debian-13-base\n' > "$root/etc/deskvm-template"
 touch "$root/etc/deskvm-wayland"
+touch "$root/etc/deskvm-craterline-runtime"
 
 # A new VM gets its own machine ID, SSH host keys and cloud-init state on first boot.
 chroot "$root" cloud-init clean --logs --machine-id

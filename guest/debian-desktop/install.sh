@@ -9,13 +9,11 @@ cat > "$root/etc/deskvm/desktop/bar.json" <<'EOF'
   "position": "bottom",
   "layer": "top",
   "height": 42,
-  "modules-left": ["custom/apps", "custom/firefox", "custom/terminal", "custom/files", "custom/game"],
+  "modules-left": ["custom/apps", "custom/terminal", "custom/files"],
   "modules-right": ["clock"],
   "custom/apps": { "format": "Applications", "on-click": "fuzzel", "tooltip": false },
-  "custom/firefox": { "format": "Firefox", "on-click": "firefox-esr", "tooltip": false },
   "custom/terminal": { "format": "Terminal", "on-click": "command -v konsole >/dev/null && konsole --separate || foot", "tooltip": false },
-  "custom/files": { "format": "Files", "on-click": "dolphin", "tooltip": false },
-  "custom/game": { "format": "Craterline", "on-click": "craterline", "tooltip": false },
+  "custom/files": { "format": "Files", "on-click": "thunar", "tooltip": false },
   "clock": { "format": "{:%H:%M}", "tooltip-format": "{:%A, %B %d}" }
 }
 EOF

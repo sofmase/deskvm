@@ -2519,8 +2519,11 @@ fn main() {
                 (ip, "22".to_string())
             };
             use std::os::unix::process::CommandExt;
-            let err = Command::new("ssh")
-                .arg("-i")
+            let mut ssh = Command::new("ssh");
+            if std::env::var("LC_CTYPE").as_deref() == Ok("UTF-8") {
+                ssh.env_remove("LC_CTYPE");
+            }
+            let err = ssh.arg("-i")
                 .arg(cfg.dir.join("ssh_key"))
                 .args([
                     "-o", "StrictHostKeyChecking=no",

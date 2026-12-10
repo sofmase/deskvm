@@ -108,8 +108,14 @@ pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
         args.drain(i - 1..=i);
     }
     let cleaned: Vec<String> = args.iter().map(|arg| shell_arg(arg)).collect();
-    std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
-    let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    // Terminal.app can export the macOS locale "UTF-8", which Linux does not recognize.
+    // Let the guest choose its locale in that case and keep forwarding other locales.
+    std::fs::write(&path, format!(
+        "#!/bin/sh\nif [ \"${{LC_CTYPE:-}}\" = UTF-8 ]; then unset LC_CTYPE; fi\nclear\nexec ssh {}\n",
+        cleaned.join(" ")
+    )).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
     run(Command::new("open").arg(&path)).map(|_| ())
 }
 
@@ -145,6 +151,7 @@ pub(crate) struct GuestInfo {
     pub(crate) desktop: bool,
     pub(crate) plasma: crate::debian::Plasma,
     pub(crate) debian_base: bool,
+    pub(crate) craterline_runtime: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -224,6 +231,7 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
             "debian_base" => g.debian_base = v == "1",
+            "craterline_runtime" => g.craterline_runtime = v == "1",
             "plasma" => {
                 use crate::debian::Plasma;
                 g.plasma = match v {
@@ -757,10 +765,10 @@ pub(crate) fn start_monitor() {
                         }
                     }
                     certs::ensure(&cfg);
+                    if cfg.games && (cfg.distro != "debian" || info.craterline_runtime) {
+                        ensure_games(&cfg);
+                    }
                     if !info.debian_base {
-                        if cfg.games && cfg.distro != "debian" {
-                            ensure_games(&cfg);
-                        }
                         ensure_apps(&cfg);
                     }
                 }

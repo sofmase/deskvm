@@ -61,15 +61,15 @@ If the icon is missing on macOS Tahoe, check **System Settings → Menu Bar → 
 In a reported case, macOS also hid DeskVM when its launching app's entry was switched off.
 The shortcuts are also available from the DeskVM window menu.
 
-DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
-12-GB sparse disk. Creating the first Debian VM downloads a 408 MB base image to the local
-cache. Interrupted downloads resume and DeskVM verifies the image before use.
+DeskVM uses the selected Debian VM, finds an existing one, or creates a 4-CPU, 4-GB VM with a
+12-GB sparse disk. Creating the first Debian VM downloads the lightweight desktop image to
+the local cache. Interrupted downloads resume and DeskVM verifies the image before use.
 
-**Terminal** opens an SSH session into the guest in macOS Terminal as soon as Debian is ready.
-On the first graphical launch, DeskVM installs the shared KWin Wayland session and the selected
-app's packages. Subsequent launches use the same guest and install only packages that are missing.
-**Show Desktop** in the VM's **Controls** also sets up the graphical session and opens the guest
-desktop. The progress panel reports setup and installation errors. Choose the app again to retry.
+The VM boots into a lightweight Wayland desktop with an application menu, terminal, and file
+manager. Open it from **Show Desktop** in the VM's **Controls**. **Terminal** in Quick Launch
+opens an SSH session in macOS Terminal as soon as Debian is ready. Browser and Dolphin
+packages are installed on demand in the same VM. The progress panel reports setup and
+installation errors. Choose the app again to retry.
 
 For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
 **Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
@@ -77,15 +77,16 @@ When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Pl
 application menu, file manager and System Settings. Quick Launch is available in either session.
 Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
-The base image includes SSH and deskvm-coherence. Firefox ESR and Dolphin come from Debian's
+The desktop image includes SSH, deskvm-coherence, and Craterline's dependencies. DeskVM
+installs the current Craterline from its app bundle as soon as it reaches the guest over SSH.
+Firefox ESR and Dolphin come from Debian's
 package repositories. Google Chrome Stable comes from Google's signed ARM64 repository and is
 installed on first selection. Chrome Quick Launch uses a persistent DeskVM profile and an
 automatically unlocked, encrypted keyring. Google's terms appear when that profile first opens.
 An existing Chrome profile is available from the guest's application launcher. The VM's Chrome
 keyring key lives on the Mac outside the guest disk and accompanies VM clones and exports.
-DeskVM installs Craterline from the app bundle and fetches its dependencies on first launch.
 You can install additional Debian software with APT from the terminal.
-DeskVM caches `deskvm-debian13-base-arm64.qcow2` in the VM root's `.cache`.
+DeskVM caches `deskvm-debian13-desktop-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
 DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
 disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
@@ -98,7 +99,7 @@ Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.
 `plasma-wayland-protocols`. Run the builder as root on a build machine.
 
 ```sh
-sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-base-arm64.qcow2
+sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-desktop-arm64.qcow2
 ```
 
 The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a

@@ -7,13 +7,13 @@ const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quic
 const CHROME_LAUNCHER: &str = include_str!("../guest/debian-desktop/deskvm-chrome.sh");
 pub(crate) const CHROME_KEYRING_FILE: &str = "guest/chrome-keyring";
 
-pub(crate) const IMAGE: &str = "deskvm-debian13-base-arm64.qcow2";
+pub(crate) const IMAGE: &str = "deskvm-debian13-desktop-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
-pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-2/deskvm-debian13-base-arm64.qcow2";
-pub(crate) const IMAGE_SHA256: &str = "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f";
-const IMAGE_SIZE: u64 = 408_223_744;
+pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-3/deskvm-debian13-desktop-arm64.qcow2";
+pub(crate) const IMAGE_SHA256: &str = "cd49552a5919edb2e0cbb51892d360ea0416119000e76e5d418901759b65be91";
+const IMAGE_SIZE: u64 = 895_156_224;
 // The base and standalone KWin session are lighter than the optional full Plasma desktop.
-pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
+pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (4, 4, 12);
 
 /// greetd for DeskVM's Debian VMs: autologin into the session loop at boot; the stock text
 /// greeter stays the default session (greetd runs `default_session` as its greeter, so it
@@ -53,6 +53,7 @@ pub(crate) enum Plasma {
 
 pub(crate) const PLASMA_STATS: &str = r#"
 if grep -qx 'debian-13-base' /etc/deskvm-template 2>/dev/null; then echo debian_base=1; fi
+if [ -f /etc/deskvm-craterline-runtime ]; then echo craterline_runtime=1; fi
 if pgrep -x -u "$(id -u)" plasmashell >/dev/null; then
     echo plasma=running
 elif [ -f /var/lib/deskvm/plasma-installed ]; then
