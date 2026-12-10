@@ -13,6 +13,7 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 5. Verify before you claim: build with `./build.sh`, run it, and check the result (control
    socket `snap` screenshots, `deskvm list`, SSH into the guest). Say what you did not verify.
 6. Never rebuild the guest's desktop session by restarting `sddm` (see Gotchas).
+7. Push completed changes to their working branch so other DeskVM agents can pull them.
 
 ## Architecture map
 
