@@ -645,6 +645,28 @@ fn ensure_guest_audio(cfg: &Config, kernel: &str) {
     });
 }
 
+/// KDE Plasma is the default desktop for DeskVM's Debian VMs; the template stays compact, so it
+/// is installed in the background on first boot (once per run: a failure waits for the Overview's
+/// retry). Once installed it takes over at the next start, or right away when the VM is in Apps
+/// mode with no program open (nothing on screen to lose).
+fn ensure_plasma(cfg: &Config, state: crate::debian::Plasma) {
+    use crate::debian::Plasma;
+    static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    match state {
+        Plasma::Available if STARTED.lock().unwrap().insert(cfg.name.clone()) => {
+            match crate::debian::install_plasma(cfg) {
+                Ok(_) => crate::vm_log(cfg, "installing KDE Plasma (default desktop) in the background"),
+                Err(e) => crate::vm_log(cfg, &format!("KDE Plasma install did not start: {e}")),
+            }
+        }
+        Plasma::Restart => {
+            let name = cfg.name.clone();
+            dispatch2::DispatchQueue::main().exec_async(move || crate::apps::restart_into_plasma_if_idle(&name));
+        }
+        _ => {}
+    }
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
 /// forwards in step with what it listens on, and apply a pending hostname.
 pub(crate) fn start_monitor() {
@@ -694,6 +716,9 @@ pub(crate) fn start_monitor() {
                         ensure_games(&cfg);
                     }
                     ensure_apps(&cfg);
+                    if cfg.distro == "debian" {
+                        ensure_plasma(&cfg, info.plasma);
+                    }
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

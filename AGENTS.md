@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
+  Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
   native status menu and center the icons beside the card labels in VM Controls.
 - `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
@@ -430,6 +432,33 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Status menu redesign + Debian auto-download**: the status item is one native menu, no
+  popover. Order: Quick Launch (Firefox/Terminal/Craterline, plus a progress row while it
+  works), then per VM (running first) a header `vm · Apps mode|Desktop|Stopped|Suspended`,
+  up to 6 recent programs (`~/vms/.recent-apps`), **All Apps ▸**, and **Controls ▸**
+  (Apps Mode checkmark, Show Desktop in Desktop mode, Suspend (tooltip says why when it
+  cannot), Restart, Shut Down with ⌥ → Force Stop, Start When DeskVM Opens, Show in Library);
+  stopped VMs get Start/Resume and the same Controls tail; then Open Library and Quit DeskVM.
+  While Quick Launch downloads or boots, the status item's title shows `NN%`/`…` beside the
+  icon (`status_panel::StatusItem::update`, driven by the library tick). Apps mode with no
+  windows opens this menu (was the popover). The Debian template is no longer bundled
+  (`DESKVM_DEBIAN_TEMPLATE` removed from build.sh/package-dmg.sh): `debian::fetch_image`
+  curls `IMAGE_URL` (release `debian-template-1`, 1,248,722,944 bytes, sha256 in
+  `IMAGE_SHA256`) to `~/vms/.cache/….part` with `-C -` resume, checks sha256, renames.
+  Control socket: `quickmenu` dumps the menu; `panel status TITLE` runs a top-level item;
+  `panel menu` opens it. The popover hooks (`panel click|select|app`) are gone.
+- **Apps mode survives suspend and Restart; KDE Plasma by default on Debian**: suspending in
+  Apps mode writes `suspended.apps` next to `suspended.vzvmsave`; the next start resumes
+  without the desktop window and `apps::resume_pending` (library tick) re-enters Apps mode
+  once the helper reconnects (verified: Firefox + Konsole back as Mac windows 3 s after
+  resume). Restart (Pending::Restart) also keeps the mode. Debian VMs now get Plasma without
+  a click: `ops::ensure_plasma` starts the existing background installer on first boot
+  (once per run; failures wait for the Overview's retry) and, once installed, restarts the
+  VM into it only when it is in Apps mode with no windows and no Quick Launch pending,
+  otherwise at the next start. Verified the install (about 2 min on the fresh VM); the
+  idle restart was not observed because a Firefox crash-reporter window stayed open.
+  The night branch had Plasma as an opt-in Overview button, so a fresh Quick Launch VM came
+  up in the bare KWin session ("why it comes without kde desktop?").
 - **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
   ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
   flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream

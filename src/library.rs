@@ -601,7 +601,7 @@ pub(crate) fn import_wireguard_conf(cfg: &Config, path: &Path) -> Result<(), Str
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
-fn capitalize(s: &str) -> String {
+pub(crate) fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -2346,6 +2346,27 @@ impl Manager {
         NSApplication::sharedApplication(self.mtm()).activate();
     }
 
+    /// Select `name` in the library and bring the library forward.
+    pub(crate) fn show_vm(&self, name: &str) {
+        *self.ivars().selected.borrow_mut() = Some(name.to_string());
+        self.rebuild();
+        self.show_library();
+    }
+
+    /// Shut the guest down and start it again (the status menu's Restart).
+    pub(crate) fn restart_vm(&self, name: &str) {
+        let w = self.ivars().running.borrow().get(name).cloned();
+        if let Some(w) = w {
+            self.ivars().pending.borrow_mut().insert(name.to_string(), Pending::Restart);
+            w.request_stop();
+        }
+    }
+
+    /// The VM a Quick Launch request is waiting on, if one is.
+    pub(crate) fn quick_launch_vm(&self) -> Option<String> {
+        self.ivars().quick_launch.borrow().as_ref().map(|q| q.vm.clone())
+    }
+
     pub(crate) fn start_vm(&self, name: &str) -> String {
         self.start_vm_with_desktop(name, true)
     }
@@ -2368,6 +2389,16 @@ impl Manager {
             Ok(c) => c,
             Err(e) => return e,
         };
+        // Suspended in Apps mode: resume without the desktop and go back to Apps mode once the
+        // guest helper reconnects.
+        let apps_marker = crate::suspend_file(&cfg).with_extension("apps");
+        let show_desktop = if apps_marker.exists() && crate::suspend_file(&cfg).exists() {
+            apps::resume_in_apps_mode(name);
+            false
+        } else {
+            show_desktop
+        };
+        let _ = std::fs::remove_file(&apps_marker);
         match VmWindow::new(cfg, self.mtm()) {
             Ok(w) => {
                 w.start(show_desktop);
@@ -2423,7 +2454,6 @@ impl Manager {
         let vm = match vm {
             Some(n) => n,
             None => {
-                debian::image()?;
                 check_limits(cpus, memory, disk)?;
                 (1..).map(|i| if i == 1 { "debian".into() } else { format!("debian-{i}") })
                     .find(|n| !vm_path(n).exists() && !PREPARING.lock().unwrap().contains_key(n))
@@ -2434,7 +2464,7 @@ impl Manager {
             vm: vm.clone(), apps: vec![app], deadline: None, notify,
         });
         if create {
-            set_progress(&vm, "copying the Debian template");
+            set_progress(&vm, if debian::have_image() { "copying the Debian template" } else { "downloading Debian" });
             *self.ivars().selected.borrow_mut() = Some(vm.clone());
             self.rebuild();
             let name = vm.clone();
@@ -2593,12 +2623,17 @@ impl Manager {
             if let Err(e) = result {
                 self.alert(&format!("{name}: that did not work"), &e);
             }
-            // Start again with a fresh configuration.
+            // Start again with a fresh configuration, in the mode it was in.
+            let mut desktop = true;
             if let Some(w) = self.ivars().running.borrow_mut().remove(&name) {
+                desktop = !w.apps_mode();
                 w.stop_network();
                 w.window().close();
             }
-            self.start_vm(&name);
+            if !desktop {
+                apps::resume_in_apps_mode(&name);
+            }
+            self.start_vm_with_desktop(&name, desktop);
             if self.sel().as_deref() == Some(&name) {
                 self.build_pane();
             }
@@ -2621,6 +2656,7 @@ impl Manager {
         });
         self.run_pending();
         apps::refresh_status_panel();
+        apps::resume_pending(self.mtm());
         if !self.ivars().quitting.get() {
             self.check_quick_launch();
         }
@@ -2923,6 +2959,7 @@ impl Manager {
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
+            "quickmenu" => apps::dump_quick_menu(self.mtm()),
             "panel" if name.is_empty() => apps::show_status_panel(),
             "panel" => apps::test_status_panel(&name, &parts.collect::<Vec<_>>().join(" ")),
             "appstats" => apps::stats_text(),
@@ -3201,9 +3238,6 @@ impl Manager {
             }
             "snap" => {
                 let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
-                if let Some(view) = apps::status_panel_view() {
-                    shots.push((vms_root().join(".snap-status-panel.png"), view));
-                }
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
                 }

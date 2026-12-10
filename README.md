@@ -90,9 +90,11 @@ sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debia
 
 The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
 filesystem with enough space for an 8 GiB disk if you need a different location.
-Rebuild the template when updating its Debian packages or the bundled guest helper. Set
-`DESKVM_DEBIAN_TEMPLATE` to the absolute path of the resulting image on the Mac when running
-`./build.sh` or `./tools/package-dmg.sh` to include it in the app bundle.
+Rebuild the template when updating its Debian packages or the bundled guest helper. The app does
+not bundle it: Quick Launch downloads it the first time it is needed (progress in the menu bar
+and the status menu, resumable, sha256-checked) from the `debian-template-N` GitHub release
+named by `IMAGE_URL` in `src/debian.rs`. To ship a new image, publish it as a new
+`debian-template-N` release and update `IMAGE_URL` and `IMAGE_SHA256`.
 
 ### Craterline
 

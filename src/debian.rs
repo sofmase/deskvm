@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 
 pub(crate) const IMAGE: &str = "deskvm-debian13-arm64.qcow2";
+/// Where the image is published; Quick Launch downloads it the first time it is needed.
+pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-1/deskvm-debian13-arm64.qcow2";
+pub(crate) const IMAGE_SHA256: &str = "cc9ef3316af8e6c2e7b24366338a0be1d1c26a00850a63b0a908dbd13c9f4fb3";
 pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -58,14 +61,72 @@ pub(crate) fn image() -> Result<PathBuf, String> {
     if cached.is_file() {
         return Ok(cached);
     }
-    let exe = std::env::current_exe().and_then(|path| path.canonicalize());
-    if let Some(contents) = exe.as_ref().ok().and_then(|path| path.parent()?.parent()) {
-        let bundled = contents.join("Resources").join(IMAGE);
-        if bundled.is_file() {
-            return Ok(bundled);
-        }
+    Err(format!("The Debian image is not downloaded yet ({}).", cached.display()))
+}
+
+pub(crate) fn have_image() -> bool {
+    image().is_ok()
+}
+
+/// The image, downloaded into ~/vms/.cache if it is not there yet. `progress` gets a line like
+/// "downloading Debian: 37% of 1.2 GB" about once a second. A cut download resumes.
+pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
+    use std::process::{Command, Stdio};
+    if let Ok(p) = image() {
+        return Ok(p);
     }
-    Err(format!("Install the Debian template at {} or use a DeskVM build that bundles it.", cached.display()))
+    let cache = crate::vms_root().join(".cache");
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let img = cache.join(IMAGE);
+    let part = cache.join(format!("{IMAGE}.part"));
+    progress("downloading Debian (connecting)");
+    // The size, for the percentage (redirects: the last Content-Length is the file's).
+    let head = Command::new("curl").args(["-sIL", "--connect-timeout", "20", IMAGE_URL]).output().ok();
+    let total: u64 = head
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse().ok()))
+        .last()
+        .unwrap_or(0);
+    let mut child = Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "-C", "-", "-o"])
+        .arg(&part)
+        .arg(IMAGE_URL)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl: {e}"))?;
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break st;
+        }
+        let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if total > 0 {
+            progress(&format!("downloading Debian: {}% of {}", (got * 100 / total).min(99), gb(total)));
+        } else {
+            progress(&format!("downloading Debian: {}", gb(got)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            use std::io::Read;
+            let _ = e.read_to_string(&mut err);
+        }
+        return Err(format!("Could not download the Debian image (try again; it resumes): {}", err.trim()));
+    }
+    progress("checking the Debian image");
+    let out = Command::new("shasum").args(["-a", "256"]).arg(&part).output().map_err(|e| e.to_string())?;
+    let sum = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string();
+    if sum != IMAGE_SHA256 {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("The downloaded Debian image is damaged (checksum {sum}); try again."));
+    }
+    std::fs::rename(&part, &img).map_err(|e| e.to_string())?;
+    Ok(img)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

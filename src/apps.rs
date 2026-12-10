@@ -1481,6 +1481,8 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 #[derive(Clone)]
 enum Action {
     Launch(String, String),
+    /// From the status menu: open a VM's program as its own Mac window (Apps mode).
+    OpenApp(String, String, String),
     Quick(debian::App, Option<String>),
     Mode(String, bool),
     Refresh(String),
@@ -1488,6 +1490,12 @@ enum Action {
     Stop(String),
     Show(String),
     Library,
+    Suspend(String),
+    Restart(String),
+    ForceStop(String),
+    /// Select the VM in the library and bring it forward.
+    Reveal(String),
+    Quit,
     Login,
     InstallCli,
     Autostart(String),
@@ -1509,7 +1517,11 @@ define_class!(
     unsafe impl NSMenuDelegate for AppsMenu {
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
-            self.fill(menu);
+            if menu.title().to_string() == STATUS_MENU {
+                self.fill_quick(menu);
+            } else {
+                self.fill(menu);
+            }
         }
     }
 
@@ -1529,6 +1541,11 @@ define_class!(
 fn perform_action(action: Action, mtm: MainThreadMarker) {
     match action {
         Action::Launch(vm, cmd) => {
+            launch(&vm, &cmd);
+        }
+        Action::OpenApp(vm, name, cmd) => {
+            recent::add(&vm, &name, &cmd);
+            set_mode_inner(&vm, true, mtm, false);
             launch(&vm, &cmd);
         }
         Action::Quick(app, vm) => MANAGER.with(|m| {
@@ -1586,6 +1603,44 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
         Action::Autostart(vm) => {
             let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);
             let _ = login::set_autostart(&vm, !on);
+        }
+        Action::Suspend(vm) => {
+            let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+            if let Some(w) = w {
+                match w.suspend_blocker() {
+                    None => w.suspend(),
+                    Some(why) => {
+                        let alert = NSAlert::new(mtm);
+                        alert.setMessageText(&ns(&format!("Cannot suspend {vm}")));
+                        alert.setInformativeText(&ns(&why));
+                        alert.runModal();
+                    }
+                }
+            }
+        }
+        Action::Restart(vm) => MANAGER.with(|m| {
+            if let Some(m) = m.get() {
+                m.restart_vm(&vm);
+            }
+        }),
+        Action::ForceStop(vm) => {
+            let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+            if let Some(w) = w {
+                w.force_stop();
+            }
+        }
+        Action::Reveal(vm) => MANAGER.with(|m| {
+            if let Some(m) = m.get() {
+                m.show_vm(&vm);
+            }
+        }),
+        Action::Quit => {
+            // On the next run-loop turn, not inside a main-queue block: terminate's wait-for-VMs
+            // loop needs the main queue free (see the control socket's "quit").
+            let app = NSApplication::sharedApplication(mtm);
+            let _: () = unsafe {
+                msg_send![&*app, performSelector: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64]
+            };
         }
         Action::Library => {
             MANAGER.with(|m| {
@@ -1716,10 +1771,176 @@ impl AppsMenu {
         self.item(menu, "Open deskvm…", Some(Action::Library));
     }
 
+    /// The status-item menu: everything that opens an app in one or two clicks. Debian Quick
+    /// Launch, then every VM: running ones with their recent programs inline and all programs one
+    /// level down, stopped ones with Start.
+    /// The status item's menu, rebuilt each time it opens. Programs come first (Quick Launch, then
+    /// each VM's recent programs and the rest under All Apps); each VM's lifecycle sits one level
+    /// down under Controls so it never pushes the programs apart.
+    fn fill_quick(&self, menu: &NSMenu) {
+        let mtm = self.mtm();
+        menu.removeAllItems();
+        menu.setAutoenablesItems(false);
+        ACTIONS.with(|a| a.borrow_mut().clear());
+        let symbol = |item: &NSMenuItem, name: &str| {
+            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None) {
+                item.setImage(Some(&image));
+            }
+        };
+        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Quick Launch"), mtm));
+        if let Some(progress) = quick_progress() {
+            let item = self.item(menu, &library::capitalize(&progress), None);
+            symbol(&item, "arrow.down.circle");
+        }
+        for (app, icon) in [(debian::App::Firefox, "globe"), (debian::App::Terminal, "terminal"), (debian::App::Craterline, "gamecontroller")] {
+            let item = self.item(menu, app.name(), Some(Action::Quick(app, None)));
+            symbol(&item, icon);
+        }
+        let (running, suspendable) = MANAGER.with(|m| {
+            let Some(m) = m.get() else { return Default::default() };
+            let running = m.ivars().running.borrow();
+            let up: HashMap<String, bool> = running.iter().filter(|(_, w)| !is_down(w.raw_state()))
+                .map(|(n, w)| (n.clone(), w.apps_mode())).collect();
+            let blockers: HashMap<String, Option<String>> = running.iter().filter(|(n, _)| up.contains_key(*n))
+                .map(|(n, w)| (n.clone(), w.suspend_blocker())).collect();
+            (up, blockers)
+        });
+        let states: HashMap<String, String> = MANAGER.with(|m| {
+            let Some(m) = m.get() else { return HashMap::new() };
+            list_vms().into_iter().map(|n| { let s = m.state_text(&n); (n, s) }).collect()
+        });
+        let mut all = list_vms();
+        // Running VMs first: their programs are what this menu is for.
+        all.sort_by_key(|vm| !running.contains_key(vm));
+        for vm in &all {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let state = states.get(vm).map(String::as_str).unwrap_or("stopped");
+            let Some(&apps_mode) = running.get(vm) else {
+                menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {}", library::capitalize(state))), mtm));
+                let resume = state == "suspended";
+                let start = self.item(menu, if resume { "Resume" } else { "Start" }, Some(Action::Start(vm.clone())));
+                symbol(&start, "play.fill");
+                let controls = self.item(menu, "Controls", None);
+                controls.setEnabled(true);
+                symbol(&controls, "gearshape");
+                let sub = NSMenu::new(mtm);
+                sub.setAutoenablesItems(false);
+                self.autostart_item(&sub, vm);
+                self.item(&sub, "Show in Library", Some(Action::Reveal(vm.clone())));
+                controls.setSubmenu(Some(&sub));
+                continue;
+            };
+            let mode = if apps_mode { "Apps mode" } else { "Desktop" };
+            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {mode}")), mtm));
+            if !connected(vm) {
+                let item = self.item(menu, "Starting…", None);
+                symbol(&item, "hourglass");
+            } else {
+                refresh_installed(vm);
+                let installed = INSTALLED.lock().unwrap().get(vm).map(|(_, a)| a.clone());
+                for (name, cmd) in recent::list(vm).into_iter().take(6) {
+                    self.item(menu, &name, Some(Action::OpenApp(vm.clone(), name.clone(), cmd)));
+                }
+                let more = self.item(menu, "All Apps", None);
+                more.setEnabled(true);
+                symbol(&more, "square.grid.2x2");
+                let sub = NSMenu::new(mtm);
+                sub.setAutoenablesItems(false);
+                match installed {
+                    Some(apps) if !apps.is_empty() => {
+                        for (name, cmd) in apps {
+                            self.item(&sub, &name, Some(Action::OpenApp(vm.clone(), name.clone(), cmd)));
+                        }
+                    }
+                    Some(_) => {
+                        self.item(&sub, "No programs found", None);
+                    }
+                    None => {
+                        self.item(&sub, "Loading… (open the menu again)", None);
+                    }
+                }
+                more.setSubmenu(Some(&sub));
+            }
+            let controls = self.item(menu, "Controls", None);
+            controls.setEnabled(true);
+            symbol(&controls, "gearshape");
+            let sub = NSMenu::new(mtm);
+            sub.setAutoenablesItems(false);
+            let toggle = self.item(&sub, "Apps Mode", connected(vm).then(|| Action::Mode(vm.clone(), !apps_mode)));
+            toggle.setState(if apps_mode { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            toggle.setToolTip(Some(&ns("Each program in its own Mac window. ⌃⌘C switches from any DeskVM window.")));
+            if !apps_mode {
+                self.item(&sub, "Show Desktop", Some(Action::Show(vm.clone())));
+            }
+            sub.addItem(&NSMenuItem::separatorItem(mtm));
+            let blocker = suspendable.get(vm).cloned().flatten();
+            let suspend = self.item(&sub, "Suspend", blocker.is_none().then(|| Action::Suspend(vm.clone())));
+            if let Some(why) = blocker {
+                suspend.setToolTip(Some(&ns(&library::capitalize(&why))));
+            }
+            self.item(&sub, "Restart", Some(Action::Restart(vm.clone())));
+            self.item(&sub, "Shut Down", Some(Action::Stop(vm.clone())));
+            // Hold ⌥ to swap Shut Down for Force Stop, as in the Apple menu.
+            let force = self.item(&sub, "Force Stop", Some(Action::ForceStop(vm.clone())));
+            force.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Option);
+            force.setAlternate(true);
+            sub.addItem(&NSMenuItem::separatorItem(mtm));
+            self.autostart_item(&sub, vm);
+            self.item(&sub, "Show in Library", Some(Action::Reveal(vm.clone())));
+            controls.setSubmenu(Some(&sub));
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        self.item(menu, "Open Library", Some(Action::Library));
+        let quit = self.item(menu, "Quit DeskVM", Some(Action::Quit));
+        quit.setKeyEquivalent(&ns("q"));
+    }
+
     fn autostart_item(&self, menu: &NSMenu, vm: &str) {
         let on = Config::load(vm).map(|c| c.autostart).unwrap_or(false);
-        let item = self.item(menu, "Start when deskvm opens", Some(Action::Autostart(vm.to_string())));
+        let item = self.item(menu, "Start When DeskVM Opens", Some(Action::Autostart(vm.to_string())));
         item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+    }
+}
+
+/// Title of the status item's menu (its delegate fills it with `fill_quick`).
+pub(crate) const STATUS_MENU: &str = "DeskVM Quick";
+
+/// Programs opened from the status menu per VM, newest first (`~/vms/.recent-apps`).
+mod recent {
+    use std::path::PathBuf;
+
+    fn file() -> PathBuf {
+        crate::vms_root().join(".recent-apps")
+    }
+
+    fn read() -> Vec<(String, String, String)> {
+        std::fs::read_to_string(file())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.splitn(3, '\t');
+                Some((p.next()?.to_string(), p.next()?.to_string(), p.next()?.to_string()))
+            })
+            .collect()
+    }
+
+    pub(super) fn list(vm: &str) -> Vec<(String, String)> {
+        read().into_iter().filter(|(v, _, _)| v == vm).map(|(_, n, c)| (n, c)).collect()
+    }
+
+    pub(super) fn add(vm: &str, name: &str, cmd: &str) {
+        let mut all = read();
+        all.retain(|(v, n, _)| !(v == vm && n == name));
+        all.insert(0, (vm.to_string(), name.to_string(), cmd.to_string()));
+        // At most 8 per VM.
+        let mut seen: std::collections::HashMap<String, usize> = Default::default();
+        all.retain(|(v, _, _)| {
+            let n = seen.entry(v.clone()).or_default();
+            *n += 1;
+            *n <= 8
+        });
+        let text: String = all.iter().map(|(v, n, c)| format!("{v}\t{n}\t{c}\n")).collect();
+        let _ = std::fs::write(file(), text);
     }
 }
 
@@ -1731,8 +1952,8 @@ pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     top.setSubmenu(Some(&menu));
     bar.addItem(&top);
-    let _ = MENU.with(|stored| stored.set(target));
-    status_panel::install(mtm);
+    let _ = MENU.with(|stored| stored.set(target.clone()));
+    status_panel::install(mtm, &target);
 }
 
 pub(crate) fn refresh_status_panel() {
@@ -1740,11 +1961,60 @@ pub(crate) fn refresh_status_panel() {
 }
 
 pub(crate) fn show_status_panel() -> String {
-    if status_panel::show(None) { "opened DeskVM menu bar panel\n" } else { "menu bar panel unavailable\n" }.into()
+    if status_panel::open() { "opened the DeskVM menu\n" } else { "menu bar item unavailable\n" }.into()
 }
 
-pub(crate) fn status_panel_view() -> Option<Retained<NSView>> {
-    status_panel::visible_view()
+thread_local! {
+    /// VMs resumed from a save made in Apps mode, waiting for their helper to reconnect.
+    static RESUME_APPS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+pub(crate) fn resume_in_apps_mode(vm: &str) {
+    RESUME_APPS.with(|r| r.borrow_mut().insert(vm.to_string()));
+}
+
+/// From the library tick: put resumed VMs back in Apps mode once they reconnect (and forget
+/// ones that stopped).
+pub(crate) fn resume_pending(mtm: MainThreadMarker) {
+    let ready: Vec<String> = RESUME_APPS.with(|r| {
+        let mut r = r.borrow_mut();
+        let up = |vm: &String| MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(vm)));
+        r.retain(|vm| up(vm));
+        let ready: Vec<String> = r.iter().filter(|vm| connected(vm)).cloned().collect();
+        for vm in &ready {
+            r.remove(vm);
+        }
+        ready
+    });
+    for vm in ready {
+        set_mode_inner(&vm, true, mtm, false);
+    }
+}
+
+/// KDE Plasma finished installing: restart now if nothing is on screen (Apps mode, no windows,
+/// no Quick Launch waiting), else leave it for the next start.
+pub(crate) fn restart_into_plasma_if_idle(vm: &str) {
+    let busy = MANAGER.with(|m| m.get().is_none_or(|m| m.quick_launch_vm().is_some() || !m.is_up(vm)));
+    if busy || !vm_apps_mode(vm) || !connected(vm) || window_count(vm) != 0 {
+        return;
+    }
+    MANAGER.with(|m| {
+        if let Some(m) = m.get() {
+            if let Ok(cfg) = Config::load(vm) {
+                crate::vm_log(&cfg, "KDE Plasma installed: restarting into it (Apps mode, no windows open)");
+            }
+            m.restart_vm(vm);
+        }
+    });
+}
+
+/// What Quick Launch is doing right now ("downloading Debian: 37% of 1.2 GB"), while it is.
+pub(crate) fn quick_progress() -> Option<String> {
+    let vm = MANAGER.with(|m| m.get().and_then(|m| m.quick_launch_vm()))?;
+    let preparing = PREPARING.lock().unwrap().get(&vm).cloned();
+    Some(preparing.unwrap_or_else(|| {
+        if connected(&vm) { format!("opening in {vm}") } else { format!("starting {vm}") }
+    }))
 }
 
 pub(crate) fn test_status_panel(kind: &str, title: &str) -> String {
@@ -1790,7 +2060,7 @@ fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_wh
         let vm = vm.to_string();
         let check = RcBlock::new(move |_t: NonNull<NSTimer>| {
             if window_count(&vm) == 0 && vm_apps_mode(&vm) {
-                status_panel::show(Some(&vm));
+                status_panel::open();
             }
         });
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.5, false, &check) };
@@ -1900,11 +2170,24 @@ pub(crate) mod clipboard {
 
 /// The menu-bar menu as text (control command `menu`), so it can be checked without a screen.
 pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
+    dump_menu_of(mtm, false)
+}
+
+/// The status item's menu as text (control command `quickmenu`).
+pub(crate) fn dump_quick_menu(mtm: MainThreadMarker) -> String {
+    dump_menu_of(mtm, true)
+}
+
+fn dump_menu_of(mtm: MainThreadMarker, quick: bool) -> String {
     let Some(target) = MENU.with(|m| m.get().cloned()) else {
         return "no menu\n".into();
     };
     let menu = NSMenu::new(mtm);
-    target.fill(&menu);
+    if quick {
+        target.fill_quick(&menu);
+    } else {
+        target.fill(&menu);
+    }
     fn walk(menu: &NSMenu, depth: usize, out: &mut String) {
         for i in 0..menu.numberOfItems() {
             let Some(item) = menu.itemAtIndex(i) else { continue };

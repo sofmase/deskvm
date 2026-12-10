@@ -300,7 +300,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 /// The Ubuntu 24.04 arm64 cloud image (qcow2), cached in ~/vms/.cache.
 fn base_image(name: &str, distro: &str) -> Result<PathBuf, String> {
     if distro == "debian" {
-        return debian::image();
+        return debian::fetch_image(|m| set_progress(name, m));
     }
     let cache = vms_root().join(".cache");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
@@ -1838,6 +1838,13 @@ impl VmWindow {
             return;
         }
         self.ivars().suspending.set(true);
+        // Resume where it was: in Apps mode if it was in Apps mode (see `start_vm_with_desktop`).
+        let marker = suspend_file(&self.ivars().cfg).with_extension("apps");
+        if self.apps_mode() {
+            let _ = std::fs::write(&marker, "");
+        } else {
+            let _ = std::fs::remove_file(&marker);
+        }
         let this = self.retain();
         let paused = RcBlock::new(move |err: *mut NSError| {
             if let Some(e) = unsafe { err.as_ref() } {
@@ -2047,7 +2054,7 @@ fn make_button<T: objc2::Message>(title: &str, action: Sel, target: &T, mtm: Mai
     unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) }
 }
 
-mod library;
+pub(crate) mod library;
 use library::Manager;
 
 fn check_limits(cpus: usize, mem: u64, disk: u64) -> Result<(), String> {
