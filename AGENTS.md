@@ -73,7 +73,7 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · One-shot guest execution and recovery verified in an isolated root. Retained sessions, Activity and handoff are in progress.
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Retained offline sessions, native Activity and command handoff implemented. Graphical handoff, reviewed project forks and scoped egress remain.
 
 ### Owner decisions
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -405,7 +405,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `in progress (2026-12-11)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
-  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Next: retained sessions with pairing and Activity.
+  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Next: reviewed project baselines and same-window graphical transfer.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and

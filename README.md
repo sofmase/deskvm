@@ -211,9 +211,38 @@ tool-call ID and the complete DeskVM result in its artifact.
 
 The Debian template downloads on first use. A command gets 60 seconds by default,
 with an optional limit of 1–600 seconds and up to 16 MiB of output. DeskVM accepts
-two concurrent disposable VMs per VM root. On completion it removes the disposable
+two concurrent sandbox VMs per VM root. On completion it removes the disposable
 disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
-timeouts return 125. Persistent sessions and interactive handoff are on the roadmap.
+timeouts return 125. Use a retained workspace when the next tool call needs the same files.
+
+### Keep a workspace for an external harness
+
+Open the DeskVM library on the Mac. Pair a trusted local harness with a project name. The command creates a new owner-readable key file. Keep its path in the harness configuration.
+
+```sh
+deskvm workspace pair "My coding agent" demo ./demo.key
+deskvm activity
+```
+
+For Deep Agents, install `deepagents` in the harness environment (tested with 0.7.49) and import [deskvm_backend.py](integrations/langchain/deskvm_backend.py). Set `binary` and `key_file` to absolute paths. Save the acquisition ID with the conversation. Reusing it reconnects to the same run.
+
+```python
+from deepagents import create_deep_agent
+from deskvm_backend import Client, DeskVMToolCalls
+
+client = Client(binary, key_file, project="demo", conversation="chat-42")
+workspace = client.acquire(request_id="chat-42-first-task")
+agent = create_deep_agent(
+    model=model, backend=workspace,
+    middleware=[DeskVMToolCalls()], tools=[workspace.human_help_tool()],
+)
+```
+
+Use `/workspace` for project files. Shell commands and file operations run inside Debian. The harness can supply bytes and retrieve results. File transfers support up to 4 MiB per file. The paired harness is trusted Mac software and can forward results to its model provider. Keep its local filesystem and command tools out of the workspace tool set.
+
+A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. After an explicit handback, bind `workspace.resume()` to the next graph turn. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
+
+The retained workspace currently supports the Offline profile and command handoff. The same-window graphical handoff, reviewed project import/export and destination approvals are separate roadmap items.
 
 ## Status
 

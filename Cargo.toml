@@ -18,3 +18,6 @@ objc2-foundation = "0.3.2"
 objc2-virtualization = "0.3.2"
 sha-crypt = "0.6.0"
 serde_json = "1"
+rusqlite = "0.44.0"
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11"

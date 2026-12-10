@@ -1,0 +1,768 @@
+//! The Mac library owns the workspace broker. Each retained VM runs in a child
+//! process with inherited pipes. Only the broker accepts authenticated tool calls.
+use super::{Machine, Slot};
+use crate::vms_root;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod journal;
+use journal::Journal;
+pub(crate) use journal::Session;
+type Result<T> = std::result::Result<T, String>;
+const REQUEST_LIMIT: usize = 1024 * 1024;
+const REPLY_LIMIT: usize = 104 * 1024 * 1024;
+static SERVICE: OnceLock<Arc<Mutex<Broker>>> = OnceLock::new();
+
+fn root() -> PathBuf {
+    vms_root().join(".workspaces")
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+fn unique() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+fn name(value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+        return Err("Names and request identifiers must contain 1–128 printable bytes.".into());
+    }
+    Ok(())
+}
+fn frame<R: BufRead>(input: &mut R, limit: usize) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    use std::io::Read;
+    input
+        .take((limit + 1) as u64)
+        .read_until(b'\n', &mut buffer)
+        .map_err(|e| e.to_string())?;
+    if buffer.len() > limit || buffer.pop() != Some(b'\n') {
+        return Err("Missing or oversized workspace message.".into());
+    }
+    Ok(buffer)
+}
+fn send(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *writer, value).map_err(|e| e.to_string())?;
+    writer
+        .write_all(b"\n")
+        .and_then(|_| writer.flush())
+        .map_err(|e| e.to_string())
+}
+fn guest_result(result: super::GuestResult) -> Value {
+    json!({"outcome":if result.canceled{"canceled"}else{"exited"},"exit_code":result.code,"stdout":String::from_utf8_lossy(&result.stdout),"stderr":String::from_utf8_lossy(&result.stderr)})
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    token: String,
+    request: Request,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Owner {
+        command: OwnerCommand,
+    },
+    Acquire {
+        request_id: String,
+        conversation: String,
+        project: String,
+        profile: String,
+        ttl_seconds: u32,
+    },
+    Reconnect {
+        session: String,
+        run: String,
+        #[serde(default)]
+        after: i64,
+    },
+    Exec {
+        session: String,
+        run: String,
+        version: i64,
+        operation: String,
+        argv: Vec<String>,
+        timeout: u32,
+    },
+    Ask {
+        session: String,
+        run: String,
+        version: i64,
+        operation: String,
+        question: String,
+    },
+    Release {
+        session: String,
+        run: String,
+        version: i64,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum OwnerCommand {
+    Activity,
+    Take {
+        session: String,
+        version: i64,
+    },
+    Return {
+        session: String,
+        version: i64,
+        note: String,
+    },
+    Decline {
+        session: String,
+        version: i64,
+        note: String,
+    },
+    Exec {
+        session: String,
+        version: i64,
+        operation: String,
+        argv: Vec<String>,
+        timeout: u32,
+    },
+    End {
+        session: String,
+        version: i64,
+    },
+    Revoke {
+        client: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Job {
+    argv: Vec<String>,
+    timeout: u32,
+}
+fn validate_job(job: &Job) -> Result<()> {
+    if !(1..=600).contains(&job.timeout)
+        || job.argv.first().is_none_or(String::is_empty)
+        || job.argv.iter().any(|a| a.contains('\0'))
+        || job.argv.iter().map(|a| a.len() + 1).sum::<usize>() > super::MAX_REQUEST
+    {
+        return Err("Invalid command arguments or timeout.".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkerRequest {
+    Execute { operation: String, job: Job },
+    Cancel { operation: String },
+}
+
+struct Worker {
+    child: Mutex<Child>,
+    input: Mutex<ChildStdin>,
+    output: Mutex<BufReader<ChildStdout>>,
+}
+impl Worker {
+    fn spawn(id: &str) -> Result<Self> {
+        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args(["workspace", "worker", id])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Ok(Self {
+            child: Mutex::new(child),
+            input: Mutex::new(input),
+            output: Mutex::new(output),
+        })
+    }
+    fn issue(&self, req: &WorkerRequest) -> Result<()> {
+        send(&mut *self.input.lock().unwrap(), req)
+    }
+    fn receive(&self) -> Result<Value> {
+        let bytes = frame(&mut *self.output.lock().unwrap(), REPLY_LIMIT)?;
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if let Some(error) = reply["error"].as_str() {
+            return Err(error.to_owned());
+        }
+        Ok(reply)
+    }
+    fn kill(&self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn worker(id: &str) -> Result<()> {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid workspace reference.".into());
+    }
+    let dir = root().join(id);
+    // The broker creates an empty directory for a single launch. A duplicate
+    // worker must never prepare or replace an existing machine's disk.
+    let _launch = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("launched"))
+        .map_err(|e| format!("Workspace cannot be launched: {e}"))?;
+    // Acquire the same machine budget as disposable commands.
+    let _slot = Slot::acquire(&vms_root().join(".sandboxes"))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        let mut active: Option<(String, Arc<super::AtomicBool>)> = None;
+        while let Ok(bytes) = frame(&mut input, REQUEST_LIMIT) {
+            match serde_json::from_slice::<WorkerRequest>(&bytes) {
+                Ok(WorkerRequest::Execute { operation, job }) => {
+                    let flag = Arc::new(super::AtomicBool::new(false));
+                    active = Some((operation, flag.clone()));
+                    if tx.send((job, flag)).is_err() {
+                        break;
+                    }
+                }
+                Ok(WorkerRequest::Cancel { operation }) => {
+                    if let Some((id, flag)) = &active
+                        && id == &operation
+                    {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        super::INTERRUPTED.store(true, Ordering::Relaxed);
+    });
+    let mac = super::prepare(&dir)?;
+    if super::INTERRUPTED.load(Ordering::Acquire) {
+        return Err("The workspace library disconnected during preparation.".into());
+    }
+    let machine = Machine::boot(&dir, &mac)?;
+    let ready = machine.execute(b"/usr/bin/true".to_vec(), Duration::from_secs(10), true)?;
+    if ready.code != 0 {
+        return Err("Guest readiness check failed.".into());
+    }
+    let mut output = io::stdout().lock();
+    send(&mut output, &json!({"ready":true}))?;
+    loop {
+        match rx.try_recv() {
+            Ok((job, flag)) => {
+                validate_job(&job)?;
+                let result = machine.execute_cancelable(
+                    job.argv.join("\0").into_bytes(),
+                    Duration::from_secs(job.timeout.into()),
+                    true,
+                    Some(&flag),
+                )?;
+                send(&mut output, &guest_result(result))?;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                super::pump(Instant::now() + Duration::from_secs(1))?;
+            }
+        }
+    }
+    machine.stop()
+}
+
+struct Broker {
+    admin_key: String,
+    db: Journal,
+    workers: HashMap<String, Arc<Worker>>,
+    _lock: File,
+}
+type Shared = Arc<Mutex<Broker>>;
+
+fn remove_workspace_disk(id: &str) -> Result<()> {
+    match fs::remove_dir_all(root().join(id)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn terminate(b: &mut Broker, id: &str, phase: &str) -> Result<()> {
+    // Revoke access before terminating the VM. Retention also clears saved tool output.
+    b.db.end(id, phase)?;
+    if let Some(worker) = b.workers.remove(id) {
+        worker.kill();
+    }
+    remove_workspace_disk(id)?;
+    b.db.cleaned(id)
+}
+fn lost(b: &mut Broker, id: &str, reason: &str) -> Result<()> {
+    if let Some(w) = b.workers.remove(id) {
+        w.kill();
+    }
+    b.db.lost(id, reason)
+}
+
+pub(crate) fn start() -> Result<()> {
+    let dir = root();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| e.to_string())?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("owner.lock"))
+        .map_err(|e| e.to_string())?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("Workspace library already running.".into());
+    }
+    let db = Journal::open(&dir)?;
+    db.reconcile()?;
+    let admin_key = unique()? + &unique()?;
+    let keyfile = dir.join("owner.key");
+    let temporary = dir.join(format!("owner-{}.tmp", unique()?));
+    let mut key = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|e| e.to_string())?;
+    key.write_all(admin_key.as_bytes())
+        .and_then(|_| key.sync_all())
+        .and_then(|_| fs::rename(&temporary, &keyfile))
+        .map_err(|e| e.to_string())?;
+    let broker = Arc::new(Mutex::new(Broker {
+        admin_key,
+        db,
+        workers: HashMap::new(),
+        _lock: lock,
+    }));
+    let path = dir.join("broker.sock");
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    SERVICE
+        .set(broker.clone())
+        .map_err(|_| "Workspace service already started.")?;
+    let sweeper = broker.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            let mut b = sweeper.lock().unwrap();
+            if let Ok(ids) = b.db.cleanup_pending() {
+                for id in ids {
+                    if let Err(e) = remove_workspace_disk(&id).and_then(|_| b.db.cleaned(&id)) {
+                        eprintln!("Workspace cleanup: {e}");
+                    }
+                }
+            }
+            if let Ok(ids) = b.db.expired(now()) {
+                for id in ids {
+                    if let Err(e) = terminate(&mut b, &id, "expired") {
+                        eprintln!("Workspace expiry: {e}");
+                    }
+                }
+            }
+        }
+    });
+    thread::spawn(move || {
+        let clients = Arc::new(AtomicUsize::new(0));
+        for stream in listener.incoming().flatten() {
+            if clients.fetch_add(1, Ordering::Relaxed) >= 16 {
+                clients.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            let b = broker.clone();
+            let counter = clients.clone();
+            thread::spawn(move || {
+                serve(&b, stream);
+                counter.fetch_sub(1, Ordering::Relaxed);
+            });
+        }
+    });
+    Ok(())
+}
+
+fn serve(b: &Shared, mut stream: UnixStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let result = (|| {
+        let bytes = frame(&mut BufReader::new(&stream), REQUEST_LIMIT)?;
+        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if let Request::Owner { command } = envelope.request {
+            if b.lock().unwrap().admin_key != envelope.token {
+                return Err("Owner permission required.".into());
+            }
+            return owner(b, command);
+        }
+        dispatch(b, &envelope.token, envelope.request)
+    })();
+    let reply = match result {
+        Ok(r) => json!({"ok":true,"result":r}),
+        Err(e) => json!({"ok":false,"error":e}),
+    };
+    let _ = send(&mut stream, &reply);
+}
+
+fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
+    let mut b = shared.lock().unwrap();
+    let client = &b.db.authenticate(token)?;
+    match req {
+        Request::Owner { .. } => Err("Owner permission required.".into()),
+        Request::Acquire {
+            request_id,
+            conversation,
+            project,
+            profile,
+            ttl_seconds,
+        } => {
+            for v in [&request_id, &conversation, &project] {
+                name(v)?;
+            }
+            if profile != "offline" || !(10..=86400).contains(&ttl_seconds) {
+                return Err("Choose offline and a lifetime of 10–86400 seconds.".into());
+            }
+            let (s, new) =
+                b.db.acquire(client, &request_id, &conversation, &project, ttl_seconds)?;
+            if new {
+                let launch = fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(root().join(&s.session))
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| Worker::spawn(&s.session));
+                match launch {
+                    Err(e) => {
+                        lost(&mut b, &s.session, &e)?;
+                        return Err(e);
+                    }
+                    Ok(worker) => {
+                        let worker = Arc::new(worker);
+                        b.workers.insert(s.session.clone(), worker.clone());
+                        let broker = shared.clone();
+                        let id = s.session.clone();
+                        thread::spawn(move || {
+                            let result = worker.receive();
+                            let mut b = broker.lock().unwrap();
+                            if !b.workers.contains_key(&id) {
+                                return;
+                            }
+                            match result {
+                                Ok(r) if r["ready"] == true => {
+                                    if let Err(e) = b.db.ready(&id) {
+                                        if let Err(failure) = lost(&mut b, &id, &e) {
+                                            eprintln!("Workspace readiness: {failure}");
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = lost(&mut b, &id, &e);
+                                }
+                                _ => {
+                                    let _ = lost(&mut b, &id, "Guest readiness check failed.");
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            Ok(json!(s))
+        }
+        Request::Reconnect {
+            session,
+            run,
+            after,
+        } => {
+            let mut s = b.db.authorized(client, &session, &run)?;
+            if s.expires <= now() && !matches!(s.phase.as_str(), "ended" | "expired") {
+                terminate(&mut b, &session, "expired")?;
+                s = b.db.get(&session)?;
+            }
+            Ok(json!({"workspace":s,"events":b.db.events(&session,after)?}))
+        }
+        Request::Exec {
+            session,
+            run,
+            version,
+            operation,
+            argv,
+            timeout,
+        } => {
+            let job = Job { argv, timeout };
+            validate_job(&job)?;
+            name(&operation)?;
+            let s = b.db.authorized(client, &session, &run)?;
+            execute(shared, b, s, &operation, version, job, false)
+        }
+        Request::Ask {
+            session,
+            run,
+            version,
+            operation,
+            question,
+        } => {
+            name(&operation)?;
+            if question.trim().is_empty() || question.len() > 2048 {
+                return Err("Supply a question of at most 2048 bytes.".into());
+            }
+            let s = b.db.authorized(client, &session, &run)?;
+            b.db.ask(&s, version, &operation, &question)
+        }
+        Request::Release {
+            session,
+            run,
+            version,
+        } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            if matches!(s.phase.as_str(), "ended" | "expired") {
+                return Ok(json!(s));
+            }
+            if s.version != version || s.owner != "agent" {
+                return Err("Control changed; reconnect before releasing.".into());
+            }
+            terminate(&mut b, &session, "ended")?;
+            Ok(json!(b.db.get(&session)?))
+        }
+    }
+}
+
+fn execute(
+    shared: &Shared,
+    mut b: std::sync::MutexGuard<'_, Broker>,
+    s: Session,
+    op: &str,
+    version: i64,
+    job: Job,
+    human: bool,
+) -> Result<Value> {
+    let actor = if human { "human" } else { "agent" };
+    let fingerprint =
+        digest(&serde_json::to_vec(&(actor, &job, version)).map_err(|e| e.to_string())?);
+    if let Some(reply) = b.db.replay(&s, op, &fingerprint)? {
+        return Ok(reply);
+    }
+    s.admit(actor, version)?;
+    let worker = b
+        .workers
+        .get(&s.session)
+        .ok_or("Workspace VM unavailable.")?
+        .clone();
+    b.db.begin(&s.session, op, &fingerprint)?;
+    let submit = worker.issue(&WorkerRequest::Execute {
+        operation: op.to_owned(),
+        job,
+    });
+    drop(b);
+    let result = submit.and_then(|_| worker.receive());
+    let mut b = shared.lock().unwrap();
+    let current = b.db.get(&s.session)?;
+    if current.expires <= now() || current.phase != "ready" {
+        return Err("Workspace access ended before the result was delivered.".into());
+    }
+    match result {
+        Ok(reply) => b.db.finish(&s.session, op, reply, human),
+        Err(e) => {
+            lost(&mut b, &s.session, &e)?;
+            Err(format!("Operation outcome unknown: {e}"))
+        }
+    }
+}
+
+pub(crate) fn activity() -> Result<Vec<Session>> {
+    SERVICE
+        .get()
+        .ok_or("Workspace service unavailable.")?
+        .lock()
+        .unwrap()
+        .db
+        .activity()
+}
+pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
+    owner(
+        SERVICE.get().ok_or("Workspace service unavailable.")?,
+        command,
+    )
+}
+fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
+    let mut b = shared.lock().unwrap();
+    match command {
+        OwnerCommand::Activity => Ok(json!(b.db.activity()?)),
+        OwnerCommand::Take { session, version } => {
+            let s = b.db.get(&session)?;
+            if let Some(op) = &s.active {
+                b.db.start_take(&s, version)?;
+                let result = b
+                    .workers
+                    .get(&session)
+                    .ok_or("Workspace unavailable.")?
+                    .issue(&WorkerRequest::Cancel {
+                        operation: op.clone(),
+                    });
+                if let Err(e) = result {
+                    lost(&mut b, &session, &e)?;
+                    return Err(e);
+                }
+                Ok(json!(b.db.get(&session)?))
+            } else {
+                b.db.transfer(&s, "human", version, "")
+            }
+        }
+        OwnerCommand::Return {
+            session,
+            version,
+            note,
+        } => {
+            let s = b.db.get(&session)?;
+            b.db.transfer(&s, "agent", version, &note)
+        }
+        OwnerCommand::Decline {
+            session,
+            version,
+            note,
+        } => {
+            let s = b.db.get(&session)?;
+            b.db.transfer(&s, "decline", version, &note)
+        }
+        OwnerCommand::End { session, version } => {
+            let s = b.db.get(&session)?;
+            if version != s.version {
+                return Err("Refresh before ending this run.".into());
+            }
+            terminate(&mut b, &session, "ended")?;
+            Ok(json!(b.db.get(&session)?))
+        }
+        OwnerCommand::Revoke { client } => {
+            let ids = b.db.revoke(&client)?;
+            for id in ids {
+                terminate(&mut b, &id, "ended")?;
+            }
+            Ok(json!({"revoked":client}))
+        }
+        OwnerCommand::Exec {
+            session,
+            version,
+            operation,
+            argv,
+            timeout,
+        } => {
+            name(&operation)?;
+            let job = Job { argv, timeout };
+            validate_job(&job)?;
+            let s = b.db.get(&session)?;
+            execute(shared, b, s, &operation, version, job, true)
+        }
+    }
+}
+
+fn call(token: &str, request: Request) -> Result<()> {
+    let mut stream = UnixStream::connect(root().join("broker.sock"))
+        .map_err(|e| format!("Workspace library unavailable: {e}"))?;
+    send(
+        &mut stream,
+        &Envelope {
+            token: token.trim().into(),
+            request,
+        },
+    )?;
+    let reply = frame(&mut BufReader::new(stream), REPLY_LIMIT)?;
+    println!(
+        "{}",
+        std::str::from_utf8(&reply).map_err(|e| e.to_string())?
+    );
+    let response: Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
+    if response["ok"] != true {
+        return Err(response["error"]
+            .as_str()
+            .unwrap_or("Request failed")
+            .into());
+    }
+    Ok(())
+}
+
+fn pair(label: &str, project: &str, file: &str) -> Result<()> {
+    name(label)?;
+    name(project)?;
+    if !root().is_dir() {
+        return Err("Open the DeskVM library before pairing.".into());
+    }
+    let id = unique()?;
+    let token = unique()? + &unique()?;
+    let db = Journal::open(&root())?;
+    let mut keyfile = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(file)
+        .map_err(|e| e.to_string())?;
+    let saved = writeln!(keyfile, "{token}")
+        .and_then(|_| keyfile.sync_all())
+        .map_err(|e| e.to_string())
+        .and_then(|_| db.pair(&id, label, project, &token));
+    if let Err(e) = saved {
+        let _ = fs::remove_file(file);
+        return Err(e);
+    }
+    println!(
+        "{}",
+        json!({"client":id,"project":project,"profile":"offline"})
+    );
+    Ok(())
+}
+
+fn cli_input<T: serde::de::DeserializeOwned>() -> Result<T> {
+    let mut data = Vec::new();
+    use io::Read;
+    io::stdin()
+        .lock()
+        .take(REQUEST_LIMIT as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > REQUEST_LIMIT {
+        return Err("Workspace message exceeds the size limit.".into());
+    }
+    serde_json::from_slice(&data).map_err(|e| e.to_string())
+}
+
+pub(crate) fn cli(args: &[String]) -> Result<()> {
+    match args {
+        [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
+            let _ = send(&mut io::stdout().lock(), &json!({"error":e}));
+        }),
+        [cmd, label, project, file] if cmd == "pair" => pair(label, project, file),
+        [cmd, file] if cmd == "call" => {
+            let token = fs::read_to_string(file).map_err(|e|e.to_string())?;
+            call(&token,cli_input()?)
+        }
+        [cmd] if cmd == "owner" => {
+            let token = fs::read_to_string(root().join("owner.key")).map_err(|e|e.to_string())?;
+            call(&token,Request::Owner{command:cli_input()?})
+        }
+        _ => Err("usage: deskvm workspace pair CLIENT PROJECT NEW_KEY_FILE | call KEY_FILE | owner (JSON request on stdin)".into())
+    }
+}

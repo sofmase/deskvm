@@ -64,6 +64,7 @@ struct Pane {
 }
 
 pub(crate) struct ManagerIvars {
+    activity: RefCell<Option<ActivityWindow>>,
     window: OnceCell<Retained<NSWindow>>,
     sidebar: OnceCell<Retained<FlippedView>>,
     detail: OnceCell<Retained<FlippedView>>,
@@ -165,6 +166,14 @@ define_class!(
             let t = self.ivars().tabs.get().map(|t| t.selectedSegment()).unwrap_or(0).max(0) as usize;
             self.ivars().tab.set(t);
             self.build_pane();
+        }
+
+        #[unsafe(method(showActivity:))]
+        fn activity_action(&self, _sender:Option<&AnyObject>) { self.show_activity(); }
+
+        #[unsafe(method(workspaceAction:))]
+        fn workspace_action(&self, sender:Option<&AnyObject>) {
+            if let Some(tag)=tag_of(sender) { self.act_on_workspace(tag); }
         }
 
         #[unsafe(method(newVM:))]
@@ -729,6 +738,7 @@ impl<'a> Form<'a> {
 impl Manager {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
+            activity: RefCell::new(None),
             window: OnceCell::new(),
             sidebar: OnceCell::new(),
             detail: OnceCell::new(),
@@ -1015,6 +1025,9 @@ impl Manager {
         let head = label("VIRTUAL MACHINES", 11.0, true, true, mtm);
         head.setFrame(rect(18.0, 16.0, SIDEBAR_W - 36.0, 14.0));
         sidebar.addSubview(&head);
+        let activity=make_button("Activity",sel!(showActivity:),self,mtm);
+        activity.setFrame(rect(SIDEBAR_W-93.0,8.0,85.0,28.0));
+        sidebar.addSubview(&activity);
         let mut rows = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let y = 38.0 + i as f64 * ROW_H;
@@ -2827,6 +2840,7 @@ impl Manager {
 
     pub(crate) fn tick(&self) {
         apps::clipboard::tick();
+        self.refresh_activity();
         let t = self.ivars().ticks.get() + 1;
         self.ivars().ticks.set(t);
         // Drop VMs whose window is closed and that are stopped, so new settings apply next start.
@@ -3416,10 +3430,17 @@ impl Manager {
                     None => "not running\n".into(),
                 }
             }
+            "activity" => {
+                self.show_activity();
+                "ok\n".into()
+            }
             "snap" => {
                 let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
+                }
+                if let Some(view) = self.ivars().activity.borrow().as_ref().filter(|p|p.window.isVisible()).and_then(|p|p.window.contentView()) {
+                    shots.push((vms_root().join(".snap-activity.png"), view));
                 }
                 // The detail pane on its own: the window snapshot can miss scroll-view content.
                 if let Some(v) = self.ivars().pane_view.get() {
@@ -3535,3 +3556,5 @@ fn strip_ansi(s: &str) -> String {
 
 #[allow(dead_code)]
 fn _unused(_: Duration) {}
+
+include!("workspace_activity.rs");

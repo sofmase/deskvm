@@ -1,0 +1,316 @@
+use crate::sandbox::sessions::{self, OwnerCommand};
+
+struct ActivityWindow {
+    window: Retained<NSWindow>,
+    content: Retained<FlippedView>,
+    actions: Vec<(String, i64, &'static str)>,
+    signature: String,
+}
+
+impl Manager {
+    pub(crate) fn show_activity(&self) {
+        let mtm = self.mtm();
+        if self.ivars().activity.borrow().is_none() {
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    rect(0.0, 0.0, 750.0, 510.0),
+                    NSWindowStyleMask::Titled
+                        | NSWindowStyleMask::Closable
+                        | NSWindowStyleMask::Miniaturizable
+                        | NSWindowStyleMask::Resizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&ns("Workspace Activity"));
+            window.setContentMinSize(NSSize::new(640.0, 300.0));
+            let scroll =
+                NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, 750.0, 510.0));
+            scroll.setDrawsBackground(true);
+            scroll.setBackgroundColor(&NSColor::windowBackgroundColor());
+            scroll.setHasVerticalScroller(true);
+            scroll.setAutohidesScrollers(true);
+            scroll.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            let content = flipped(mtm, rect(0.0, 0.0, 730.0, 500.0));
+            scroll.setDocumentView(Some(&content));
+            window.setContentView(Some(&scroll));
+            window.center();
+            *self.ivars().activity.borrow_mut() = Some(ActivityWindow {
+                window,
+                content,
+                actions: Vec::new(),
+                signature: String::new(),
+            });
+        }
+        {
+            let panel = self.ivars().activity.borrow();
+            panel.as_ref().unwrap().window.makeKeyAndOrderFront(None);
+        }
+        NSApplication::sharedApplication(mtm).activate();
+        self.refresh_activity();
+    }
+
+    fn refresh_activity(&self) {
+        let mut panel = self.ivars().activity.borrow_mut();
+        let Some(panel) = panel.as_mut() else {
+            return;
+        };
+        if !panel.window.isVisible() {
+            return;
+        }
+        let w = panel.window.contentView().unwrap().bounds().size.width - 18.0;
+        let personal = self
+            .ivars()
+            .names
+            .borrow()
+            .iter()
+            .map(|name| (name.clone(), self.state_text(name)))
+            .collect::<Vec<_>>();
+        let (mut sessions, error) = match sessions::activity() {
+            Ok(s) => (s, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
+        let signature =
+            serde_json::to_string(&(&sessions, &personal, &error, w as i64)).unwrap_or_default();
+        if signature == panel.signature {
+            return;
+        }
+        panel.signature = signature;
+        for view in panel.content.subviews().to_vec() {
+            view.removeFromSuperview();
+        }
+        panel.actions.clear();
+        let text =
+            |value: &str, size: f64, bold: bool, secondary: bool, x: f64, y: f64, width: f64| {
+                let field = label(value, size, bold, secondary, self.mtm());
+                field.setFrame(rect(x, y, width, 23.0));
+                field.setToolTip(Some(&ns(value)));
+                panel.content.addSubview(&field);
+            };
+        let mut y = 18.0;
+        if !personal.is_empty() {
+            text("Personal VMs", 17.0, true, false, 20.0, y, w - 40.0);
+            y += 31.0;
+            for (name, status) in &personal {
+                text(name, 13.0, true, false, 29.0, y, w * 0.48);
+                text(
+                    &format!("Me · {status}"),
+                    13.0,
+                    false,
+                    true,
+                    w * 0.52,
+                    y,
+                    w * 0.45,
+                );
+                y += 24.0;
+            }
+            y += 14.0;
+        }
+        let mut project = String::new();
+        for s in sessions {
+            if project != s.project {
+                project = s.project.clone();
+                text(&project, 17.0, true, false, 20.0, y, w - 40.0);
+                y += 30.0;
+            }
+            text(
+                &format!("{}  ·  {}", s.label, s.conversation),
+                14.0,
+                true,
+                false,
+                29.0,
+                y,
+                w - 60.0,
+            );
+            y += 22.0;
+            let state = match (s.phase.as_str(), s.owner.as_str(), s.active.is_some()) {
+                ("ready", "waiting", _) => "Waiting for you",
+                ("ready", "human", _) => "You have control",
+                ("ready", "taking", _) => "Taking control",
+                ("ready", _, true) => "Running a command",
+                ("ready", _, false) => "Ready",
+                ("preparing", _, _) => "Starting",
+                ("lost", _, _) => "Interrupted",
+                ("ended", _, _) => "Ended",
+                ("expired", _, _) => "Expired",
+                _ => "Unavailable",
+            };
+            text(
+                &format!("{}  ·  VM {}  ·  Offline", state, &s.session[..8]),
+                12.0,
+                false,
+                true,
+                29.0,
+                y,
+                w - 60.0,
+            );
+            y += 22.0;
+            if matches!(s.phase.as_str(), "ready" | "preparing" | "lost") {
+                let deadline = ops::when(s.expires as u64);
+                text(
+                    &format!("Run {}  ·  Deletes {deadline}", &s.run[..8]),
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+            }
+            if let Some(detail) = s
+                .question
+                .as_ref()
+                .or(s.detail.as_ref())
+                .or(s.active.as_ref())
+            {
+                let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
+                field.setFrame(rect(29.0, y, w - 70.0, 42.0));
+                field.setToolTip(Some(&ns(detail)));
+                panel.content.addSubview(&field);
+                y += 45.0;
+            }
+            if s.phase == "ready" {
+                let mut x = 24.0;
+                let mut button = |title: &str, key: &'static str, width: f64, enabled: bool| {
+                    let btn = make_button(title, sel!(workspaceAction:), self, self.mtm());
+                    btn.setTag(panel.actions.len() as isize);
+                    btn.setEnabled(enabled);
+                    btn.setFrame(rect(x, y, width, 28.0));
+                    panel.actions.push((s.session.clone(), s.version, key));
+                    panel.content.addSubview(&btn);
+                    x += width + 4.0;
+                };
+                if s.owner == "human" {
+                    button("Run command…", "exec", 126.0, s.active.is_none());
+                    button("Return to agent…", "return", 143.0, s.active.is_none());
+                } else {
+                    button("Take control", "take", 112.0, s.owner != "taking");
+                    if s.owner == "waiting" {
+                        button("Decline…", "decline", 90.0, true);
+                    }
+                }
+                button("End run…", "end", 92.0, true);
+                y += 34.0;
+            }
+            y += 12.0;
+        }
+        if let Some(e) = error {
+            text(&e, 13.0, false, true, 20.0, y, w - 40.0);
+            y += 30.0;
+        } else if project.is_empty() {
+            text(
+                "No agent workspaces yet",
+                14.0,
+                false,
+                true,
+                20.0,
+                y,
+                w - 40.0,
+            );
+            y += 30.0;
+        }
+        panel.content.setFrameSize(NSSize::new(w, y.max(80.0)));
+    }
+
+    fn act_on_workspace(&self, tag: usize) {
+        let target = self
+            .ivars()
+            .activity
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.actions.get(tag))
+            .cloned();
+        let Some((session, version, action)) = target else {
+            return;
+        };
+        let command = match action {
+            "take" => OwnerCommand::Take { session, version },
+            "return" | "decline" => {
+                let title = if action == "return" {
+                    "Return control to the agent"
+                } else {
+                    "Decline the agent’s request"
+                };
+                let Some(note) = self.ask(title, "Optional note for this conversation", "Send", "")
+                else {
+                    return;
+                };
+                if action == "return" {
+                    OwnerCommand::Return {
+                        session,
+                        version,
+                        note,
+                    }
+                } else {
+                    OwnerCommand::Decline {
+                        session,
+                        version,
+                        note,
+                    }
+                }
+            }
+            "end" => {
+                if !self.confirm(
+                    "End this workspace?",
+                    "DeskVM will stop this run and delete its working disk.",
+                    "End run",
+                    true,
+                ) {
+                    return;
+                }
+                OwnerCommand::End { session, version }
+            }
+            "exec" => {
+                let Some(cmd)=self.ask("Run a command in this Linux workspace","The output is shown to you. Files you change remain in the workspace when you return control.","Run","") else{return;};
+                if cmd.is_empty() {
+                    return;
+                }
+                let Ok(id) = getrandom::u64() else {
+                    return;
+                };
+                OwnerCommand::Exec {
+                    session,
+                    version,
+                    operation: format!("human-{id:016x}"),
+                    argv: vec!["/bin/sh".into(), "-c".into(), cmd],
+                    timeout: 60,
+                }
+            }
+            _ => return,
+        };
+        let show_result = action == "exec";
+        std::thread::spawn(move || {
+            let result = sessions::human(command);
+            DispatchQueue::main().exec_async(move || {
+                MANAGER.with(|m| {
+                    let Some(manager) = m.get() else {
+                        return;
+                    };
+                    match result {
+                        Ok(r) if show_result => {
+                            let out = format!(
+                                "{}{}",
+                                r["stdout"].as_str().unwrap_or(""),
+                                r["stderr"].as_str().unwrap_or("")
+                            );
+                            manager.alert(
+                                &format!("Guest command exited {}", r["exit_code"]),
+                                &out.chars().take(3000).collect::<String>(),
+                            );
+                        }
+                        Err(e) => manager.alert("Workspace action unavailable", &e),
+                        _ => {}
+                    }
+                    manager.refresh_activity();
+                })
+            });
+        });
+    }
+}

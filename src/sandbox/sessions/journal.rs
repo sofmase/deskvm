@@ -1,0 +1,523 @@
+use super::*;
+
+pub(super) struct Journal(Connection);
+trait Db<T> {
+    fn msg(self) -> Result<T>;
+}
+impl<T> Db<T> for rusqlite::Result<T> {
+    fn msg(self) -> Result<T> {
+        self.map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Session {
+    pub session: String,
+    pub run: String,
+    pub conversation: String,
+    pub project: String,
+    pub client: String,
+    pub label: String,
+    pub phase: String,
+    pub owner: String,
+    pub version: i64,
+    pub expires: i64,
+    pub pending: Option<String>,
+    pub question: Option<String>,
+    pub active: Option<String>,
+    pub detail: Option<String>,
+}
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail FROM sessions s JOIN clients c ON s.client=c.id";
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
+    Ok(Session {
+        session: r.get(0)?,
+        run: r.get(1)?,
+        conversation: r.get(2)?,
+        project: r.get(3)?,
+        client: r.get(4)?,
+        label: r.get(5)?,
+        phase: r.get(6)?,
+        owner: r.get(7)?,
+        version: r.get(8)?,
+        expires: r.get(9)?,
+        pending: r.get(10)?,
+        question: r.get(11)?,
+        active: r.get(12)?,
+        detail: r.get(13)?,
+    })
+}
+impl Session {
+    pub(super) fn admit(&self, actor: &str, version: i64) -> Result<()> {
+        if self.phase != "ready" || now() >= self.expires {
+            return Err("Workspace is not ready or has expired.".into());
+        }
+        if self.owner != actor || self.version != version {
+            return Err("Control changed; reconnect to the workspace.".into());
+        }
+        if self.active.is_some() {
+            return Err("Another workspace operation is in progress.".into());
+        }
+        Ok(())
+    }
+}
+fn event(tx: &Connection, id: &str, kind: &str, payload: &Value) -> Result<()> {
+    tx.execute(
+        "INSERT INTO events(session,kind,payload) VALUES(?,?,?)",
+        params![id, kind, payload.to_string()],
+    )
+    .msg()?;
+    Ok(())
+}
+
+impl Journal {
+    pub(super) fn open(dir: &Path) -> Result<Self> {
+        let db = Connection::open(dir.join("workspaces.sqlite")).msg()?;
+        db.busy_timeout(Duration::from_secs(5)).msg()?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY,label TEXT NOT NULL,project TEXT NOT NULL,key_digest TEXT UNIQUE NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,run TEXT UNIQUE NOT NULL,client TEXT NOT NULL REFERENCES clients(id),
+           request_id TEXT NOT NULL,conversation TEXT NOT NULL,project TEXT NOT NULL,ttl INTEGER NOT NULL,expires INTEGER NOT NULL,
+           owner TEXT NOT NULL DEFAULT 'agent',phase TEXT NOT NULL DEFAULT 'preparing',version INTEGER NOT NULL DEFAULT 1,
+           active TEXT,pending TEXT,question TEXT,detail TEXT,UNIQUE(client,request_id));
+        CREATE TABLE IF NOT EXISTS ops(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,hash TEXT NOT NULL,
+            status TEXT NOT NULL,reply TEXT,PRIMARY KEY(session,id));
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL,payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
+        CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);").msg()?;
+        Ok(Self(db))
+    }
+    pub(super) fn pair(&self, id: &str, label: &str, project: &str, token: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO clients VALUES(?,?,?,?)",
+                params![id, label, project, digest(token.as_bytes())],
+            )
+            .msg()?;
+        Ok(())
+    }
+    pub(super) fn authenticate(&self, token: &str) -> Result<String> {
+        if token.len() != 64 {
+            return Err("Unpaired client.".into());
+        }
+        self.0
+            .query_row(
+                "SELECT id FROM clients WHERE key_digest=?",
+                [digest(token.as_bytes())],
+                |r| r.get(0),
+            )
+            .optional()
+            .msg()?
+            .ok_or_else(|| "Unpaired client.".into())
+    }
+    pub(super) fn revoke(&mut self, client: &str) -> Result<Vec<String>> {
+        let tx = self.0.transaction().msg()?;
+        let found = tx
+            .execute(
+                "UPDATE clients SET key_digest='revoked-'||id WHERE id=?",
+                [client],
+            )
+            .msg()?;
+        if found == 0 {
+            return Err("Unknown client.".into());
+        }
+        let ids = {
+            let mut q = tx
+                .prepare(
+                    "SELECT id FROM sessions WHERE client=? AND phase NOT IN ('expired','ended')",
+                )
+                .msg()?;
+            q.query_map([client], |r| r.get(0))
+                .msg()?
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .msg()?
+        };
+        tx.commit().msg()?;
+        Ok(ids)
+    }
+    pub(super) fn acquire(
+        &mut self,
+        client: &str,
+        key: &str,
+        conversation: &str,
+        project: &str,
+        ttl: u32,
+    ) -> Result<(Session, bool)> {
+        let tx = self.0.transaction().msg()?;
+        let permitted: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clients WHERE id=? AND project=?)",
+                params![client, project],
+                |r| r.get(0),
+            )
+            .msg()?;
+        if !permitted {
+            return Err("Project outside this client's grant.".into());
+        }
+        let previous: Option<(String, String, String, u32)> = tx
+            .query_row(
+                "SELECT id,conversation,project,ttl FROM sessions WHERE client=? AND request_id=?",
+                params![client, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .msg()?;
+        if let Some((id, c, p, t)) = previous {
+            if c != conversation || p != project || t != ttl {
+                return Err("Acquisition key already used with different parameters.".into());
+            }
+            drop(tx);
+            return Ok((self.get(&id)?, false));
+        }
+        let count: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM sessions WHERE phase IN ('preparing','ready')",
+                [],
+                |r| r.get(0),
+            )
+            .msg()?;
+        if count >= 2 {
+            return Err("Two workspaces are already active.".into());
+        }
+        let id = unique()?;
+        let run = unique()?;
+        tx.execute("INSERT INTO sessions (id,run,client,request_id,conversation,project,ttl,expires) VALUES(?,?,?,?,?,?,?,?)",
+            params![id,run,client,key,conversation,project,ttl,now()+i64::from(ttl)]).msg()?;
+        event(&tx, &id, "acquired", &json!({"profile":"offline"}))?;
+        tx.commit().msg()?;
+        Ok((self.get(&id)?, true))
+    }
+    pub(super) fn get(&self, id: &str) -> Result<Session> {
+        self.0
+            .query_row(&format!("{SELECT} WHERE s.id=?"), [id], row)
+            .optional()
+            .msg()?
+            .ok_or_else(|| "Unknown workspace.".into())
+    }
+    pub(super) fn authorized(&self, client: &str, id: &str, run: &str) -> Result<Session> {
+        self.0
+            .query_row(
+                &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.client=?"),
+                params![id, run, client],
+                row,
+            )
+            .optional()
+            .msg()?
+            .ok_or_else(|| "Unknown workspace or run.".into())
+    }
+    pub(super) fn ready(&mut self, id: &str) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        tx.execute(
+            "UPDATE sessions SET phase='ready' WHERE id=? AND phase='preparing'",
+            [id],
+        )
+        .msg()?;
+        event(&tx, id, "ready", &Value::Null)?;
+        tx.commit().msg()
+    }
+    pub(super) fn events(&self, id: &str, after: i64) -> Result<Vec<Value>> {
+        let mut q=self.0.prepare("SELECT seq,kind,payload FROM events WHERE session=? AND seq>? ORDER BY seq LIMIT 100").msg()?;
+        let rows=q.query_map(params![id,after],|r|{
+            let payload:String=r.get(2)?;
+            Ok(json!({"seq":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"data":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null)}))
+        }).msg()?;
+        rows.collect::<rusqlite::Result<_>>().msg()
+    }
+    pub(super) fn replay(&self, s: &Session, id: &str, hash: &str) -> Result<Option<Value>> {
+        if s.expires <= now() || matches!(s.phase.as_str(), "ended" | "expired") {
+            return Err("Workspace access ended.".into());
+        }
+        let op: Option<(String, String, Option<String>)> = self
+            .0
+            .query_row(
+                "SELECT hash,status,reply FROM ops WHERE session=? AND id=?",
+                params![s.session, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .msg()?;
+        let Some((saved, status, reply)) = op else {
+            return Ok(None);
+        };
+        if hash != saved {
+            return Err("Operation ID already used with different parameters.".into());
+        }
+        Ok(Some(match reply {
+            Some(r) => serde_json::from_str(&r).map_err(|e| e.to_string())?,
+            None => json!({"outcome":status,"operation":id}),
+        }))
+    }
+    fn check_quota(tx: &Connection, id: &str) -> Result<()> {
+        let (count,bytes):(i64,i64)=tx.query_row("SELECT count(*),COALESCE(sum(length(CAST(reply AS BLOB))),0) FROM ops WHERE session=?",[id],|r|Ok((r.get(0)?,r.get(1)?))).msg()?;
+        if count >= 1024 || bytes >= 32 * 1024 * 1024 {
+            return Err("Workspace operation journal limit reached.".into());
+        }
+        Ok(())
+    }
+    pub(super) fn begin(&mut self, id: &str, op: &str, hash: &str) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        Self::check_quota(&tx, id)?;
+        tx.execute(
+            "INSERT INTO ops(session,id,hash,status) VALUES(?,?,?,'pending')",
+            params![id, op, hash],
+        )
+        .msg()?;
+        tx.execute("UPDATE sessions SET active=? WHERE id=?", params![op, id])
+            .msg()?;
+        event(&tx, id, "operation_started", &json!({"operation":op}))?;
+        tx.commit().msg()
+    }
+    pub(super) fn finish(
+        &mut self,
+        id: &str,
+        op: &str,
+        mut reply: Value,
+        private: bool,
+    ) -> Result<Value> {
+        reply["operation"] = json!(op);
+        let tx = self.0.transaction().msg()?;
+        tx.execute(
+            "UPDATE ops SET status='completed',reply=? WHERE session=? AND id=?",
+            params![
+                if private {
+                    None
+                } else {
+                    Some(reply.to_string())
+                },
+                id,
+                op
+            ],
+        )
+        .msg()?;
+        tx.execute(
+            "UPDATE sessions SET active=NULL WHERE id=? AND active=?",
+            params![id, op],
+        )
+        .msg()?;
+        event(
+            &tx,
+            id,
+            "operation_finished",
+            &json!({"operation":op,"exit_code":reply["exit_code"]}),
+        )?;
+        if tx
+            .execute(
+                "UPDATE sessions SET owner='human' WHERE id=? AND owner='taking'",
+                [id],
+            )
+            .msg()?
+            == 1
+        {
+            event(&tx, id, "human_control", &Value::Null)?;
+        }
+        tx.commit().msg()?;
+        Ok(reply)
+    }
+    pub(super) fn ask(
+        &mut self,
+        s: &Session,
+        version: i64,
+        op: &str,
+        question: &str,
+    ) -> Result<Value> {
+        let hash = digest(&serde_json::to_vec(&("ask", version, question)).unwrap());
+        if let Some(reply) = self.replay(s, op, &hash)? {
+            return Ok(reply);
+        }
+        s.admit("agent", version)?;
+        let tx = self.0.transaction().msg()?;
+        Self::check_quota(&tx, &s.session)?;
+        let reply = json!({"request":op,"owner":"waiting","version":version+1});
+        tx.execute(
+            "INSERT INTO ops VALUES(?,?,?,'completed',?)",
+            params![s.session, op, hash, reply.to_string()],
+        )
+        .msg()?;
+        tx.execute(
+            "UPDATE sessions SET owner='waiting',version=version+1,pending=?,question=? WHERE id=?",
+            params![op, question, s.session],
+        )
+        .msg()?;
+        event(&tx, &s.session, "human_requested", &json!({"request":op}))?;
+        tx.commit().msg()?;
+        Ok(reply)
+    }
+    pub(super) fn start_take(&mut self, s: &Session, version: i64) -> Result<()> {
+        if s.phase != "ready" || s.owner != "agent" || s.version != version || s.expires <= now() {
+            return Err("Control has changed or the workspace expired.".into());
+        }
+        let tx = self.0.transaction().msg()?;
+        tx.execute(
+            "UPDATE sessions SET owner='taking',version=version+1 WHERE id=?",
+            [&s.session],
+        )
+        .msg()?;
+        event(&tx, &s.session, "taking_control", &Value::Null)?;
+        tx.commit().msg()
+    }
+    pub(super) fn transfer(
+        &mut self,
+        s: &Session,
+        target: &str,
+        version: i64,
+        note: &str,
+    ) -> Result<Value> {
+        if s.version != version || s.phase != "ready" || s.expires <= now() || s.active.is_some() {
+            return Err("Workspace is busy, expired, or control has changed.".into());
+        }
+        if note.len() > 2048 {
+            return Err("Keep the decision under 2048 bytes.".into());
+        }
+        let tx = self.0.transaction().msg()?;
+        match (s.owner.as_str(), target) {
+            ("agent" | "waiting", "human") => {
+                tx.execute(
+                    "UPDATE sessions SET owner='human',version=version+1 WHERE id=?",
+                    [&s.session],
+                )
+                .msg()?;
+                event(
+                    &tx,
+                    &s.session,
+                    "human_control",
+                    &json!({"request":s.pending}),
+                )?;
+            }
+            ("human", "agent") | ("waiting", "decline") => {
+                tx.execute("UPDATE sessions SET owner='agent',version=version+1,pending=NULL,question=NULL WHERE id=?",[&s.session]).msg()?;
+                event(
+                    &tx,
+                    &s.session,
+                    if target == "decline" {
+                        "declined"
+                    } else {
+                        "returned"
+                    },
+                    &json!({"request":s.pending,"note":note}),
+                )?;
+            }
+            _ => return Err("This transfer is unavailable in the current state.".into()),
+        }
+        tx.commit().msg()?;
+        Ok(json!(self.get(&s.session)?))
+    }
+    pub(super) fn lost(&mut self, id: &str, reason: &str) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        tx.execute(
+            "UPDATE ops SET status='unknown' WHERE session=? AND status='pending'",
+            [id],
+        )
+        .msg()?;
+        tx.execute(
+            "UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail=? WHERE id=?",
+            params![reason, id],
+        )
+        .msg()?;
+        event(&tx, id, "lost", &json!({"reason":reason}))?;
+        tx.commit().msg()
+    }
+    pub(super) fn end(&mut self, id: &str, phase: &str) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
+            .msg()?;
+        tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
+        tx.execute("DELETE FROM events WHERE session=?", [id])
+            .msg()?;
+        tx.execute("UPDATE sessions SET phase=?,version=version+1,active=NULL,pending=NULL,question=NULL,detail=NULL WHERE id=?",params![phase,id]).msg()?;
+        event(&tx, id, phase, &Value::Null)?;
+        tx.commit().msg()
+    }
+    pub(super) fn cleanup_pending(&self) -> Result<Vec<String>> {
+        let mut q = self
+            .0
+            .prepare("SELECT session FROM cleanup LIMIT 100")
+            .msg()?;
+        q.query_map([], |r| r.get(0))
+            .msg()?
+            .collect::<rusqlite::Result<_>>()
+            .msg()
+    }
+    pub(super) fn cleaned(&self, id: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM cleanup WHERE session=?", [id])
+            .msg()?;
+        Ok(())
+    }
+    pub(super) fn expired(&self, when: i64) -> Result<Vec<String>> {
+        let mut q = self
+            .0
+            .prepare(
+                "SELECT id FROM sessions WHERE expires<=? AND phase NOT IN ('ended','expired')",
+            )
+            .msg()?;
+        q.query_map([when], |r| r.get(0))
+            .msg()?
+            .collect::<rusqlite::Result<_>>()
+            .msg()
+    }
+    pub(super) fn reconcile(&self) -> Result<()> {
+        let tx = self.0.unchecked_transaction().msg()?;
+        tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
+            .msg()?;
+        tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;
+        tx.execute("UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail='Library restarted. Guest processes stopped; unfinished operations have unknown outcomes.' WHERE phase IN ('preparing','ready')",[]).msg()?;
+        tx.commit().msg()
+    }
+    pub(super) fn activity(&self) -> Result<Vec<Session>> {
+        let mut q = self
+            .0
+            .prepare(&format!(
+                "{SELECT} ORDER BY s.phase IN ('ready','preparing') DESC, s.rowid DESC LIMIT 100"
+            ))
+            .msg()?;
+        q.query_map([], row)
+            .msg()?
+            .collect::<rusqlite::Result<_>>()
+            .msg()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_preserves_finished_results_and_marks_interrupted_operations_unknown() {
+        let path = std::env::temp_dir().join(unique().unwrap());
+        fs::create_dir(&path).unwrap();
+        let mut db = Journal::open(&path).unwrap();
+        db.pair("c", "Client", "repo", &"a".repeat(64)).unwrap();
+        let (workspace, _) = db.acquire("c", "acquire", "chat", "repo", 600).unwrap();
+        let id = &workspace.session;
+        db.ready(id).unwrap();
+        db.begin(id, "one", "first-hash").unwrap();
+        db.finish(id, "one", json!({"stdout":"done"}), false)
+            .unwrap();
+        db.begin(id, "two", "second-hash").unwrap();
+        drop(db);
+
+        let mut db = Journal::open(&path).unwrap();
+        db.reconcile().unwrap();
+        let state = db.get(id).unwrap();
+        assert_eq!(state.phase, "lost");
+        assert!(state.admit("agent", 1).is_err());
+        assert_eq!(
+            db.replay(&state, "one", "first-hash").unwrap().unwrap()["stdout"],
+            "done"
+        );
+        assert_eq!(
+            db.replay(&state, "two", "second-hash").unwrap().unwrap()["outcome"],
+            "unknown"
+        );
+        assert!(db.replay(&state, "two", "another-hash").is_err());
+        db.end(id, "expired").unwrap();
+        assert_eq!(db.cleanup_pending().unwrap(), vec![id.clone()]);
+        assert!(
+            db.replay(&db.get(id).unwrap(), "one", "first-hash")
+                .is_err()
+        );
+        db.cleaned(id).unwrap();
+        assert!(db.cleanup_pending().unwrap().is_empty());
+        drop(db);
+        fs::remove_dir_all(path).unwrap();
+    }
+}

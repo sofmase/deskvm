@@ -1507,6 +1507,7 @@ enum Action {
     Stop(String),
     Show(String),
     Library,
+    WorkspaceActivity,
     Suspend(String),
     Restart(String),
     ForceStop(String),
@@ -1680,6 +1681,7 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
                 msg_send![&*app, performSelector: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64]
             };
         }
+        Action::WorkspaceActivity => MANAGER.with(|m| {if let Some(m)=m.get(){m.show_activity();}}),
         Action::Library => {
             MANAGER.with(|m| {
                 if let Some(m) = m.get() {
@@ -1932,6 +1934,9 @@ impl AppsMenu {
             controls.setSubmenu(Some(&sub));
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let pending=crate::sandbox::sessions::activity().unwrap_or_default().iter().filter(|s|s.phase=="ready" && s.owner=="waiting").count();
+        let activity=if pending==0 { "Workspace Activity…".into() } else { format!("Workspace Activity · {pending} waiting for you") };
+        self.item(menu,&activity,Some(Action::WorkspaceActivity));
         self.item(menu, "Open Library", Some(Action::Library));
         let quit = self.item(menu, "Quit DeskVM", Some(Action::Quit));
         quit.setKeyEquivalent(&ns("q"));

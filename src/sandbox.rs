@@ -1,4 +1,5 @@
-//! A single-use, offline Debian VM for commands submitted by a local harness.
+//! Offline Debian VM execution shared by disposable commands and retained workspaces.
+pub(super) mod sessions;
 use super::*;
 use objc2_foundation::{NSDate, NSRunLoop};
 use std::fs::{self, File, OpenOptions};
@@ -21,7 +22,7 @@ extern "C" fn interrupted(_: libc::c_int) {
 
 struct Slot {
     dir: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Slot {
@@ -56,7 +57,7 @@ impl Slot {
                 .mode(0o700)
                 .create(&dir)
                 .map_err(|e| e.to_string())?;
-            return Ok(Self { dir, _lock: lock });
+            return Ok(Self { dir, lock });
         }
         Err("Both disposable workspaces are busy. Retry after a run finishes.".into())
     }
@@ -69,6 +70,9 @@ impl Drop for Slot {
                 "Could not remove disposable workspace {}: {e}",
                 self.dir.display()
             );
+        }
+        unsafe {
+            libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -222,7 +226,8 @@ fn exchange(
     request: &[u8],
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> Result<i32, String> {
+    sent: &AtomicBool,
+) -> Result<(i32, bool), String> {
     let mut ready = false;
     let mut bytes = 0usize;
     loop {
@@ -242,6 +247,7 @@ fn exchange(
                     .and_then(|_| file.write_all(request))
                     .map_err(|e| e.to_string())?;
                 ready = true;
+                sent.store(true, Ordering::Release);
             }
             b'O' if ready => stdout
                 .write_all(&data)
@@ -251,79 +257,144 @@ fn exchange(
                 .write_all(&data)
                 .and_then(|_| stderr.flush())
                 .map_err(|e| e.to_string())?,
-            b'X' if ready && len == 1 => return Ok(data[0] as i32),
+            b'X' | b'C' if ready && len == 1 => return Ok((data[0] as i32, head[0] == b'C')),
+            b'F' if ready => return Err(String::from_utf8_lossy(&data).into_owned()),
             _ => return Err("unexpected guest response".into()),
         }
     }
 }
 
 struct GuestResult {
+    canceled: bool,
     code: i32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
-fn run_vm(
-    dir: &Path,
-    mac: &str,
-    request: Vec<u8>,
-    timeout: Duration,
-    capture: bool,
-) -> Result<GuestResult, String> {
-    let (conf, _isolated_peer) = configuration(dir, mac)?;
-    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
-    let (tx, rx) = mpsc::channel();
-    let started = RcBlock::new(move |e: *mut NSError| {
-        let err = unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string());
-        let _ = tx.send(err);
-    });
-    unsafe { vm.startWithCompletionHandler(&started) };
-    let boot_deadline = Instant::now() + Duration::from_secs(90);
-    if let Some(e) = wait(&rx, boot_deadline)? {
-        return Err(e);
+struct Machine {
+    vm: Retained<VZVirtualMachine>,
+    device: Retained<VZVirtioSocketDevice>,
+    _isolated_peer: UnixDatagram,
+}
+
+impl Machine {
+    fn boot(dir: &Path, mac: &str) -> Result<Self, String> {
+        let (conf, isolated_peer) = configuration(dir, mac)?;
+        let vm =
+            unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
+        let (tx, rx) = mpsc::channel();
+        let started = RcBlock::new(move |e: *mut NSError| {
+            let err = unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string());
+            let _ = tx.send(err);
+        });
+        unsafe { vm.startWithCompletionHandler(&started) };
+        let boot_deadline = Instant::now() + Duration::from_secs(90);
+        if let Some(e) = wait(&rx, boot_deadline)? {
+            return Err(e);
+        }
+        let devices = unsafe { vm.socketDevices() };
+        let device = devices
+            .firstObject()
+            .and_then(|d| d.downcast::<VZVirtioSocketDevice>().ok())
+            .ok_or("missing workspace vsock")?;
+        Ok(Self {
+            vm,
+            device,
+            _isolated_peer: isolated_peer,
+        })
     }
-    let devices = unsafe { vm.socketDevices() };
-    let device = devices
-        .firstObject()
-        .and_then(|d| d.downcast::<VZVirtioSocketDevice>().ok())
-        .ok_or("missing workspace vsock")?;
-    let socket = connect(&device, boot_deadline)?;
-    let fd = unsafe { libc::dup(socket.fileDescriptor()) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error().to_string());
+
+    fn execute(
+        &self,
+        request: Vec<u8>,
+        timeout: Duration,
+        capture: bool,
+    ) -> Result<GuestResult, String> {
+        self.execute_cancelable(request, timeout, capture, None)
     }
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let code = if capture {
-            exchange(&mut file, &request, &mut stdout, &mut stderr)
-        } else {
-            exchange(
-                &mut file,
-                &request,
-                &mut io::stdout().lock(),
-                &mut io::stderr().lock(),
-            )
-        };
-        let _ = tx.send(code.map(|code| GuestResult {
-            code,
-            stdout,
-            stderr,
-        }));
-    });
-    let result = wait(&rx, Instant::now() + timeout).and_then(|r| r);
-    // Stopping the VM also terminates children that outlive the requested command.
-    let (closed, ack) = mpsc::channel();
-    let handler = RcBlock::new(move |e: *mut NSError| {
-        let _ = closed.send(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
-    });
-    unsafe { vm.stopWithCompletionHandler(&handler) };
-    if let Some(error) = wait(&ack, Instant::now() + Duration::from_secs(5))? {
-        return Err(error);
+
+    fn execute_cancelable(
+        &self,
+        request: Vec<u8>,
+        timeout: Duration,
+        capture: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<GuestResult, String> {
+        let socket = connect(&self.device, Instant::now() + Duration::from_secs(90))?;
+        let until = Instant::now() + timeout;
+        let fd = unsafe { libc::dup(socket.fileDescriptor()) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        let (tx, rx) = mpsc::channel();
+        let sent = std::sync::Arc::new(AtomicBool::new(false));
+        let writer = sent.clone();
+        std::thread::spawn(move || {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = if capture {
+                exchange(&mut file, &request, &mut stdout, &mut stderr, &writer)
+            } else {
+                exchange(
+                    &mut file,
+                    &request,
+                    &mut io::stdout().lock(),
+                    &mut io::stderr().lock(),
+                    &writer,
+                )
+            };
+            let _ = tx.send(code.map(|(code, canceled)| GuestResult {
+                code,
+                canceled,
+                stdout,
+                stderr,
+            }));
+        });
+        let mut cancel_deadline = None;
+        loop {
+            match rx.try_recv() {
+                Ok(r) => return r,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("Guest command connection closed".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if cancel_deadline.is_none()
+                && cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+                && sent.load(Ordering::Acquire)
+            {
+                let byte = b'C';
+                if unsafe {
+                    libc::send(
+                        socket.fileDescriptor(),
+                        &byte as *const u8 as *const _,
+                        1,
+                        libc::MSG_DONTWAIT,
+                    )
+                } != 1
+                {
+                    return Err("Could not confirm command cancellation".into());
+                }
+                cancel_deadline = Some(Instant::now() + Duration::from_secs(6));
+            }
+            pump(cancel_deadline.unwrap_or(until))?;
+        }
     }
-    result
+
+    fn stop(&self) -> Result<(), String> {
+        // Stopping the VM also terminates children that outlive the requested command.
+        let (closed, ack) = mpsc::channel();
+        let handler = RcBlock::new(move |e: *mut NSError| {
+            let _ =
+                closed.send(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
+        });
+        unsafe { self.vm.stopWithCompletionHandler(&handler) };
+        if let Some(error) = wait(&ack, Instant::now() + Duration::from_secs(5))? {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn command(args: &[String]) -> Result<i32, String> {
@@ -393,18 +464,27 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
 fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestResult, String> {
     let root = vms_root();
     let slot = Slot::acquire(&root.join(".sandboxes"))?;
+    let mac = prepare(&slot.dir)?;
+    let machine = Machine::boot(&slot.dir, &mac)?;
+    let result = machine.execute(request, timeout, capture);
+    machine.stop()?;
+    result
+}
+
+fn prepare(dir: &Path) -> Result<String, String> {
+    let root = vms_root();
     let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
     template_disk::create(
         &image,
         &root.join(".cache/template-disks-v1"),
-        &slot.dir.join("disk"),
+        &dir.join("disk"),
         6 << 30,
         |_| {},
     )?;
-    create_platform_identity(&slot.dir)?;
+    create_platform_identity(dir)?;
     let mac = random_mac();
-    seed(&slot.dir, &mac)?;
-    run_vm(&slot.dir, &mac, request, timeout, capture)
+    seed(dir, &mac)?;
+    Ok(mac)
 }
 
 #[cfg(test)]
@@ -430,8 +510,15 @@ mod tests {
         let mut err = Vec::new();
         let mut file = File::from(std::os::fd::OwnedFd::from(host));
         assert_eq!(
-            exchange(&mut file, b"echo\0a b\0", &mut out, &mut err).unwrap(),
-            7
+            exchange(
+                &mut file,
+                b"echo\0a b\0",
+                &mut out,
+                &mut err,
+                &AtomicBool::new(false)
+            )
+            .unwrap(),
+            (7, false)
         );
         worker.join().unwrap();
         assert_eq!(out, b"out");
@@ -444,7 +531,14 @@ mod tests {
         guest.write_all(b"O\xff\xff\xff\xff").unwrap();
         let mut file = File::from(std::os::fd::OwnedFd::from(host));
         assert_eq!(
-            exchange(&mut file, b"date", &mut Vec::new(), &mut Vec::new()).unwrap_err(),
+            exchange(
+                &mut file,
+                b"date",
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &AtomicBool::new(false)
+            )
+            .unwrap_err(),
             "guest output limit exceeded"
         );
     }

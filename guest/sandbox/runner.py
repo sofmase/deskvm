@@ -1,26 +1,57 @@
 #!/usr/bin/python3
-"""Execute one argv received on the socket that systemd assigned to this guest service."""
+"""Broker one host command into a separate, restricted systemd cgroup."""
 import os
 import selectors
 import struct
 import subprocess
 import sys
+import time
+import uuid
 
-source = sys.stdin.buffer
 sink = sys.stdout.buffer
 MAX_REQUEST = 128 * 1024
+PROPERTIES = (
+    "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/workspace",
+    "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "PrivateNetwork=yes",
+    "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes",
+    "ProtectProc=invisible", "RestrictSUIDSGID=yes", "CapabilityBoundingSet=",
+    "TasksMax=128", "MemoryMax=1G", "KillMode=control-group", "TimeoutStopSec=1s",
+    "RestrictAddressFamilies=AF_UNIX", "InaccessiblePaths=-/run/dbus -/run/systemd/private",
+)
 
 
 def receive(size):
-    data = source.read(size)
-    if len(data) != size:
-        raise EOFError("incomplete request")
-    return data
+    data = bytearray()
+    while len(data) < size:
+        more = os.read(0, size - len(data))
+        if not more:
+            raise EOFError("incomplete request")
+        data.extend(more)
+    return bytes(data)
 
 
 def send(kind, data):
     sink.write(kind + struct.pack(">I", len(data)) + data)
     sink.flush()
+
+
+def unit_state(unit):
+    status = subprocess.run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit],
+                            capture_output=True, timeout=2, check=True)
+    return status.stdout.strip()
+
+
+def quiesce(unit, child):
+    # Cancellation can arrive while systemd-run is still submitting StartTransientUnit.
+    until = time.monotonic() + 3
+    while child.poll() is None and unit_state(unit) == b"inactive":
+        if time.monotonic() >= until:
+            raise RuntimeError("could not confirm the transient service started")
+        time.sleep(0.02)
+    if unit_state(unit) not in (b"inactive", b"failed"):
+        subprocess.run(["/usr/bin/systemctl", "stop", unit], timeout=4, capture_output=True)
+    if unit_state(unit) not in (b"inactive", b"failed"):
+        raise RuntimeError("guest command has not stopped")
 
 
 def run():
@@ -31,26 +62,40 @@ def run():
     argv = receive(size).split(b"\0")
     if not argv[0]:
         raise ValueError("missing executable")
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, cwd="/workspace",
-                          env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/workspace", "LANG": "C.UTF-8"}) as child:
+    unit = "deskvm-cmd-" + uuid.uuid4().hex + ".service"
+    command = ["/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
+               "--expand-environment=no", "--service-type=exec", "--unit=" + unit,
+               "--uid=deskvm-runner", "--gid=deskvm-runner", "--working-directory=/workspace"]
+    command.extend("--property=" + prop for prop in PROPERTIES)
+    command.extend(["--", "/usr/bin/env", "-i", "--", "PATH=/usr/local/bin:/usr/bin:/bin",
+                    "HOME=/workspace", "LANG=C.UTF-8"])
+    canceled = False
+    with subprocess.Popen(command + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as child:
         with selectors.DefaultSelector() as streams:
+            streams.register(0, selectors.EVENT_READ, b"C")
             streams.register(child.stdout, selectors.EVENT_READ, b"O")
             streams.register(child.stderr, selectors.EVENT_READ, b"E")
-            while streams.get_map():
+            while any(k.data != b"C" for k in streams.get_map().values()):
                 for ready, _ in streams.select():
-                    chunk = os.read(ready.fd, 32768)
-                    if chunk:
-                        send(ready.data, chunk)
+                    if ready.data == b"C":
+                        if os.read(0, 1) not in (b"", b"C"):
+                            raise ValueError("unknown control request")
+                        streams.unregister(0)
+                        canceled = True
+                        quiesce(unit, child)
                     else:
-                        streams.unregister(ready.fd)
-        code = child.wait()
-    return code if code >= 0 else 128 - code
+                        chunk = os.read(ready.fd, 32768)
+                        if chunk:
+                            send(ready.data, chunk)
+                        else:
+                            streams.unregister(ready.fd)
+        code = child.wait(timeout=5)
+        quiesce(unit, child)
+    send(b"C" if canceled else b"X", bytes([code if code >= 0 else 128 - code]))
 
 
 try:
-    code = run()
-except (OSError, ValueError, EOFError) as error:
-    send(b"E", (str(error) + "\n").encode())
-    code = 127 if isinstance(error, FileNotFoundError) else 126
-send(b"X", bytes([code]))
+    run()
+except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError) as error:
+    send(b"F", str(error).encode()[:2048])

@@ -2251,6 +2251,7 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
     manager.build_window();
     ops::start_monitor();
     serve_control_socket();
+    if let Err(error) = sandbox::sessions::start() { eprintln!("Workspace service unavailable: {error}"); }
     install_full_screen_hotkey();
     let ticker = manager.clone();
     let timer = unsafe {
@@ -2343,6 +2344,10 @@ fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "workspace" => match sandbox::sessions::cli(&args[1..]) {
+            Ok(()) => (),
+            Err(error) => { eprintln!("deskvm workspace: {error}"); exit(1); }
+        },
         "sandbox" => match sandbox::command(&args[1..]) {
             Ok(code) => exit(code),
             Err(error) => {
@@ -2542,7 +2547,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
+        "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {
