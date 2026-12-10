@@ -74,6 +74,8 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
+- Codex · `codex/deskvm-main-integration` · integrate Dev 12 and completed Craterline fields
+  and combat UI changes · 2026-12-10 23:42 · build, test, and land on `main`.
 - Codex · `deskvm-menu-bar-fix` · menu bar registration in the release build, Craterline
   Cloudflare relay · 2026-12-10 23:33 · not on `main` (merges cleanly).
 - MacBook Air session · `craterline-new-fields` · Craterline new fields, siege effects,
@@ -95,8 +97,8 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   comes to the front (2026-12-10).
 - **Opening the desktop means Desktop mode**: programs opened inside the VM stay inside it
   (2026-12-10).
-- **Game relay**: "lets leave the game relay for now" (2026-12-09). Codex deployed one on
-  2026-12-10; whether to keep it is an open question.
+- **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
+  a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - Commit email `udirom@gmail.com`; never the work address. No force pushes.
 
 ### Open questions for the owner
@@ -104,10 +106,6 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   without kde desktop?"; Plasma became the default (installed on first boot). At 21:57 the
   MacBook Air session made it opt-in again ("keep Plasma optional") in
   `craterline-new-fields`. Keep the default until he answers.
-- **Merge `craterline-new-fields` and `deskvm-menu-bar-fix` into `main`?** Recommended: yes,
-  keeping the Plasma decision above.
-- **Keep the Craterline Cloudflare relay** that Codex deployed despite "leave the game relay
-  for now"?
 
 ## Architecture map
 
