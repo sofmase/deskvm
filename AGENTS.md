@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
+  installed applications from the macOS status item.
 - `done (2026-12-10)` **DMG command-line installation**: install the Terminal
   command from the app and use an absolute command in the SSH copy field.
 - `done (2026-12-10)` **Retina desktop startup**: match the initial virtual display
@@ -426,6 +428,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Menu bar panel** (`153dbfc`): the status icon opens an AppKit popover with Debian
+  shortcuts, a VM picker, power and mode controls, and installed guest apps. It shares
+  the existing VMs menu's actions and keeps the VM list and status up to date while open.
+  From the packaged arm64 build, verified selecting a Debian VM and leaving the other VM
+  stopped, Firefox, Konsole, Dolphin and Craterline with live Mac windows, switching Apps
+  and Desktop modes, and graceful shutdown. Verified the installed-app picker by clicking
+  Konsole in the visible macOS popover. All 21 Rust tests passed.
 - **DMG CLI setup** (`fca54c2`): **VMs → Install Terminal Command** links the installed
   app into `~/.local/bin` and adds it to zsh or Bash startup when needed. An existing
   command is kept. The SSH field uses the quoted executable path. Verified the signed
