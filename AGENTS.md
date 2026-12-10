@@ -282,7 +282,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
+- `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:
   download the Debian template on demand, keep Plasma optional and Craterline bundled,
   and expose the status menu from the library window.
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
@@ -446,6 +446,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Compact DMG, opt-in Plasma and library Quick Launch** (`8ce22ff`): integrate the
+  on-demand Debian template download with the latest bundled Craterline. Serialize
+  access to the partial download and verify it before use. Keep standalone KWin
+  until the owner chooses Install KDE Plasma, and open the same status menu from
+  Quick Launch next to New VM. Verified the 20,992,989-byte ad hoc DMG contains no
+  QCOW2. On a fresh Apple silicon VM root, ran Quick Launch from the status menu
+  and observed the library button's menu via accessibility. Downloaded and verified
+  all 1,248,722,944 bytes, opened Craterline at 144.6 s from the cold click and
+  checked its installed self-test. Firefox, Konsole and Dolphin also opened in Mac
+  windows. Debian showed the enabled optional Plasma button and had no Plasma
+  Desktop package. A second VM reused the download. Passed 21 Rust, 15 weapon and
+  four combat UI tests. Menu Bar settings allowed DeskVM on the owner's Mac.
+  The cause of the missing icon in the owner's menu bar remains unverified.
 - **Craterline combat feedback and shot log** (`78f254b`): move weapon and shot feedback away
   from the ground and clear visible equipment and crew labels. Keep six settled shots per
   round, including shots made by CPUs and remote crews. Verify feedback on both screen edges,
