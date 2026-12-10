@@ -2378,6 +2378,18 @@ impl Manager {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.apps.clone()).unwrap_or_default()
     }
 
+    /// The progress window's Restart VM: restart the stuck VM and give the request time to
+    /// finish on the fresh boot.
+    pub(crate) fn restart_for_quick_launch(&self) {
+        let vm = self.quick_launch_vm();
+        if let Some(vm) = vm {
+            if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+                request.deadline = Some(Instant::now() + Duration::from_secs(150));
+            }
+            self.restart_vm(&vm);
+        }
+    }
+
     /// Drop the waiting Quick Launch request (the progress window's Cancel). A VM that is
     /// starting keeps starting.
     pub(crate) fn cancel_quick_launch(&self) {
@@ -2533,7 +2545,7 @@ impl Manager {
         if !apps::ready_for_quick_launch(&request.vm) {
             drop(pending);
             if expired {
-                self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+                self.fail_quick_launch("The VM is running but its desktop did not start, so the app has nowhere to open. Restarting the VM usually fixes it.");
             }
             return;
         }
@@ -2565,7 +2577,12 @@ impl Manager {
             } else {
                 eprintln!("{}: {error}", request.vm);
             }
-            if request.notify {
+            let stuck = self.is_up(&request.vm) && !apps::connected(&request.vm);
+            if request.notify && stuck {
+                if self.confirm("Could not open the Debian app", error, &format!("Restart {}", request.vm), false) {
+                    self.restart_vm(&request.vm);
+                }
+            } else if request.notify {
                 self.alert("Could not open the Debian app", error);
             }
         }

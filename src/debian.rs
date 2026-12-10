@@ -8,6 +8,27 @@ pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/d
 pub(crate) const IMAGE_SHA256: &str = "cc9ef3316af8e6c2e7b24366338a0be1d1c26a00850a63b0a908dbd13c9f4fb3";
 pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
 
+/// greetd for DeskVM's Debian VMs: autologin into the session loop at boot; the stock text
+/// greeter stays the default session (greetd runs `default_session` as its greeter, so it
+/// cannot be the desktop session itself: that made greetd fail six times and give up).
+pub(crate) fn greetd_config(user: &str) -> String {
+    format!("[terminal]\nvt = 7\n[default_session]\ncommand = \"/usr/sbin/agreety --cmd {SESSION_LOOP_PATH}\"\nuser = \"_greetd\"\n[initial_session]\ncommand = \"{SESSION_LOOP_PATH}\"\nuser = \"{user}\"\n")
+}
+
+pub(crate) const SESSION_LOOP_PATH: &str = "/usr/local/bin/deskvm-session-loop";
+
+/// Keeps the desktop session up: Apps mode and Quick Launch live in it, so a logout or a crash
+/// starts it again inside the same login. Shutting down from the desktop still powers off.
+pub(crate) const SESSION_LOOP: &str = r#"#!/bin/sh
+fails=0
+while :; do
+    started=$(date +%s)
+    /usr/local/bin/deskvm-session
+    if [ $(( $(date +%s) - started )) -lt 15 ]; then fails=$((fails + 1)); else fails=0; fi
+    if [ "$fails" -ge 5 ]; then sleep 30; else sleep 2; fi
+done
+"#;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Plasma {
     #[default]

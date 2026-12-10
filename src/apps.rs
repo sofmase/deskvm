@@ -2088,6 +2088,11 @@ pub(crate) fn quick_launch(vm: &str, apps: &[debian::App], mtm: MainThreadMarker
     for app in apps {
         launch(vm, app.command());
     }
+    // Keep the progress window up until the window arrives (or say it opened behind).
+    let names: Vec<&str> = apps.iter().map(|a| a.name()).collect();
+    if !names.is_empty() {
+        status_panel::expect_window(vm, &names.join(" and "));
+    }
 }
 
 fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_when_empty: bool) {
