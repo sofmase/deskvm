@@ -2445,6 +2445,16 @@ fn main() {
             }
             print!("{}", send(&a.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
+        "install-plasma" => {
+            let name = need_name(&args);
+            match Config::load(&name).and_then(|cfg| debian::install_plasma(&cfg)) {
+                Ok(out) => print!("{out}"),
+                Err(err) => {
+                    eprintln!("{err}");
+                    exit(1);
+                }
+            }
+        }
         "ip" | "ssh" => {
             let name = need_name(&args);
             let cfg = Config::load(&name).unwrap_or_else(|e| {
@@ -2483,7 +2493,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal|craterline\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

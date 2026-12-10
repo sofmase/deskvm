@@ -960,7 +960,9 @@ impl AppView {
         unsafe {
             let layer: *mut AnyObject = msg_send![self, layer];
             if let Some(layer) = layer.as_ref() {
-                let gravity = ns("topLeft");
+                // The guest buffer can be 1× on a Retina Mac, or smaller while a resize settles.
+                // Each frame represents the whole client, so map it to the whole content view.
+                let gravity = ns("resize");
                 let _: () = msg_send![layer, setContentsGravity: &*gravity];
                 let _: () = msg_send![layer, setContentsScale: window.backingScaleFactor()];
             }

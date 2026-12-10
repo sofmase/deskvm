@@ -55,6 +55,11 @@ in a Mac window. **Show Desktop** reveals the guest desktop with an application 
 shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
 earlier Debian templates in the background when their VMs are running.
 
+For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
+**Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
+When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
+application menu, file manager and System Settings. Quick Launch is available in either session.
+
 The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
 DeskVM installs Craterline from the app bundle using dependencies already in the template.
 You can install additional Debian software with APT from the terminal.

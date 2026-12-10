@@ -246,6 +246,22 @@ define_class!(
             }
         }
 
+        #[unsafe(method(installPlasma:))]
+        fn install_plasma(&self, _sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            std::thread::spawn(move || {
+                if let Err(err) = debian::install_plasma(&cfg) {
+                    DispatchQueue::main().exec_async(move || {
+                        MANAGER.with(|m| {
+                            if let Some(m) = m.get() {
+                                m.alert("Could not start the KDE Plasma installation", &err);
+                            }
+                        })
+                    });
+                }
+            });
+        }
+
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, _sender: Option<&AnyObject>) {
             self.hardware_changed();
@@ -1292,6 +1308,12 @@ impl Manager {
             p.labels.insert("setup_last", last);
         }
         f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        if cfg.distro == "debian" {
+            f.section("Desktop");
+            p.labels.insert("plasma", f.text("KDE Plasma", ""));
+            let buttons = f.buttons(Form::X + LABEL_W, &[("Install KDE Plasma", sel!(installPlasma:), 0)]);
+            p.buttons.insert("install_plasma", buttons[0].clone());
+        }
         f.section("Usage");
         let (b, c) = f.meter("CPU");
         p.bars.insert("cpu", b);
@@ -2130,6 +2152,26 @@ impl Manager {
         match self.ivars().tab.get() {
             0 => {
                 set("state", &capitalize(&self.state_text(&cfg.name)));
+                if cfg.distro == "debian" {
+                    use debian::Plasma;
+                    let state = g.as_ref().filter(|g| g.error.is_none()).map(|g| g.plasma);
+                    set("plasma", match state {
+                        Some(Plasma::Available) => "Optional desktop with a panel, app menu and settings",
+                        Some(Plasma::Installing) => "Installing in the background…",
+                        Some(Plasma::Restart) => "Installed · Restart the VM to use Plasma",
+                        Some(Plasma::Running) => "KDE Plasma is running",
+                        Some(Plasma::Failed) => "Installation failed · You can try again",
+                        None if up => "Waiting for Debian…",
+                        None => "Start the VM to manage KDE Plasma",
+                    });
+                    if let Some(b) = p.buttons.get("install_plasma") {
+                        let restart = state == Some(Plasma::Restart);
+                        b.setTitle(&ns(if restart { "Restart VM" } else { "Install KDE Plasma" }));
+                        unsafe { b.setAction(Some(if restart { sel!(restartAction:) } else { sel!(installPlasma:) })) };
+                        b.setHidden(state == Some(Plasma::Running));
+                        b.setEnabled(matches!(state, Some(Plasma::Available | Plasma::Failed | Plasma::Restart)));
+                    }
+                }
                 if let Some(st) = crate::firstboot::state(&cfg.name).filter(|_| up) {
                     use crate::firstboot::State;
                     let (frac, caption, last) = match st {

@@ -138,6 +138,7 @@ pub(crate) struct GuestInfo {
     pub(crate) install: Option<crate::firstboot::Report>,
     /// A desktop session (Plasma, GNOME) is running.
     pub(crate) desktop: bool,
+    pub(crate) plasma: crate::debian::Plasma,
 }
 
 #[derive(Clone, PartialEq)]
@@ -216,6 +217,16 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
+            "plasma" => {
+                use crate::debian::Plasma;
+                g.plasma = match v {
+                    "running" => Plasma::Running,
+                    "installing" => Plasma::Installing,
+                    "restart" => Plasma::Restart,
+                    "failed" => Plasma::Failed,
+                    _ => Plasma::Available,
+                };
+            }
             "uptime" => g.uptime = v.to_string(),
             "cpus" => g.cpus = v.trim().parse().unwrap_or(0),
             "load" => g.load1 = v.trim().parse().unwrap_or(0.0),
@@ -631,7 +642,7 @@ pub(crate) fn start_monitor() {
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
             let script = if cfg.distro == "debian" {
-                STATS_SCRIPT.to_string()
+                format!("{STATS_SCRIPT}{}", crate::debian::PLASMA_STATS)
             } else {
                 format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
             };
