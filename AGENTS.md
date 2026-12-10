@@ -279,6 +279,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
+  memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
+  API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
+  order in ROADMAP.md "Phase 3". Nothing built yet; next step is the fork experiment.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
