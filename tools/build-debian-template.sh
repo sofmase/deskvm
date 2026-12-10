@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the optional Debian desktop template on an arm64 Linux build machine.
+# Build the Debian base template on an arm64 Linux build machine.
 set -eu
 
 if [ "$(uname -s)/$(uname -m)" != Linux/aarch64 ] || [ "$(id -u)" != 0 ] || [ "$#" != 2 ]; then
@@ -76,16 +76,10 @@ chmod 755 "$root/usr/sbin/policy-rc.d"
 
 chroot "$root" apt-get -o Acquire::Retries=3 update -q
 chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dpkg::Use-Pty=0 -q -y --no-install-recommends install \
-  kwin-wayland kwin-common greetd kscreen konsole dolphin qt6-wayland kf6-breeze-icon-theme \
-  firefox-esr libgl1-mesa-dri xwayland waybar swaybg fuzzel \
-  dbus-user-session libpam-systemd openssh-server sudo cloud-init netplan.io systemd-resolved \
-  pipewire pipewire-pulse wireplumber libpipewire-0.3-0t64 \
-  python3-pygame python3-numpy fonts-dejavu-core fonts-noto-color-emoji
+  greetd dbus-user-session libpam-systemd openssh-server sudo cloud-init netplan.io systemd-resolved
 chroot "$root" apt-get clean
 rm -rf "$root/var/lib/apt/lists"/*
 
-# KWin packages the screen casting plug-in separately from the Wayland compositor.
-test -r "$root/usr/lib/aarch64-linux-gnu/qt6/plugins/kwin/plugins/screencast.so"
 # Debian's smaller cloud kernel can omit the sound device exposed by DeskVM.
 for modules in "$root"/usr/lib/modules/*; do
   chroot "$root" modinfo -k "$(basename "$modules")" virtio_snd >/dev/null
@@ -99,8 +93,9 @@ install -D -m 755 "$binary" "$root/usr/local/bin/deskvm-coherence"
 install -D -m 644 "$agent/deskvm-coherence.desktop" "$root/usr/share/applications/deskvm-coherence.desktop"
 install -D -m 644 "$agent/deskvm-coherence.service" "$root/usr/lib/systemd/user/deskvm-coherence.service"
 sh guest/debian-desktop/install.sh "$root"
-systemctl --root="$root" enable ssh.service systemd-networkd.service systemd-resolved.service greetd.service
-systemctl --root="$root" set-default graphical.target
+systemctl --root="$root" enable ssh.service systemd-networkd.service systemd-resolved.service
+systemctl --root="$root" disable greetd.service
+systemctl --root="$root" set-default multi-user.target
 
 install -d "$root/etc/systemd/system/greetd.service.d"
 cat > "$root/usr/local/bin/deskvm-session" <<'EOF'
@@ -124,7 +119,7 @@ EOF
 chmod 755 "$root/usr/local/bin/deskvm-session" "$root/usr/local/bin/deskvm-session-ready"
 printf '[Unit]\nAfter=cloud-final.service\n' > "$root/etc/systemd/system/greetd.service.d/deskvm.conf"
 printf 'datasource_list: [NoCloud, None]\n' > "$root/etc/cloud/cloud.cfg.d/99-deskvm-template.cfg"
-printf 'debian-13-apps\n' > "$root/etc/deskvm-template"
+printf 'debian-13-base\n' > "$root/etc/deskvm-template"
 touch "$root/etc/deskvm-wayland"
 
 # A new VM gets its own machine ID, SSH host keys and cloud-init state on first boot.

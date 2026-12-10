@@ -1,12 +1,15 @@
 //! Prebuilt Debian image and the programs offered by Quick Launch.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-pub(crate) const IMAGE: &str = "deskvm-debian13-arm64.qcow2";
+const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quick-app.sh");
+
+pub(crate) const IMAGE: &str = "deskvm-debian13-base-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
-pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-1/deskvm-debian13-arm64.qcow2";
-pub(crate) const IMAGE_SHA256: &str = "cc9ef3316af8e6c2e7b24366338a0be1d1c26a00850a63b0a908dbd13c9f4fb3";
-const IMAGE_SIZE: u64 = 1_248_722_944;
+pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-2/deskvm-debian13-base-arm64.qcow2";
+pub(crate) const IMAGE_SHA256: &str = "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f";
+const IMAGE_SIZE: u64 = 408_223_744;
 pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -20,6 +23,7 @@ pub(crate) enum Plasma {
 }
 
 pub(crate) const PLASMA_STATS: &str = r#"
+if grep -qx 'debian-13-base' /etc/deskvm-template 2>/dev/null; then echo debian_base=1; fi
 if pgrep -x -u "$(id -u)" plasmashell >/dev/null; then
     echo plasma=running
 elif [ -f /var/lib/deskvm/plasma-installed ]; then
@@ -45,6 +49,9 @@ if [ -f /var/lib/deskvm/plasma-installed ]; then
     exit 0
 fi
 if ! systemctl is-active --quiet deskvm-plasma-install.service; then
+    sudo -n install -m 755 /dev/stdin /usr/local/sbin/deskvm-install-quick-app <<'DESKVM_QUICK_INSTALLER'
+{QUICK_INSTALLER}
+DESKVM_QUICK_INSTALLER
     sudo -n install -m 755 /dev/stdin /usr/local/sbin/deskvm-install-plasma <<'DESKVM_INSTALL_PLASMA'
 {installer}
 DESKVM_INSTALL_PLASMA
@@ -53,8 +60,23 @@ DESKVM_INSTALL_PLASMA
 fi
 echo 'Installing KDE Plasma in the background.'
 "#),
-        std::time::Duration::from_secs(15),
+        Duration::from_secs(15),
     )
+}
+
+/// Install only what the selected graphical app needs. Runs on a worker, never on AppKit.
+pub(crate) fn prepare_app(cfg: &crate::Config, app: App) -> Result<(), String> {
+    let script = format!(r#"set -e
+sudo -n cloud-init status --wait >/dev/null 2>&1 || true
+sudo -n sh -s -- {} <<'DESKVM_QUICK_INSTALLER'
+{QUICK_INSTALLER}
+DESKVM_QUICK_INSTALLER
+"#, app.id());
+    crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
+    if app == App::Craterline {
+        crate::ops::install_craterline(cfg)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn image() -> Result<PathBuf, String> {
@@ -70,7 +92,7 @@ pub(crate) fn have_image() -> bool {
 }
 
 /// The image, downloaded into ~/vms/.cache if it is not there yet. `progress` gets a line like
-/// "downloading Debian: 37% of 1.2 GB" about once a second. A cut download resumes.
+/// "downloading Debian: 37% of 408 MB" about once a second. A cut download resumes.
 pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
     if let Ok(p) = image() {
         return Ok(p);
@@ -124,7 +146,9 @@ fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), Strin
             break st;
         }
         let got = std::fs::metadata(part).map(|m| m.len()).unwrap_or_default();
-        progress(&format!("downloading Debian: {}% of 1.25 GB", (got.min(IMAGE_SIZE) * 100 / IMAGE_SIZE).min(99)));
+        let percent = (got.min(IMAGE_SIZE) * 100 / IMAGE_SIZE).min(99);
+        let megabytes = (IMAGE_SIZE + 500_000) / 1_000_000;
+        progress(&format!("downloading Debian: {percent}% of {megabytes} MB"));
         std::thread::sleep(std::time::Duration::from_millis(700));
     };
     if !status.success() {
@@ -145,16 +169,30 @@ fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), Strin
 pub(crate) enum App {
     Firefox,
     Terminal,
+    Dolphin,
     Craterline,
+    Desktop,
 }
 
 impl App {
+    pub(crate) const SHORTCUTS: [(Self, &'static str); 4] = [
+        (Self::Firefox, "globe"),
+        (Self::Terminal, "terminal"),
+        (Self::Dolphin, "folder"),
+        (Self::Craterline, "gamecontroller"),
+    ];
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        match name {
-            "firefox" => Some(Self::Firefox),
-            "terminal" => Some(Self::Terminal),
-            "craterline" => Some(Self::Craterline),
-            _ => None,
+        Self::SHORTCUTS.into_iter().map(|(app, _)| app).find(|app| app.id() == name)
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Firefox => "firefox",
+            Self::Terminal => "terminal",
+            Self::Dolphin => "dolphin",
+            Self::Craterline => "craterline",
+            Self::Desktop => "desktop",
         }
     }
 
@@ -162,15 +200,18 @@ impl App {
         match self {
             Self::Firefox => "Firefox",
             Self::Terminal => "Terminal",
+            Self::Dolphin => "Dolphin",
             Self::Craterline => "Craterline",
+            Self::Desktop => "Debian desktop",
         }
     }
 
-    pub(crate) fn command(self) -> &'static str {
+    pub(crate) fn command(self) -> Option<&'static str> {
         match self {
-            Self::Firefox => "firefox-esr --new-window about:blank",
-            Self::Terminal => "konsole --separate",
-            Self::Craterline => "craterline",
+            Self::Firefox => Some("firefox-esr --new-window about:blank"),
+            Self::Dolphin => Some("dolphin"),
+            Self::Craterline => Some("craterline"),
+            Self::Desktop | Self::Terminal => None,
         }
     }
 }

@@ -9,6 +9,7 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWorkspace,
 };
 use std::collections::BTreeSet;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const SIDEBAR_W: f64 = 248.0;
@@ -30,7 +31,13 @@ struct QuickLaunch {
     vm: String,
     apps: Vec<debian::App>,
     deadline: Option<Instant>,
+    preparation: Option<QuickAppPreparation>,
     notify: bool,
+}
+
+enum QuickAppPreparation {
+    Installing(Receiver<Result<(), String>>),
+    WaitingForSession(Instant),
 }
 
 struct Row {
@@ -2389,6 +2396,15 @@ impl Manager {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.apps.clone()).unwrap_or_default()
     }
 
+    pub(crate) fn quick_app_progress(&self) -> Option<String> {
+        let pending = self.ivars().quick_launch.borrow();
+        let request = pending.as_ref()?;
+        match request.preparation.as_ref()? {
+            QuickAppPreparation::Installing(_) => Some(format!("preparing {}", request.apps.first()?.name())),
+            QuickAppPreparation::WaitingForSession(_) => Some("starting the Debian graphical session".into()),
+        }
+    }
+
     /// Drop the waiting Quick Launch request (the progress window's Cancel). A VM that is
     /// starting keeps starting.
     pub(crate) fn cancel_quick_launch(&self) {
@@ -2495,7 +2511,7 @@ impl Manager {
             }
         };
         *self.ivars().quick_launch.borrow_mut() = Some(QuickLaunch {
-            vm: vm.clone(), apps: vec![app], deadline: None, notify,
+            vm: vm.clone(), apps: vec![app], deadline: None, preparation: None, notify,
         });
         if create {
             set_progress(&vm, if debian::have_image() { "copying the Debian template" } else { "downloading Debian" });
@@ -2542,30 +2558,76 @@ impl Manager {
         let mut pending = self.ivars().quick_launch.borrow_mut();
         let Some(request) = pending.as_mut() else { return };
         let Some(deadline) = request.deadline else { return };
-        let expired = Instant::now() >= deadline;
-        if !apps::ready_for_quick_launch(&request.vm) {
+        let vm = request.vm.clone();
+        let guest = ops::guest_info(&vm).filter(|info| info.error.is_none());
+        if guest.is_none() && request.preparation.is_none() {
             drop(pending);
-            if expired {
-                self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+            if Instant::now() >= deadline {
+                self.fail_quick_launch("Debian did not start SSH. Open its display from the VMs menu to check the guest.");
             }
             return;
         }
-        let game_ready = request.apps.contains(&debian::App::Craterline)
-            && Config::load(&request.vm).is_ok_and(|cfg| cfg.games && ops::ensure_games(&cfg));
-        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut request.apps).into_iter()
-            .partition(|app| *app != debian::App::Craterline || game_ready);
-        let waiting_for_game = !waiting.is_empty();
-        let vm = request.vm.clone();
-        request.apps = waiting;
-        if !waiting_for_game {
-            pending.take();
+        let cfg = match Config::load(&vm) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                drop(pending);
+                self.fail_quick_launch(&e);
+                return;
+            }
+        };
+
+        // Opening a shell never waits for a package installation or for Wayland.
+        if let Some(index) = guest.as_ref().and_then(|_| request.apps.iter().position(|app| *app == debian::App::Terminal)) {
+            if let Err(error) = ops::open_terminal(&cfg) {
+                drop(pending);
+                self.fail_quick_launch(&error);
+                return;
+            }
+            request.apps.remove(index);
+            if request.apps.is_empty() {
+                pending.take();
+                apps::hide_quick_progress();
+                return;
+            }
         }
-        drop(pending);
-        if !ready.is_empty() {
-            apps::quick_launch(&vm, &ready, self.mtm());
-        }
-        if waiting_for_game && expired {
-            self.fail_quick_launch("Craterline is still unavailable. Check the VM's Logs tab for the game installation status.");
+
+        let app = request.apps[0];
+        match &request.preparation {
+            None => {
+                let (sender, receiver) = mpsc::channel();
+                request.preparation = Some(QuickAppPreparation::Installing(receiver));
+                std::thread::spawn(move || {
+                    let _ = sender.send(debian::prepare_app(&cfg, app));
+                });
+            }
+            Some(QuickAppPreparation::Installing(receiver)) => match receiver.try_recv() {
+                Ok(Ok(())) => {
+                    request.preparation = Some(QuickAppPreparation::WaitingForSession(Instant::now() + Duration::from_secs(90)));
+                }
+                Err(TryRecvError::Empty) => {}
+                Ok(Err(error)) => {
+                    drop(pending);
+                    self.fail_quick_launch(&format!("Could not prepare {} in {vm}: {error}", app.name()));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    drop(pending);
+                    self.fail_quick_launch("The Debian app installer stopped. Choose the app again to retry.");
+                }
+            },
+            Some(QuickAppPreparation::WaitingForSession(until)) => {
+                if apps::ready_for_quick_launch(&vm) {
+                    request.apps.remove(0);
+                    request.preparation = None;
+                    if request.apps.is_empty() {
+                        pending.take();
+                    }
+                    drop(pending);
+                    apps::quick_launch(&vm, app, self.mtm());
+                } else if Instant::now() >= *until {
+                    drop(pending);
+                    self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+                }
+            }
         }
     }
 
@@ -2982,7 +3044,7 @@ impl Manager {
                     Ok(status) => format!("{status}\n"),
                     Err(error) => format!("{error}\n"),
                 },
-                None => "usage: quick-app firefox|terminal|craterline\n".into(),
+                None => "usage: quick-app firefox|terminal|dolphin|craterline\n".into(),
             },
             "retry-install" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),

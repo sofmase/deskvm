@@ -286,6 +286,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-10)` **Debian Quick Launch installs apps on demand**:
+  boot a base guest, then install the selected app and reuse that guest for later launches.
 - `done (2026-12-10)` **MacBook Air status item**: the regular build uses the verified
   bundle identifier. The slim DMG installed a visible menu bar icon on the built-in display.
 - `done (2026-12-10)` **Compact DeskVM download and discoverable Quick Launch**:

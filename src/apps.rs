@@ -1602,6 +1602,14 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
             }
         }
         Action::Show(vm) => {
+            if !connected(&vm) && Config::load(&vm).is_ok_and(|cfg| cfg.distro == "debian") {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.open_quick_app_from_menu(debian::App::Desktop, Some(&vm));
+                    }
+                });
+                return;
+            }
             let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
             if let Some(w) = w {
                 if w.apps_mode() {
@@ -1723,7 +1731,7 @@ impl AppsMenu {
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
         shortcuts.setAutoenablesItems(false);
-        for app in [debian::App::Firefox, debian::App::Terminal, debian::App::Craterline] {
+        for (app, _) in debian::App::SHORTCUTS {
             self.item(&shortcuts, app.name(), Some(Action::Quick(app, None)));
         }
         quick.setSubmenu(Some(&shortcuts));
@@ -1822,7 +1830,7 @@ impl AppsMenu {
             let item = self.item(menu, &library::capitalize(&progress), None);
             symbol(&item, "arrow.down.circle");
         }
-        for (app, icon) in [(debian::App::Firefox, "globe"), (debian::App::Terminal, "terminal"), (debian::App::Craterline, "gamecontroller")] {
+        for (app, icon) in debian::App::SHORTCUTS {
             let item = self.item(menu, app.name(), Some(Action::Quick(app, None)));
             symbol(&item, icon);
         }
@@ -2041,16 +2049,8 @@ pub(crate) fn resume_pending(mtm: MainThreadMarker) {
 pub(crate) fn quick_progress() -> Option<String> {
     let vm = MANAGER.with(|m| m.get().and_then(|m| m.quick_launch_vm()))?;
     let preparing = PREPARING.lock().unwrap().get(&vm).cloned();
-    let apps = MANAGER.with(|m| m.get().map(|m| m.quick_launch_apps()).unwrap_or_default());
-    Some(preparing.unwrap_or_else(|| {
-        if !connected(&vm) {
-            format!("starting {vm}")
-        } else if apps == [debian::App::Craterline] {
-            "preparing the game".into()
-        } else {
-            format!("opening in {vm}")
-        }
-    }))
+    let app_progress = || MANAGER.with(|m| m.get().and_then(|m| m.quick_app_progress()));
+    Some(preparing.or_else(app_progress).unwrap_or_else(|| format!("starting {vm}")))
 }
 
 pub(crate) fn test_status_panel(kind: &str, title: &str) -> String {
@@ -2066,10 +2066,13 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
     set_mode_inner(vm, apps_mode, mtm, true);
 }
 
-pub(crate) fn quick_launch(vm: &str, apps: &[debian::App], mtm: MainThreadMarker) {
-    set_mode_inner(vm, true, mtm, false);
-    for app in apps {
-        launch(vm, app.command());
+pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
+    if let Some(command) = app.command() {
+        set_mode_inner(vm, true, mtm, false);
+        launch(vm, command);
+    } else if app == debian::App::Desktop {
+        show_desktop(vm, mtm);
+        hide_quick_progress();
     }
 }
 

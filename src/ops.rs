@@ -144,6 +144,7 @@ pub(crate) struct GuestInfo {
     /// A desktop session (Plasma, GNOME) is running.
     pub(crate) desktop: bool,
     pub(crate) plasma: crate::debian::Plasma,
+    pub(crate) debian_base: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -222,6 +223,7 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
+            "debian_base" => g.debian_base = v == "1",
             "plasma" => {
                 use crate::debian::Plasma;
                 g.plasma = match v {
@@ -386,9 +388,27 @@ pub(crate) fn ensure_games(cfg: &Config) -> bool {
     };
     let cfg = cfg.clone();
     std::thread::spawn(move || {
-        let b64 = base64_encode(CRATERLINE);
-        let script = format!(
-            r#"set -e
+        match install_craterline(&cfg) {
+            Ok(()) => ready.store(true, Ordering::Release),
+            Err(e) => {
+                crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
+                let mut games = GAMES.lock().unwrap();
+                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
+                    games.remove(&cfg.name); // try again on the next pass
+                }
+            }
+        }
+    });
+    false
+}
+
+pub(crate) fn install_craterline(cfg: &Config) -> Result<(), String> {
+    let b64 = base64_encode(CRATERLINE);
+    let script = format!(
+        r#"set -e
+mkdir -p "$HOME/.cache"
+exec 9>"$HOME/.cache/deskvm-craterline.lock"
+flock -w 300 9
 want={v}
 [ -x /usr/local/bin/craterline ] && [ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
 sudo cloud-init status --wait >/dev/null 2>&1 || true
@@ -409,25 +429,13 @@ echo "$want" | sudo tee /opt/craterline/.deskvm-version >/dev/null
 rm -rf "$tmp"
 echo installed
 "#,
-            v = CRATERLINE_VERSION
-        );
-        match ssh_run(&cfg, &script, Duration::from_secs(1800)) {
-            Ok(out) => {
-                ready.store(true, Ordering::Release);
-                if out.contains("installed") {
-                    crate::vm_log(&cfg, "games: Craterline installed");
-                }
-            }
-            Err(e) => {
-                crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
-                let mut games = GAMES.lock().unwrap();
-                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
-                    games.remove(&cfg.name); // try again on the next pass
-                }
-            }
-        }
-    });
-    false
+        v = CRATERLINE_VERSION
+    );
+    let out = ssh_run(cfg, &script, Duration::from_secs(1800))?;
+    if out.contains("installed") {
+        crate::vm_log(cfg, "games: Craterline installed");
+    }
+    Ok(())
 }
 
 static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));
@@ -716,12 +724,14 @@ pub(crate) fn start_monitor() {
                         }
                     }
                     certs::ensure(&cfg);
-                    if cfg.games {
-                        ensure_games(&cfg);
-                    }
-                    ensure_apps(&cfg);
-                    if cfg.distro == "debian" {
-                        ensure_autologin(&cfg);
+                    if !info.debian_base {
+                        if cfg.games {
+                            ensure_games(&cfg);
+                        }
+                        ensure_apps(&cfg);
+                        if cfg.distro == "debian" {
+                            ensure_autologin(&cfg);
+                        }
                     }
                 }
                 if !cfg.pending_hostname.is_empty() {
