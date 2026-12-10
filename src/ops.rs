@@ -645,6 +645,32 @@ fn ensure_guest_audio(cfg: &Config, kernel: &str) {
     });
 }
 
+/// Older Debian VMs went to a text greeter after a logout, leaving Apps mode and Quick Launch
+/// waiting on a session that never came back. Make greetd start the session again (once per
+/// run), and bring it back now if the greeter is what is running.
+fn ensure_autologin(cfg: &Config) {
+    static DONE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if !DONE.lock().unwrap().insert(cfg.name.clone()) {
+        return;
+    }
+    let user = &cfg.ssh_user;
+    let script = format!(r#"f=/etc/greetd/config.toml
+if grep -q agreety "$f"; then
+  sudo -n sed -i 's|^command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"|command = "/usr/local/bin/deskvm-session"|; s|^user = "_greetd"|user = "{user}"|' "$f" && echo fixed
+fi
+if pgrep -x agreety >/dev/null; then sudo -n systemctl restart greetd && echo restarted; fi
+"#);
+    match ssh_run(cfg, &script, Duration::from_secs(20)) {
+        Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had ended: started it again"),
+        Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: a logout now starts the session again"),
+        Ok(_) => {}
+        Err(e) => {
+            DONE.lock().unwrap().remove(&cfg.name);
+            crate::vm_log(cfg, &format!("greetd autologin check: {e}"));
+        }
+    }
+}
+
 /// KDE Plasma is the default desktop for DeskVM's Debian VMs; the template stays compact, so it
 /// is installed in the background on first boot (once per run: a failure waits for the Overview's
 /// retry). Once installed it takes over at the next start, or right away when the VM is in Apps
@@ -717,6 +743,7 @@ pub(crate) fn start_monitor() {
                     }
                     ensure_apps(&cfg);
                     if cfg.distro == "debian" {
+                        ensure_autologin(&cfg);
                         ensure_plasma(&cfg, info.plasma);
                     }
                 }

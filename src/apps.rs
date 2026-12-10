@@ -1960,6 +1960,10 @@ pub(crate) fn refresh_status_panel() {
     status_panel::refresh();
 }
 
+pub(crate) fn hide_quick_progress() {
+    status_panel::hide_progress();
+}
+
 pub(crate) fn show_status_panel() -> String {
     if status_panel::open() { "opened the DeskVM menu\n" } else { "menu bar item unavailable\n" }.into()
 }
@@ -2012,8 +2016,15 @@ pub(crate) fn restart_into_plasma_if_idle(vm: &str) {
 pub(crate) fn quick_progress() -> Option<String> {
     let vm = MANAGER.with(|m| m.get().and_then(|m| m.quick_launch_vm()))?;
     let preparing = PREPARING.lock().unwrap().get(&vm).cloned();
+    let apps = MANAGER.with(|m| m.get().map(|m| m.quick_launch_apps()).unwrap_or_default());
     Some(preparing.unwrap_or_else(|| {
-        if connected(&vm) { format!("opening in {vm}") } else { format!("starting {vm}") }
+        if !connected(&vm) {
+            format!("starting {vm}")
+        } else if apps == [debian::App::Craterline] {
+            "preparing the game".into()
+        } else {
+            format!("opening in {vm}")
+        }
     }))
 }
 
@@ -2175,7 +2186,8 @@ pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
 
 /// The status item's menu as text (control command `quickmenu`).
 pub(crate) fn dump_quick_menu(mtm: MainThreadMarker) -> String {
-    dump_menu_of(mtm, true)
+    let hud = status_panel::progress_text().map(|t| format!("[progress window] {t}\n")).unwrap_or_default();
+    hud + &dump_menu_of(mtm, true)
 }
 
 fn dump_menu_of(mtm: MainThreadMarker, quick: bool) -> String {

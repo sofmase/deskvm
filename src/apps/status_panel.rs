@@ -1,13 +1,36 @@
 //! DeskVM's macOS status item: one menu (filled by `AppsMenu::fill_quick`) with Quick Launch,
 //! every VM's programs and each VM's controls. While Quick Launch downloads or boots Debian the
-//! item's title shows how far it got, so a click from the menu bar never goes silent.
+//! item's title shows how far it got, and a small window under the icon says what it is doing
+//! and for how long, so a click from the menu bar never goes silent.
 
 use super::*;
-use objc2_app_kit::{NSStatusBar, NSStatusItem};
+use objc2_app_kit::{NSBackingStoreType, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSStatusBar, NSStatusItem, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask};
+
+const HUD_W: f64 = 320.0;
+const HUD_H: f64 = 66.0;
+
+struct Hud {
+    panel: Retained<NSPanel>,
+    title: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+}
+
+/// After the request is done: wait for the VM's new window (or give up quietly after 20 s).
+struct Linger {
+    vm: String,
+    windows: usize,
+    since: Instant,
+}
 
 struct ItemIvars {
     item: Retained<NSStatusItem>,
     title: RefCell<String>,
+    hud: OnceCell<Hud>,
+    started: Cell<Option<Instant>>,
+    names: RefCell<String>,
+    linger: RefCell<Option<Linger>>,
 }
 
 thread_local! {
@@ -22,6 +45,18 @@ define_class!(
     struct StatusItem;
 
     unsafe impl NSObjectProtocol for StatusItem {}
+
+    impl StatusItem {
+        #[unsafe(method(cancelQuickLaunch:))]
+        fn cancel_quick_launch(&self, _sender: Option<&AnyObject>) {
+            MANAGER.with(|m| {
+                if let Some(m) = m.get() {
+                    m.cancel_quick_launch();
+                }
+            });
+            self.hide_hud();
+        }
+    }
 );
 
 impl StatusItem {
@@ -45,12 +80,115 @@ impl StatusItem {
         menu.setDelegate(Some(ProtocolObject::from_ref(menus)));
         menus.fill_quick(&menu);
         item.setMenu(Some(&menu));
-        let this = Self::alloc(mtm).set_ivars(ItemIvars { item, title: RefCell::new(String::new()) });
+        let this = Self::alloc(mtm).set_ivars(ItemIvars {
+            item, title: RefCell::new(String::new()), hud: OnceCell::new(), started: Cell::new(None),
+            names: RefCell::new(String::new()), linger: RefCell::new(None),
+        });
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn hud(&self) -> &Hud {
+        self.ivars().hud.get_or_init(|| {
+            let mtm = self.mtm();
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(HUD_W, HUD_H));
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(mtm), frame,
+                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                NSBackingStoreType::Buffered, false,
+            );
+            unsafe { panel.setReleasedWhenClosed(false) };
+            panel.setLevel(25); // kCGStatusWindowLevel: above app windows, beside the menu bar
+            panel.setOpaque(false);
+            panel.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+            panel.setHasShadow(true);
+            panel.setHidesOnDeactivate(false);
+            panel.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
+            let fx = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
+            fx.setMaterial(NSVisualEffectMaterial::Popover);
+            fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            fx.setState(NSVisualEffectState::Active);
+            fx.setWantsLayer(true);
+            if let Some(layer) = fx.layer() {
+                let _: () = unsafe { msg_send![&*layer, setCornerRadius: 12.0f64] };
+                let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+            }
+            let spinner = NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), rect(16.0, 25.0, 16.0, 16.0));
+            spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+            spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
+            unsafe { spinner.startAnimation(None) };
+            fx.addSubview(&spinner);
+            let title = label("", 13.0, true, false, mtm);
+            title.setFrame(rect(42.0, 34.0, HUD_W - 130.0, 18.0));
+            fx.addSubview(&title);
+            let detail = label("", 11.0, false, true, mtm);
+            detail.setFrame(rect(42.0, 15.0, HUD_W - 130.0, 16.0));
+            fx.addSubview(&detail);
+            let cancel = make_button("Cancel", sel!(cancelQuickLaunch:), self, mtm);
+            cancel.setFrame(rect(HUD_W - 84.0, 19.0, 70.0, 28.0));
+            fx.addSubview(&cancel);
+            panel.setContentView(Some(&fx));
+            Hud { panel, title, detail }
+        })
+    }
+
+    /// Under the status item, kept on its screen.
+    fn place_hud(&self, panel: &NSPanel) {
+        let Some(win) = self.ivars().item.button(self.mtm()).and_then(|b| b.window()) else { return };
+        let icon = win.frame();
+        let mut x = icon.origin.x + icon.size.width / 2.0 - HUD_W / 2.0;
+        if let Some(screen) = win.screen() {
+            let vf = screen.visibleFrame();
+            x = x.min(vf.origin.x + vf.size.width - HUD_W - 8.0).max(vf.origin.x + 8.0);
+        }
+        panel.setFrameOrigin(NSPoint::new(x, icon.origin.y - HUD_H - 6.0));
+    }
+
+    fn hide_hud(&self) {
+        if let Some(hud) = self.ivars().hud.get() {
+            hud.panel.orderOut(None);
+        }
+        self.ivars().started.set(None);
+        self.ivars().linger.borrow_mut().take();
+    }
+
+    /// Each second: what Quick Launch is doing, with the time it has taken so far.
+    fn update_hud(&self) {
+        let (vm, apps) = MANAGER.with(|m| m.get().map(|m| (m.quick_launch_vm(), m.quick_launch_apps())).unwrap_or_default());
+        let detail = if let Some(vm) = vm {
+            let started = *self.ivars().started.get().get_or_insert_with(Instant::now);
+            self.ivars().started.set(Some(started));
+            if !apps.is_empty() {
+                let names: Vec<&str> = apps.iter().map(|a| a.name()).collect();
+                *self.ivars().names.borrow_mut() = names.join(" and ");
+            }
+            *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now() });
+            let secs = started.elapsed().as_secs();
+            let step = quick_progress().unwrap_or_default();
+            format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
+        } else {
+            let done = match self.ivars().linger.borrow().as_ref() {
+                None => true,
+                Some(l) => window_count(&l.vm) > l.windows || l.since.elapsed() > Duration::from_secs(20)
+                    || !MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&l.vm))),
+            };
+            if done {
+                self.hide_hud();
+                return;
+            }
+            "Opening the window…".to_string()
+        };
+        let hud = self.hud();
+        hud.title.setStringValue(&ns(&format!("Opening {}", self.ivars().names.borrow())));
+        hud.detail.setStringValue(&ns(&detail));
+        if !hud.panel.isVisible() {
+            self.place_hud(&hud.panel);
+            hud.panel.orderFrontRegardless();
+        }
     }
 
     /// Show Quick Launch progress next to the icon; nothing otherwise.
     fn update(&self) {
+        self.update_hud();
         let title = quick_progress().map(|p| format!(" {}", short_progress(&p))).unwrap_or_default();
         if *self.ivars().title.borrow() == title {
             return;
@@ -69,6 +207,27 @@ fn short_progress(p: &str) -> String {
 
 pub(super) fn install(mtm: MainThreadMarker, menus: &AppsMenu) {
     ITEM.with(|cell| { let _ = cell.set(StatusItem::new(mtm, menus)); });
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+/// The progress window's two lines while it is on screen (for the control socket).
+pub(super) fn progress_text() -> Option<String> {
+    ITEM.with(|cell| {
+        let hud = cell.get()?.ivars().hud.get().filter(|h| h.panel.isVisible())?;
+        Some(format!("{} — {}", hud.title.stringValue(), hud.detail.stringValue()))
+    })
+}
+
+/// Quick Launch gave up (its alert says why): take the progress window down now.
+pub(crate) fn hide_progress() {
+    ITEM.with(|cell| {
+        if let Some(item) = cell.get() {
+            item.hide_hud();
+        }
+    });
 }
 
 pub(super) fn refresh() {

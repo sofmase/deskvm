@@ -2367,6 +2367,17 @@ impl Manager {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.vm.clone())
     }
 
+    /// The programs a Quick Launch request is waiting to open.
+    pub(crate) fn quick_launch_apps(&self) -> Vec<debian::App> {
+        self.ivars().quick_launch.borrow().as_ref().map(|q| q.apps.clone()).unwrap_or_default()
+    }
+
+    /// Drop the waiting Quick Launch request (the progress window's Cancel). A VM that is
+    /// starting keeps starting.
+    pub(crate) fn cancel_quick_launch(&self) {
+        self.ivars().quick_launch.borrow_mut().take();
+    }
+
     pub(crate) fn start_vm(&self, name: &str) -> String {
         self.start_vm_with_desktop(name, true)
     }
@@ -2535,6 +2546,7 @@ impl Manager {
 
     fn fail_quick_launch(&self, error: &str) {
         let request = self.ivars().quick_launch.borrow_mut().take();
+        apps::hide_quick_progress();
         if let Some(request) = request {
             if let Ok(cfg) = Config::load(&request.vm) {
                 vm_log(&cfg, &format!("quick launch: {error}"));

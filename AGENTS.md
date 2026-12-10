@@ -459,6 +459,18 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   idle restart was not observed because a Firefox crash-reporter window stayed open.
   The night branch had Plasma as an opt-in Overview button, so a fresh Quick Launch VM came
   up in the bare KWin session ("why it comes without kde desktop?").
+- **Quick Launch progress window + session comes back after logout**: the user clicked
+  Craterline and waited a minute with nothing on screen. A small non-activating panel under
+  the status icon (`status_panel::Hud`) now shows "Opening Craterline", the step
+  (downloading N% / unpacking / starting debian / preparing the game / opening in debian)
+  and elapsed m:ss, with Cancel (`Manager::cancel_quick_launch`). It closes when the VM's
+  window count grows (20 s cap) or when Quick Launch fails (its alert says why). `quickmenu`
+  prints it as `[progress window] …`. Verified a cold launch in an isolated root: unpack →
+  start → game → Craterline window at ~18 s. Root cause of that wait: the guest's Plasma
+  session had been logged out, greetd fell back to `agreety` on tty7, and the helper never
+  reconnected (90 s, then the alert). Debian's greetd `default_session` is now
+  deskvm-session as the user (cloud-init), and `ops::ensure_autologin` fixes existing VMs
+  once per run and restarts greetd only when agreety is what runs.
 - **Plasma 5.27 (Ubuntu) Apps mode** (`a8a1c06`, `6285fa2`): at 2x the pictures come from
   ScreenShot2 window captures fired by KWin's `damaged` signal through the script (one call in
   flight per window, 30 fps cap) instead of a 1x stream used as a change signal; a 1 fps stream

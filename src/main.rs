@@ -495,9 +495,11 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
     content: |
       [terminal]
       vt = 7
+      # Logging out starts the session again: a DeskVM Debian VM is only useful with its
+      # session (Apps mode lives in it), and nobody signs in at a console in a Mac window.
       [default_session]
-      command = "/usr/sbin/agreety --cmd /usr/local/bin/deskvm-session"
-      user = "_greetd"
+      command = "/usr/local/bin/deskvm-session"
+      user = "{user}"
       [initial_session]
       command = "/usr/local/bin/deskvm-session"
       user = "{user}"
