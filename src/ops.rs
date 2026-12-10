@@ -543,7 +543,7 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
+/// VMs whose guest has the current display and settings helpers (checked once per deskvm run).
 static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Install or update the guest's boot hook that applies deskvm settings (display scale) before
@@ -571,6 +571,12 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
         s = crate::GUEST_SETTINGS_SCRIPT,
         u = crate::GUEST_SETTINGS_UNIT,
         rosetta = ROSETTA_SELINUX_FIX,
+    );
+    let script = format!(
+        "{script}\n\
+         if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
+           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\nfi\n",
+        display = crate::DISPLAY_SCRIPT,
     );
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
 }
