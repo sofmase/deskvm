@@ -7,11 +7,25 @@ const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quic
 const CHROME_LAUNCHER: &str = include_str!("../guest/debian-desktop/deskvm-chrome.sh");
 pub(crate) const CHROME_KEYRING_FILE: &str = "guest/chrome-keyring";
 
-pub(crate) const IMAGE: &str = "deskvm-debian13-desktop-arm64.qcow2";
-/// Where the image is published; Quick Launch downloads it the first time it is needed.
-pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-3/deskvm-debian13-desktop-arm64.qcow2";
-pub(crate) const IMAGE_SHA256: &str = "cd49552a5919edb2e0cbb51892d360ea0416119000e76e5d418901759b65be91";
-const IMAGE_SIZE: u64 = 895_156_224;
+struct Template {
+    file: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+}
+
+const DESKTOP: Template = Template {
+    file: "deskvm-debian13-desktop-arm64.qcow2",
+    url: "https://github.com/sofmase/deskvm/releases/download/debian-template-3/deskvm-debian13-desktop-arm64.qcow2",
+    sha256: "cd49552a5919edb2e0cbb51892d360ea0416119000e76e5d418901759b65be91",
+    bytes: 895_156_224,
+};
+const COMMAND_LINE: Template = Template {
+    file: "deskvm-debian13-base-arm64.qcow2",
+    url: "https://github.com/sofmase/deskvm/releases/download/debian-template-2/deskvm-debian13-base-arm64.qcow2",
+    sha256: "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f",
+    bytes: 408_223_744,
+};
 // The base and standalone KWin session are lighter than the optional full Plasma desktop.
 pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (4, 4, 12);
 
@@ -154,7 +168,7 @@ fi
 }
 
 pub(crate) fn image() -> Result<PathBuf, String> {
-    let cached = crate::vms_root().join(".cache").join(IMAGE);
+    let cached = crate::vms_root().join(".cache").join(DESKTOP.file);
     if cached.is_file() {
         return Ok(cached);
     }
@@ -168,25 +182,33 @@ pub(crate) fn have_image() -> bool {
 /// The image, downloaded into ~/vms/.cache if it is not there yet. `progress` gets a line like
 /// "downloading Debian: 37% of 408 MB" about once a second. A cut download resumes.
 pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
-    if let Ok(p) = image() {
-        return Ok(p);
-    }
+    fetch(&DESKTOP, progress)
+}
+
+pub(crate) fn fetch_command_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
+    fetch(&COMMAND_LINE, progress)
+}
+
+fn fetch(template: &Template, progress: impl Fn(&str)) -> Result<PathBuf, String> {
     let cache = crate::vms_root().join(".cache");
+    let img = cache.join(template.file);
+    if img.is_file() {
+        return Ok(img);
+    }
     // The library and CLI can both be creating a VM. Only one may write the partial download.
     progress("preparing the Debian download");
     let _lock = crate::template_disk::lock_cache(&cache.join("debian-template-download"))
         .map_err(|e| format!("Could not lock the Debian template cache: {e}"))?;
-    if let Ok(p) = image() {
-        return Ok(p);
+    if img.is_file() {
+        return Ok(img);
     }
-    let img = cache.join(IMAGE);
-    let part = cache.join(format!("{IMAGE}.part"));
+    let part = cache.join(format!("{}.part", template.file));
     let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or_default();
-    if size > IMAGE_SIZE {
+    if size > template.bytes {
         std::fs::remove_file(&part).map_err(|e| format!("Could not clear the invalid Debian download: {e}"))?;
     }
-    if size != IMAGE_SIZE {
-        download(&part, &progress)?;
+    if size != template.bytes {
+        download(&part, template, &progress)?;
     }
     progress("checking the Debian image");
     let out = std::process::Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(&part)
@@ -194,7 +216,7 @@ pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
     if !out.status.success() {
         return Err(format!("Could not verify the Debian download: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    if String::from_utf8_lossy(&out.stdout).split_whitespace().next() != Some(IMAGE_SHA256) {
+    if String::from_utf8_lossy(&out.stdout).split_whitespace().next() != Some(template.sha256) {
         std::fs::remove_file(&part).map_err(|e| format!("Could not clear the invalid Debian download: {e}"))?;
         return Err("The downloaded Debian image failed verification. Try downloading it again.".into());
     }
@@ -202,7 +224,7 @@ pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
     Ok(img)
 }
 
-fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), String> {
+fn download(part: &std::path::Path, template: &Template, progress: impl Fn(&str)) -> Result<(), String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
 
@@ -210,7 +232,7 @@ fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), Strin
         .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "--speed-time", "45",
                "--speed-limit", "1", "-C", "-", "-o"])
         .arg(part)
-        .arg(IMAGE_URL)
+        .arg(template.url)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -220,8 +242,8 @@ fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), Strin
             break st;
         }
         let got = std::fs::metadata(part).map(|m| m.len()).unwrap_or_default();
-        let percent = (got.min(IMAGE_SIZE) * 100 / IMAGE_SIZE).min(99);
-        let megabytes = (IMAGE_SIZE + 500_000) / 1_000_000;
+        let percent = (got.min(template.bytes) * 100 / template.bytes).min(99);
+        let megabytes = (template.bytes + 500_000) / 1_000_000;
         progress(&format!("downloading Debian: {percent}% of {megabytes} MB"));
         std::thread::sleep(std::time::Duration::from_millis(700));
     };

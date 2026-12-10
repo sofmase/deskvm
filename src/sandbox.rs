@@ -1,0 +1,471 @@
+//! A single-use, offline Debian VM for commands submitted by a local harness.
+use super::*;
+use objc2_foundation::{NSDate, NSRunLoop};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixDatagram;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const PORT: u32 = 7101;
+const MAX_REQUEST: usize = 128 * 1024;
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+const HELP: &str = "usage: deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]";
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupted(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+struct Slot {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Slot {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)
+            .map_err(|e| e.to_string())?;
+        for n in 0..2 {
+            let lock = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(root.join(format!("slot-{n}.lock")))
+                .map_err(|e| e.to_string())?;
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                return Err(e.to_string());
+            }
+            let dir = root.join(format!("run-{n}"));
+            // The previous process released its lock or exited. Reclaim its disposable disk.
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| e.to_string())?;
+            return Ok(Self { dir, _lock: lock });
+        }
+        Err("Both disposable workspaces are busy. Retry after a run finishes.".into())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.dir) {
+            eprintln!(
+                "Could not remove disposable workspace {}: {e}",
+                self.dir.display()
+            );
+        }
+    }
+}
+
+fn seed(dir: &Path, mac: &str) -> Result<(), String> {
+    let seed = dir.join("seed");
+    fs::create_dir(&seed).map_err(|e| e.to_string())?;
+    let mut data = String::from(
+        "#cloud-config\nusers:\n  - name: deskvm-runner\n    lock_passwd: true\n    shell: /bin/sh\nssh_pwauth: false\ndisable_root: true\nwrite_files:\n",
+    );
+    for (file, contents) in [
+        (
+            "/usr/local/lib/deskvm/runner.py",
+            include_str!("../guest/sandbox/runner.py"),
+        ),
+        (
+            "/etc/systemd/system/deskvm-run.socket",
+            include_str!("../guest/sandbox/deskvm-run.socket"),
+        ),
+        (
+            "/etc/systemd/system/deskvm-run@.service",
+            include_str!("../guest/sandbox/deskvm-run@.service"),
+        ),
+    ] {
+        data.push_str(&format!(
+            "  - path: {file}\n    permissions: '0644'\n    content: |\n{}",
+            crate::indent(contents)
+        ));
+    }
+    data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, deskvm-run.socket]\n");
+    let instance = getrandom::u64().map_err(|e| e.to_string())?;
+    for (file, body) in [
+        ("user-data", data),
+        (
+            "meta-data",
+            format!("instance-id: deskvm-{instance:016x}\nlocal-hostname: deskvm-workspace\n"),
+        ),
+        (
+            "network-config",
+            format!(
+                "version: 2\nethernets:\n  offline0:\n    match:\n      macaddress: '{mac}'\n    set-name: offline0\n    renderer: networkd\n    dhcp4: false\n    dhcp6: false\n    link-local: []\n    addresses: [192.0.2.1/32]\n"
+            ),
+        ),
+    ] {
+        fs::write(seed.join(file), body).map_err(|e| e.to_string())?;
+    }
+    crate::run(
+        Command::new("hdiutil")
+            .args([
+                "makehybrid",
+                "-quiet",
+                "-iso",
+                "-joliet",
+                "-default-volume-name",
+                "cidata",
+                "-o",
+            ])
+            .arg(dir.join("seed.iso"))
+            .arg(seed),
+    )?;
+    Ok(())
+}
+
+fn configuration(
+    dir: &Path,
+    mac: &str,
+) -> Result<(Retained<VZVirtualMachineConfiguration>, UnixDatagram), String> {
+    let conf = boot_configuration(dir, 2, 2)?;
+    // Debian's cloud-init requires a configured carrier. The peer has no relay,
+    // network stack, forwarding loop, or host listener. All frames stay in this pair.
+    let (link, isolated_peer) = UnixDatagram::pair().map_err(|e| e.to_string())?;
+    unsafe {
+        let fd = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
+            NSFileHandle::alloc(),
+            link.into_raw_fd(),
+            true,
+        );
+        let attachment = VZFileHandleNetworkDeviceAttachment::initWithFileHandle(
+            VZFileHandleNetworkDeviceAttachment::alloc(),
+            &fd,
+        );
+        let net = VZVirtioNetworkDeviceConfiguration::new();
+        let address =
+            VZMACAddress::initWithString(VZMACAddress::alloc(), &ns(mac)).ok_or("invalid MAC")?;
+        net.setMACAddress(&address);
+        net.setAttachment(Some(&attachment));
+        conf.setNetworkDevices(&NSArray::from_slice(&[
+            &*net as &VZNetworkDeviceConfiguration
+        ]));
+        let vsock = VZVirtioSocketDeviceConfiguration::new();
+        conf.setSocketDevices(&NSArray::from_slice(&[
+            &*vsock as &VZSocketDeviceConfiguration
+        ]));
+        let entropy = VZVirtioEntropyDeviceConfiguration::new();
+        conf.setEntropyDevices(&NSArray::from_slice(&[
+            &*entropy as &VZEntropyDeviceConfiguration
+        ]));
+        conf.validateWithError()
+            .map_err(|e| e.localizedDescription().to_string())?;
+    }
+    Ok((conf, isolated_peer))
+}
+
+fn pump(until: Instant) -> Result<(), String> {
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err("canceled".into());
+    }
+    if Instant::now() >= until {
+        return Err("deadline exceeded".into());
+    }
+    let delay = NSDate::dateWithTimeIntervalSinceNow(0.025);
+    NSRunLoop::mainRunLoop().runUntilDate(&delay);
+    Ok(())
+}
+
+fn wait<T>(rx: &mpsc::Receiver<T>, until: Instant) -> Result<T, String> {
+    loop {
+        match rx.try_recv() {
+            Ok(result) => return Ok(result),
+            Err(mpsc::TryRecvError::Disconnected) => return Err("VM control channel closed".into()),
+            Err(mpsc::TryRecvError::Empty) => pump(until)?,
+        }
+    }
+}
+
+fn connect(
+    device: &VZVirtioSocketDevice,
+    until: Instant,
+) -> Result<Retained<VZVirtioSocketConnection>, String> {
+    loop {
+        let (tx, rx) = mpsc::channel();
+        let connected = RcBlock::new(
+            move |socket: *mut VZVirtioSocketConnection, _error: *mut NSError| {
+                let _ = tx.send(unsafe { Retained::retain(socket) });
+            },
+        );
+        unsafe { device.connectToPort_completionHandler(PORT, &connected) };
+        if let Some(socket) = wait(&rx, until)? {
+            return Ok(socket);
+        }
+        // A connection is normally refused until cloud-init has installed the socket unit.
+        let retry = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < retry {
+            pump(until)?;
+        }
+    }
+}
+
+fn exchange(
+    file: &mut File,
+    request: &[u8],
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<i32, String> {
+    let mut ready = false;
+    let mut bytes = 0usize;
+    loop {
+        let mut head = [0u8; 5];
+        file.read_exact(&mut head)
+            .map_err(|e| format!("guest stream: {e}"))?;
+        let len = u32::from_be_bytes(head[1..].try_into().unwrap()) as usize;
+        if len > 32768 || bytes + len > MAX_OUTPUT {
+            return Err("guest output limit exceeded".into());
+        }
+        bytes += len;
+        let mut data = vec![0; len];
+        file.read_exact(&mut data).map_err(|e| e.to_string())?;
+        match head[0] {
+            b'H' if !ready && data == b"deskvm-run/1" => {
+                file.write_all(&(request.len() as u32).to_be_bytes())
+                    .and_then(|_| file.write_all(request))
+                    .map_err(|e| e.to_string())?;
+                ready = true;
+            }
+            b'O' if ready => stdout
+                .write_all(&data)
+                .and_then(|_| stdout.flush())
+                .map_err(|e| e.to_string())?,
+            b'E' if ready => stderr
+                .write_all(&data)
+                .and_then(|_| stderr.flush())
+                .map_err(|e| e.to_string())?,
+            b'X' if ready && len == 1 => return Ok(data[0] as i32),
+            _ => return Err("unexpected guest response".into()),
+        }
+    }
+}
+
+struct GuestResult {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn run_vm(
+    dir: &Path,
+    mac: &str,
+    request: Vec<u8>,
+    timeout: Duration,
+    capture: bool,
+) -> Result<GuestResult, String> {
+    let (conf, _isolated_peer) = configuration(dir, mac)?;
+    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
+    let (tx, rx) = mpsc::channel();
+    let started = RcBlock::new(move |e: *mut NSError| {
+        let err = unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string());
+        let _ = tx.send(err);
+    });
+    unsafe { vm.startWithCompletionHandler(&started) };
+    let boot_deadline = Instant::now() + Duration::from_secs(90);
+    if let Some(e) = wait(&rx, boot_deadline)? {
+        return Err(e);
+    }
+    let devices = unsafe { vm.socketDevices() };
+    let device = devices
+        .firstObject()
+        .and_then(|d| d.downcast::<VZVirtioSocketDevice>().ok())
+        .ok_or("missing workspace vsock")?;
+    let socket = connect(&device, boot_deadline)?;
+    let fd = unsafe { libc::dup(socket.fileDescriptor()) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = if capture {
+            exchange(&mut file, &request, &mut stdout, &mut stderr)
+        } else {
+            exchange(
+                &mut file,
+                &request,
+                &mut io::stdout().lock(),
+                &mut io::stderr().lock(),
+            )
+        };
+        let _ = tx.send(code.map(|code| GuestResult {
+            code,
+            stdout,
+            stderr,
+        }));
+    });
+    let result = wait(&rx, Instant::now() + timeout).and_then(|r| r);
+    // Stopping the VM also terminates children that outlive the requested command.
+    let (closed, ack) = mpsc::channel();
+    let handler = RcBlock::new(move |e: *mut NSError| {
+        let _ = closed.send(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
+    });
+    unsafe { vm.stopWithCompletionHandler(&handler) };
+    if let Some(error) = wait(&ack, Instant::now() + Duration::from_secs(5))? {
+        return Err(error);
+    }
+    result
+}
+
+pub(super) fn command(args: &[String]) -> Result<i32, String> {
+    let Some(delimiter) = args.iter().position(|a| a == "--") else {
+        return Err(HELP.into());
+    };
+    if args.first().map(String::as_str) != Some("run") || delimiter == 0 {
+        return Err(HELP.into());
+    }
+    let mut options = args[1..delimiter].iter();
+    let mut timeout = 60;
+    let mut capture = false;
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--json" => capture = true,
+            "--timeout" => {
+                timeout = options
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|n| (1..=600).contains(n))
+                    .ok_or("timeout must be 1 to 600 seconds")?
+            }
+            _ => return Err(HELP.into()),
+        }
+    }
+    let argv = &args[delimiter + 1..];
+    if argv.is_empty() || argv[0].is_empty() {
+        return Err(HELP.into());
+    }
+    let request = argv.join("\0").into_bytes();
+    if request.len() > MAX_REQUEST {
+        return Err("command arguments exceed 128 KiB".into());
+    }
+    unsafe {
+        libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            interrupted as *const () as libc::sighandler_t,
+        );
+    }
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let invocation = format!("{:032x}", u128::from_be_bytes(random));
+    let result = execute(request, Duration::from_secs(timeout), capture);
+    if !capture {
+        return result.map(|guest| guest.code);
+    }
+    use serde_json::json;
+    let (status, report) = match result {
+        Ok(guest) => (
+            guest.code,
+            json!({
+                "invocation_id": invocation, "outcome": "exited", "exit_code": guest.code,
+                "stdout": String::from_utf8_lossy(&guest.stdout), "stderr": String::from_utf8_lossy(&guest.stderr),
+            }),
+        ),
+        Err(error) => (
+            125,
+            json!({"invocation_id": invocation, "outcome": "runtime_error", "error": error}),
+        ),
+    };
+    serde_json::to_writer(io::stdout().lock(), &report).map_err(|e| e.to_string())?;
+    println!();
+    Ok(status)
+}
+
+fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestResult, String> {
+    let root = vms_root();
+    let slot = Slot::acquire(&root.join(".sandboxes"))?;
+    let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
+    template_disk::create(
+        &image,
+        &root.join(".cache/template-disks-v1"),
+        &slot.dir.join("disk"),
+        6 << 30,
+        |_| {},
+    )?;
+    create_platform_identity(&slot.dir)?;
+    let mac = random_mac();
+    seed(&slot.dir, &mac)?;
+    run_vm(&slot.dir, &mac, request, timeout, capture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn only_the_guest_receives_argv_and_response_preserves_streams_and_status() {
+        let (host, mut guest) = UnixStream::pair().unwrap();
+        let worker = std::thread::spawn(move || {
+            guest.write_all(b"H\x00\x00\x00\x0cdeskvm-run/1").unwrap();
+            let mut length = [0; 4];
+            guest.read_exact(&mut length).unwrap();
+            let mut request = vec![0; u32::from_be_bytes(length) as usize];
+            guest.read_exact(&mut request).unwrap();
+            assert_eq!(request, b"echo\0a b\0");
+            guest
+                .write_all(b"O\x00\x00\x00\x03outE\x00\x00\x00\x03errX\x00\x00\x00\x01\x07")
+                .unwrap();
+        });
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut file = File::from(std::os::fd::OwnedFd::from(host));
+        assert_eq!(
+            exchange(&mut file, b"echo\0a b\0", &mut out, &mut err).unwrap(),
+            7
+        );
+        worker.join().unwrap();
+        assert_eq!(out, b"out");
+        assert_eq!(err, b"err");
+    }
+
+    #[test]
+    fn oversized_guest_frame_fails_before_payload_allocation() {
+        let (host, mut guest) = UnixStream::pair().unwrap();
+        guest.write_all(b"O\xff\xff\xff\xff").unwrap();
+        let mut file = File::from(std::os::fd::OwnedFd::from(host));
+        assert_eq!(
+            exchange(&mut file, b"date", &mut Vec::new(), &mut Vec::new()).unwrap_err(),
+            "guest output limit exceeded"
+        );
+    }
+
+    #[test]
+    fn simultaneous_runs_never_claim_each_others_disks() {
+        let root =
+            std::env::temp_dir().join(format!("deskvm-slot-{:016x}", getrandom::u64().unwrap()));
+        let a = Slot::acquire(&root).unwrap();
+        let b = Slot::acquire(&root).unwrap();
+        assert_ne!(a.dir, b.dir);
+        fs::write(a.dir.join("disk"), b"private").unwrap();
+        assert!(Slot::acquire(&root).is_err());
+        let reuse = a.dir.clone();
+        drop(a);
+        let c = Slot::acquire(&root).unwrap();
+        assert_eq!(c.dir, reuse);
+        assert!(!c.dir.join("disk").exists());
+        assert!(b.dir.is_dir());
+        drop(b);
+        drop(c);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

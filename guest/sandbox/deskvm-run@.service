@@ -1,0 +1,27 @@
+[Unit]
+Description=DeskVM workspace command
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/runner.py
+User=deskvm-runner
+Group=deskvm-runner
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/workspace
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/workspace
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+TasksMax=128
+MemoryMax=1G
+KillMode=control-group
+RestrictAddressFamilies=AF_UNIX

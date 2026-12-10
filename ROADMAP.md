@@ -38,7 +38,7 @@ It takes from the open-source tools, and tries to make each feature one click in
 ## Phase 2
 Templates gallery, menu bar item, import/export, start at login.
 
-## Phase 3: agent sandboxes (proposed 2026-12-10, nothing built yet)
+## Phase 3: agent sandboxes
 
 The idea (from a conversation with Idan): a deskvm VM is a good sandbox for AI agents, because
 the network lives outside the guest. The VPN or tunnel runs on the Mac in `deskvm-net`, so
@@ -66,24 +66,31 @@ read-only.
 | Start from saved memory | ms (memory loaded lazily) | ~1 s for a 3 GB VM (saved state read in full) | measured (resume) |
 | Density | memory shared between VMs | each VM has its own RAM: ~5–15 per 32–64 GB Mac | estimate |
 
-**Fork** is the fast path: boot a base once, save its memory, then each sandbox = APFS clone
-of disk + saved state + restore (~1 s). Not verified: Virtualization.framework may refuse to
-restore saved state onto a cloned VM; this experiment comes first. Forks share the same RNG
-state, so each fork must be reseeded with fresh entropy right after restore (VZ has no
-VM generation ID). A headless template with direct kernel boot (`VZLinuxBootLoader`, no EFI or
-GRUB) should cut the cold start too.
+Start independent workspaces from fresh identities and copy-on-write template disks. In a
+three-VM trial on Apple silicon, DeskVM restored a pre-existing process in the original VM
+and a separate copy with the same machine identifier. VZ rejected the restore after changing
+that identifier. Treat memory forks as an experiment until independent guest identity,
+entropy, reconnects and window readiness pass. Measure from the tool request to its first
+useful result, including preparation and policy activation.
 
 ### Features, by value
-1. **Unattended agent, safely**: `deskvm agent claude ~/repo` copies the repo into a fresh
-   sandbox (a copy, not a mount), runs the agent inside with permission prompts off, shows its
-   terminal and browser as Mac windows (Apps mode), and returns a git branch or patch to
-   review. Nothing is written to the Mac directly. Run N agents on N forks to try N approaches.
-2. **Network as the boundary**: an allowlist of domains (model API, GitHub, package
+1. **An existing harness uses DeskVM as a tool.** The harness keeps its conversation and model
+   credentials. For a one-shot task it calls `run_in_vm(["uname", "-sm"])`. The CLI primitive
+   `deskvm sandbox run -- uname -sm` creates and removes the guest and returns the command
+   output and exit code. For work that spans multiple calls, the harness explicitly acquires
+   a retained session for a project, runs file and command tools in Linux,
+   then requests a person when the task needs a decision. Activity groups runs by project and
+   VM and shows which agent or person holds control. After the person finishes, the harness
+   continues the same conversation against the same VM. Start with one local Deep Agents
+   client. A guest-hosted agent CLI is an optional compatibility path. Personal VMs keep
+   their own entry points. [LangChain sandbox backends](https://docs.langchain.com/oss/python/deepagents/sandboxes)
+2. **Network as the boundary**: an allowlist for guest traffic (GitHub, package
    registries), fail-closed; a log of every connection the sandbox made; **ask to allow**: a new
    domain raises a Mac notification with Allow once / Always / Deny.
-3. **Secrets never enter the sandbox**: the Mac-side network layer adds API keys to requests
-   for allowed hosts, so the agent never holds the real key (defeats token exfiltration by
-   prompt injection). deskvm already installs CA certificates in guests, which this needs.
+3. **Credentials for guest services.** Keep model calls and model credentials in the external
+   harness. For a separately approved guest integration, bind any credential added by the
+   host to its service, operation, run and expiry. A permitted authenticated request can
+   still affect the service and belongs in the run history.
 4. **An API agents can drive**:
    - Lifecycle: create, fork, checkpoint, restore, pause, destroy, auto-delete after a time limit.
    - exec with streamed output, exit code and timeout; upload, download and watch files.
@@ -98,11 +105,12 @@ GRUB) should cut the cold start too.
    convert it to a VM template.
 
 ### Order
-1. The fork experiment (decides what we promise).
-2. The Sandbox switch (the three holes).
-3. vsock exec/files API + `--json` CLI + MCP server.
-4. `deskvm agent` with the allowlist.
-5. Secrets via the network layer, ask to allow, computer-use API, Dockerfile templates.
+1. Measure baseline startup and test warm-fork compatibility alongside work on guest execution.
+2. Ship one paired local harness against a policy-bound guest. Include Activity, same-window
+   human handoff, reconnect, a scoped network decision and reviewed export.
+3. Fork one captured project revision into independent workspaces and compare the results.
+4. Expose the same session contract through a structured CLI and MCP. Add more profiles and
+   templates as their enforcement and lifecycle tests pass.
 
 The competitor to watch is Apple's `container` (macOS 26): Linux containers in lightweight VMs
 with sub-second start. deskvm wins on the full desktop, the network outside the guest and the

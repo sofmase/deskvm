@@ -172,6 +172,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
 deskvm quick-app firefox|chrome|terminal|dolphin|craterline  open a Debian app on the Mac
+deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
@@ -190,6 +191,29 @@ deskvm quit
 ```
 
 VMs live in `~/vms/<name>/` (`vm.conf`, `disk`, `efi-vars`, logs, snapshots).
+
+### Run a command in a disposable workspace
+
+A harness on the Mac can call `deskvm sandbox run -- uname -s` and receive `Linux`.
+Each call boots a fresh Debian disk with 2 CPUs and 2 GiB of memory. The command runs
+as an unprivileged user in `/workspace`. DeskVM returns stdout, stderr, and the guest
+exit code over vsock. The VM has no external network path, Mac folders, or clipboard.
+Model credentials stay with the calling harness. Use an explicit shell argument for
+shell syntax, for example `deskvm sandbox run -- sh -c 'echo hello > result && cat result'`.
+
+Pass `--json` for a final UTF-8 text result with a unique `invocation_id`.
+An `exited` result includes stdout, stderr and the guest's exit code. A
+`runtime_error` result includes the failure reason. The plain CLI streams raw bytes.
+The Python adapter in [deskvm_tool.py](integrations/langchain/deskvm_tool.py) accepts
+a trusted executable path and returns a LangChain tool. Register that tool with the
+calling harness. Every invocation produces a ToolMessage carrying the original
+tool-call ID and the complete DeskVM result in its artifact.
+
+The Debian template downloads on first use. A command gets 60 seconds by default,
+with an optional limit of 1–600 seconds and up to 16 MiB of output. DeskVM accepts
+two concurrent disposable VMs per VM root. On completion it removes the disposable
+disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
+timeouts return 125. Persistent sessions and interactive handoff are on the roadmap.
 
 ## Status
 

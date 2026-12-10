@@ -19,6 +19,7 @@ mod firstboot;
 mod login;
 mod ops;
 mod qcow2;
+mod sandbox;
 mod template_disk;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -847,18 +848,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             .arg(&seed_dir))?;
         let _ = std::fs::remove_dir_all(&seed_dir);
 
-        // Platform identity and EFI variable store.
-        unsafe {
-            let id = VZGenericMachineIdentifier::new();
-            std::fs::write(dir.join("machine-id"), id.dataRepresentation().to_vec())
-                .map_err(|e| e.to_string())?;
-            VZEFIVariableStore::initCreatingVariableStoreAtURL_options_error(
-                VZEFIVariableStore::alloc(),
-                &file_url(&dir.join("efi-vars")),
-                VZEFIVariableStoreInitializationOptions::empty(),
-            )
-            .map_err(|e| e.localizedDescription().to_string())?;
-        }
+        create_platform_identity(&dir)?;
         Ok(())
     })();
     if result.is_err() {
@@ -870,15 +860,30 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
 
 // ================================================================ VZ configuration
 
-fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
+fn create_platform_identity(dir: &Path) -> Result<(), String> {
+    unsafe {
+        let id = VZGenericMachineIdentifier::new();
+        std::fs::write(dir.join("machine-id"), id.dataRepresentation().to_vec())
+            .map_err(|e| e.to_string())?;
+        VZEFIVariableStore::initCreatingVariableStoreAtURL_options_error(
+            VZEFIVariableStore::alloc(),
+            &file_url(&dir.join("efi-vars")),
+            VZEFIVariableStoreInitializationOptions::empty(),
+        )
+        .map_err(|e| e.localizedDescription().to_string())?;
+    }
+    Ok(())
+}
+
+fn boot_configuration(dir: &Path, cpus: usize, memory_gib: u64) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
     let err = |what: &str, e: Retained<NSError>| format!("{what}: {}", e.localizedDescription());
     unsafe {
         let conf = VZVirtualMachineConfiguration::new();
-        conf.setCPUCount(cfg.cpus);
-        conf.setMemorySize(cfg.memory_gib << 30);
+        conf.setCPUCount(cpus);
+        conf.setMemorySize(memory_gib << 30);
 
         let platform = VZGenericPlatformConfiguration::new();
-        let id_bytes = std::fs::read(cfg.dir.join("machine-id")).map_err(|e| format!("machine-id: {e}"))?;
+        let id_bytes = std::fs::read(dir.join("machine-id")).map_err(|e| format!("machine-id: {e}"))?;
         let id = VZGenericMachineIdentifier::initWithDataRepresentation(
             VZGenericMachineIdentifier::alloc(),
             &NSData::with_bytes(&id_bytes),
@@ -889,7 +894,7 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
 
         let boot = VZEFIBootLoader::new();
         let store =
-            VZEFIVariableStore::initWithURL(VZEFIVariableStore::alloc(), &file_url(&cfg.dir.join("efi-vars")));
+            VZEFIVariableStore::initWithURL(VZEFIVariableStore::alloc(), &file_url(&dir.join("efi-vars")));
         boot.setVariableStore(Some(&store));
         conf.setBootLoader(Some(&boot));
 
@@ -899,7 +904,7 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         // silicon under heavy writes (utmapp/UTM#4840).
         let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
             VZDiskImageStorageDeviceAttachment::alloc(),
-            &file_url(&cfg.dir.join("disk")),
+            &file_url(&dir.join("disk")),
             false,
             VZDiskImageCachingMode::Cached,
             VZDiskImageSynchronizationMode::Fsync,
@@ -909,7 +914,7 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
             VZVirtioBlockDeviceConfiguration::alloc(),
             &disk,
         )));
-        let seed = cfg.dir.join("seed.iso");
+        let seed = dir.join("seed.iso");
         if seed.exists() {
             let iso = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(
                 VZDiskImageStorageDeviceAttachment::alloc(),
@@ -924,6 +929,14 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         }
         conf.setStorageDevices(&NSArray::from_retained_slice(&disks));
 
+        Ok(conf)
+    }
+}
+
+fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZVirtualMachineConfiguration>, String> {
+    let err = |what: &str, e: Retained<NSError>| format!("{what}: {}", e.localizedDescription());
+    let conf = boot_configuration(&cfg.dir, cfg.cpus, cfg.memory_gib)?;
+    unsafe {
         let net = VZVirtioNetworkDeviceConfiguration::new();
         match net_fd {
             Some(fd) => {
@@ -2284,6 +2297,13 @@ fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "sandbox" => match sandbox::command(&args[1..]) {
+            Ok(code) => exit(code),
+            Err(error) => {
+                eprintln!("deskvm sandbox: {error}");
+                exit(125);
+            }
+        },
         "install-cli" => match cli::install() {
             Ok(message) => println!("{message}"),
             Err(error) => {

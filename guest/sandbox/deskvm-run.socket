@@ -1,0 +1,10 @@
+[Unit]
+Description=DeskVM workspace command socket
+
+[Socket]
+ListenStream=vsock::7101
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target
