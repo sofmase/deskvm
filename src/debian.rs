@@ -195,6 +195,7 @@ fn download(part: &std::path::Path, progress: impl Fn(&str)) -> Result<(), Strin
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum App {
     Firefox,
+    Chrome,
     Terminal,
     Dolphin,
     Craterline,
@@ -202,8 +203,9 @@ pub(crate) enum App {
 }
 
 impl App {
-    pub(crate) const SHORTCUTS: [(Self, &'static str); 4] = [
+    pub(crate) const SHORTCUTS: [(Self, &'static str); 5] = [
         (Self::Firefox, "globe"),
+        (Self::Chrome, "globe"),
         (Self::Terminal, "terminal"),
         (Self::Dolphin, "folder"),
         (Self::Craterline, "gamecontroller"),
@@ -216,6 +218,7 @@ impl App {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Firefox => "firefox",
+            Self::Chrome => "chrome",
             Self::Terminal => "terminal",
             Self::Dolphin => "dolphin",
             Self::Craterline => "craterline",
@@ -226,6 +229,7 @@ impl App {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Firefox => "Firefox",
+            Self::Chrome => "Google Chrome",
             Self::Terminal => "Terminal",
             Self::Dolphin => "Dolphin",
             Self::Craterline => "Craterline",
@@ -236,6 +240,7 @@ impl App {
     pub(crate) fn command(self) -> Option<&'static str> {
         match self {
             Self::Firefox => Some("firefox-esr --new-window about:blank"),
+            Self::Chrome => Some("google-chrome-stable --ozone-platform=wayland --new-window about:blank"),
             Self::Dolphin => Some("dolphin"),
             Self::Craterline => Some("craterline"),
             Self::Desktop | Self::Terminal => None,

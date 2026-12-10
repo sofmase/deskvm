@@ -2294,7 +2294,7 @@ fn main() {
         "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
             Some(app) => run_gui(None, Some(app)),
             None => {
-                eprintln!("usage: deskvm quick-app firefox|terminal|dolphin|craterline");
+                eprintln!("usage: deskvm quick-app firefox|chrome|terminal|dolphin|craterline");
                 exit(2);
             }
         },
@@ -2537,7 +2537,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

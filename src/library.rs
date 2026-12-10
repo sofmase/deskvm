@@ -3072,7 +3072,7 @@ impl Manager {
                     Ok(status) => format!("{status}\n"),
                     Err(error) => format!("{error}\n"),
                 },
-                None => "usage: quick-app firefox|terminal|dolphin|craterline\n".into(),
+                None => "usage: quick-app firefox|chrome|terminal|dolphin|craterline\n".into(),
             },
             "retry-install" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),

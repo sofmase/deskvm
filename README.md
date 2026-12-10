@@ -53,7 +53,7 @@ IP and disk, and DeskVM assigns a local SSH port.
 ### Debian quick launch
 
 Click the **DeskVM icon on the right side of the macOS menu bar**, or **Quick Launch** next to
-**New VM** in the library. Both open the same menu with Firefox, Terminal, Dolphin and Craterline at the
+**New VM** in the library. Both open the same menu with Firefox, Google Chrome, Terminal, Dolphin and Craterline at the
 top. Each VM has its own **Controls** submenu, and running VMs have **All Apps**.
 You can also use **VMs → Quick Launch** from the app menu.
 
@@ -78,8 +78,9 @@ application menu, file manager and System Settings. Quick Launch is available in
 Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The base image includes SSH and deskvm-coherence. Firefox ESR and Dolphin come from Debian's
-package repositories. DeskVM installs Craterline from the app bundle and fetches its dependencies
-on the first launch.
+package repositories. Google Chrome Stable comes from Google's signed ARM64 repository and is
+installed on first selection. Chrome presents Google's terms on first launch. DeskVM installs
+Craterline from the app bundle and fetches its dependencies on the first launch.
 You can install additional Debian software with APT from the terminal.
 DeskVM caches `deskvm-debian13-base-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
@@ -159,7 +160,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 ```
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
-deskvm quick-app firefox|terminal|dolphin|craterline  open a Debian app on the Mac
+deskvm quick-app firefox|chrome|terminal|dolphin|craterline  open a Debian app on the Mac
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
