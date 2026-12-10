@@ -371,6 +371,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Craterline Retina presentation**: use a high-DPI Cocoa renderer
+  with nearest-neighbor sampling for the native macOS window. Map input through the
+  pixel viewport and preserve the game's logical geometry.
 - `done (2026-12-11)` **Google Chrome Quick Launch**: install official Chrome Stable for
   ARM64 in the Debian guest on first selection and reuse it on subsequent opens.
 - `done (2026-12-11)` **Craterline tank destruction**: three distinct animated blast
@@ -543,6 +546,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Craterline on Retina**: preserve the 1280×800 game surface and present it with
+  nearest-neighbor sampling in a high-DPI Cocoa window. Verified a 2560×1600 drawable
+  at 1280×800 points, exact sampled pixel colors, resizing, fullscreen, and mouse mapping
+  including letterbox margins. Keep the existing presentation path in Linux guests.
+  Verified the Rust and game suites, native launch, and arm64 DMG. Packaged for Dev 15.
 - **Google Chrome on demand** (`fddebee`): add the Chrome shortcut to the status menu,
   Library and CLI. On a clean Debian VM, APT verified Google's repository and installed
   the ARM64 package. Chrome's first-run terms dialog requires `qt6-wayland` under KWin.

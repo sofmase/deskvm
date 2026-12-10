@@ -1,6 +1,7 @@
 """Window, main loop, cheats wiring, icon and the headless self-test."""
 import math
 import os
+import sys
 import tempfile
 import time
 import traceback
@@ -47,22 +48,86 @@ def make_icon(size=256):
     return art
 
 
+class RetinaWindow:
+    """Present the logical game surface in a high-density macOS window."""
+
+    def __init__(self, icon, nearest):
+        from pygame._sdl2.video import Renderer, Texture
+
+        dw, dh = pygame.display.get_desktop_sizes()[0]
+        scale = min(1.0, dw * 0.94 / W, dh * 0.9 / H)
+        self.window = pygame.Window(TITLE, (int(W * scale), int(H * scale)),
+                                    position=pygame.WINDOWPOS_CENTERED,
+                                    resizable=True, allow_high_dpi=True)
+        try:
+            self.window.set_icon(icon)
+            self.renderer = Renderer(self.window)
+            self.texture = Texture(self.renderer, (W, H), streaming=True,
+                                   scale_quality=0 if nearest else 1)
+        except (AttributeError, TypeError, pygame.error):
+            self.close()
+            raise
+        self.renderer.draw_color = (0, 0, 0, 255)
+        self.fullscreen = False
+
+    def present(self, surface):
+        area = pygame.Rect(0, 0, W, H).fit(self.renderer.get_viewport())
+        if area.width and area.height:
+            self.texture.update(surface)
+            self.renderer.clear()
+            self.texture.draw(dstrect=area)
+            self.renderer.present()
+
+    def mouse_pos(self, point):
+        """Translate Cocoa window points through the pixel viewport to the game grid."""
+        output = self.renderer.get_viewport()
+        area = pygame.Rect(0, 0, W, H).fit(output)
+        width, height = self.window.size
+        if not (width and height and area.width and area.height):
+            return -1, -1
+        x, y = point
+        return (math.floor((x * output.width / width - area.x) * W / area.width),
+                math.floor((y * output.height / height - area.y) * H / area.height))
+
+    def toggle_fullscreen(self):
+        if self.fullscreen:
+            self.window.set_windowed()
+        else:
+            self.window.set_fullscreen(desktop=True)
+        self.fullscreen = not self.fullscreen
+
+    def close(self):
+        self.texture = self.renderer = None
+        self.window.destroy()
+
+
 class App:
     def __init__(self, selftest=False):
         os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "craterline")
         # keep KWin compositing on while the game window is up
         os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
-        quality = os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
+        quality = os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "0" if sys.platform == "darwin" else "1")
+        nearest = quality in ("0", "nearest")
         # Pygame 2.6 reads this literal hint to decide whether to round the window scale.
-        os.environ.setdefault("SDL_HINT_RENDER_SCALE_QUALITY", "0" if quality in ("0", "nearest") else "1")
+        os.environ.setdefault("SDL_HINT_RENDER_SCALE_QUALITY", "0" if nearest else "1")
         pygame.display.init()
         pygame.font.init()
-        pygame.display.set_caption(TITLE)
-        try:
-            pygame.display.set_icon(make_icon(64))
-        except Exception:
-            pass
-        self.screen = pygame.display.set_mode((W, H), pygame.SCALED | pygame.RESIZABLE)
+        icon = make_icon(64)
+        self.retina = None
+        if pygame.display.get_driver() == "cocoa":
+            try:
+                self.retina = RetinaWindow(icon, nearest)
+            except (ImportError, AttributeError, TypeError, pygame.error):
+                pass  # Older Pygame builds still support the display module.
+        if self.retina is None:
+            pygame.display.set_caption(TITLE)
+            try:
+                pygame.display.set_icon(icon)
+            except pygame.error:
+                pass
+            self.screen = pygame.display.set_mode((W, H), pygame.SCALED | pygame.RESIZABLE)
+        else:
+            self.screen = pygame.Surface((W, H), depth=32)
         pygame.key.set_repeat(230, 30)
         self.selftest = selftest
         self.fast = selftest
@@ -147,7 +212,7 @@ class App:
         if self.online is not None:
             self.online.pump()     # never blocks: the socket lives on its own thread
         for e in events:
-            if e.type == pygame.QUIT:
+            if e.type in (pygame.QUIT, pygame.WINDOWCLOSE):
                 self.running = False
                 continue
             if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_m):
@@ -161,8 +226,11 @@ class App:
             text_active = getattr(self.scene, "text_active", False)
             if e.type == pygame.KEYDOWN and e.key == pygame.K_F11:
                 try:
-                    pygame.display.toggle_fullscreen()
-                except Exception:
+                    if self.retina is None:
+                        pygame.display.toggle_fullscreen()
+                    else:
+                        self.retina.toggle_fullscreen()
+                except pygame.error:
                     pass
             elif e.type == pygame.KEYDOWN and e.key == pygame.K_m and not text_active:
                 if not self.mute_key_down:
@@ -170,6 +238,10 @@ class App:
                     self.toggle_sound()
             else:
                 if e.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                    if self.retina is not None:
+                        e.pos = self.retina.mouse_pos(e.pos)
+                        if e.type == pygame.MOUSEBUTTONDOWN and not self.screen.get_rect().collidepoint(e.pos):
+                            continue
                     self.mouse = e.pos
                 if (e.type == pygame.KEYDOWN and self.cheat_scene() and getattr(e, "unicode", "")
                         and e.unicode.isalpha()):
@@ -204,15 +276,17 @@ class App:
         t0 = time.time()
         # The first update builds the demo. Present the menu before doing that work.
         self.draw()
-        pygame.display.flip()
+        self.present()
         frames = 1
         while self.running:
             dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
             events = pygame.event.get()
             self.mouse = pygame.mouse.get_pos()
+            if self.retina is not None:
+                self.mouse = self.retina.mouse_pos(self.mouse)
             self.process(events, dt)
             self.draw()
-            pygame.display.flip()
+            self.present()
             frames += 1
             if max_seconds and time.time() - t0 > max_seconds:
                 break
@@ -220,9 +294,18 @@ class App:
             self.online.close()
         if max_seconds:
             el = time.time() - t0
+            size = pygame.display.get_window_size() if self.retina is None else self.retina.window.size
             print("bench: %d frames in %.1f s = %.1f fps, window %s, driver %s" % (
-                frames, el, frames / el, pygame.display.get_window_size(), pygame.display.get_driver()))
+                frames, el, frames / el, size, pygame.display.get_driver()))
+        if self.retina is not None:
+            self.retina.close()
         pygame.quit()
+
+    def present(self):
+        if self.retina is None:
+            pygame.display.flip()
+        else:
+            self.retina.present(self.screen)
 
 
 # ====================================================================== self-test

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pygame
 
 from craterline import online, ui
-from craterline.app import App
+from craterline.app import App, RetinaWindow
 from craterline.config import H, HUD_H, PLAYER_COLORS, W
 from craterline.scenes import PracticeScene
 
@@ -175,6 +176,15 @@ class CombatFeedbackTest(unittest.TestCase):
         online.apply_state(b, after)
         online.apply_state(b, after, show_destruction=True)
         self.assertEqual(b.blasts, [])
+
+    def test_retina_mouse_coordinates_exclude_the_letterbox(self):
+        view = RetinaWindow.__new__(RetinaWindow)
+        view.window = SimpleNamespace(size=(1280, 840))
+        view.renderer = SimpleNamespace(get_viewport=lambda: pygame.Rect(0, 0, 2560, 1680))
+        self.assertEqual(view.mouse_pos((640, 420)), (640, 400))
+        self.assertEqual(view.mouse_pos((0, 20)), (0, 0))
+        self.assertEqual(view.mouse_pos((1279, 819)), (1279, 799))
+        self.assertEqual(view.mouse_pos((5, 19)), (5, -1))
 
 
 if __name__ == "__main__":
