@@ -868,6 +868,7 @@ mod dump {
                 overlay_url: String::new(),
                 overlay_paused: false,
                 games: true,
+                mac_audio: true,
                 autostart: false,
             };
             let (user, _, net) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");

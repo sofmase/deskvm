@@ -246,6 +246,22 @@ define_class!(
             }
         }
 
+        #[unsafe(method(installPlasma:))]
+        fn install_plasma(&self, _sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            std::thread::spawn(move || {
+                if let Err(err) = debian::install_plasma(&cfg) {
+                    DispatchQueue::main().exec_async(move || {
+                        MANAGER.with(|m| {
+                            if let Some(m) = m.get() {
+                                m.alert("Could not start the KDE Plasma installation", &err);
+                            }
+                        })
+                    });
+                }
+            });
+        }
+
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, _sender: Option<&AnyObject>) {
             self.hardware_changed();
@@ -254,6 +270,17 @@ define_class!(
         #[unsafe(method(applyHardware:))]
         fn apply_hardware(&self, _sender: Option<&AnyObject>) {
             self.save_hardware();
+        }
+
+        #[unsafe(method(toggleMacAudio:))]
+        fn toggle_mac_audio(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(cfg) = self.sel_cfg() else { return };
+            let enabled = button.state() == objc2_app_kit::NSControlStateValueOn;
+            if let Err(err) = self.set_mac_audio(cfg, enabled) {
+                self.alert("Could not save audio", &err);
+                self.rebuild();
+            }
         }
 
         #[unsafe(method(growDisk:))]
@@ -1281,6 +1308,12 @@ impl Manager {
             p.labels.insert("setup_last", last);
         }
         f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        if cfg.distro == "debian" {
+            f.section("Desktop");
+            p.labels.insert("plasma", f.text("KDE Plasma", ""));
+            let buttons = f.buttons(Form::X + LABEL_W, &[("Install KDE Plasma", sel!(installPlasma:), 0)]);
+            p.buttons.insert("install_plasma", buttons[0].clone());
+        }
         f.section("Usage");
         let (b, c) = f.meter("CPU");
         p.bars.insert("cpu", b);
@@ -1302,16 +1335,22 @@ impl Manager {
             p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(" (").next().unwrap_or("")).unwrap_or("Private"), ""));
         }
         f.key("Command");
-        let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
+        let ssh_command = ops::ssh_command_line(cfg);
+        let cmd = label(&ssh_command, 12.0, false, false, f.mtm);
         cmd.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
         cmd.setSelectable(true);
-        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, 220.0, 16.0));
+        cmd.setToolTip(Some(&ns(&ssh_command)));
+        if let Some(cell) = cmd.cell() {
+            cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        }
+        let cmd_width = (f.width - 2.0 * Form::X - LABEL_W - 132.0).max(160.0);
+        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, cmd_width, 16.0));
         f.view.addSubview(&cmd);
         let copy = make_button("Copy", sel!(copySSH:), self, f.mtm);
-        copy.setFrame(rect(Form::X + LABEL_W + 226.0, f.y - 4.0, 70.0, 28.0));
+        copy.setFrame(rect(Form::X + LABEL_W + cmd_width + 6.0, f.y - 4.0, 70.0, 28.0));
         f.view.addSubview(&copy);
         let note = label("", 11.0, false, true, f.mtm);
-        note.setFrame(rect(Form::X + LABEL_W + 302.0, f.y + 3.0, 100.0, 16.0));
+        note.setFrame(rect(Form::X + LABEL_W + cmd_width + 82.0, f.y + 3.0, 50.0, 16.0));
         f.view.addSubview(&note);
         p.labels.insert("ssh_note", note);
         f.y += 34.0;
@@ -1394,6 +1433,28 @@ impl Manager {
         p.buttons.insert("save", b[0].clone());
         p.labels.insert("hw_status", status);
         f.note("Changes take effect the next time the VM starts. Use ⋯ → Restart to apply them now.");
+        f.section("Audio");
+        let check = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns("Play Linux audio through Mac Speakers"), Some(self), Some(sel!(toggleMacAudio:)), f.mtm,
+            )
+        };
+        check.setState(if cfg.mac_audio { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        check.setFrame(rect(Form::X, f.y, f.width - 2.0 * Form::X, 20.0));
+        f.view.addSubview(&check);
+        f.y += 26.0;
+        f.note("Switches the Linux sound output while the VM is running.");
+    }
+
+    fn set_mac_audio(&self, mut cfg: Config, enabled: bool) -> Result<(), String> {
+        cfg.mac_audio = enabled;
+        cfg.save().map_err(|err| err.to_string())?;
+        if enabled && self.is_up(&cfg.name) {
+            audio::ensure(&cfg);
+        } else {
+            audio::stop(&cfg.name);
+        }
+        Ok(())
     }
 
     fn hardware_changed(&self) {
@@ -2097,6 +2158,26 @@ impl Manager {
         match self.ivars().tab.get() {
             0 => {
                 set("state", &capitalize(&self.state_text(&cfg.name)));
+                if cfg.distro == "debian" {
+                    use debian::Plasma;
+                    let state = g.as_ref().filter(|g| g.error.is_none()).map(|g| g.plasma);
+                    set("plasma", match state {
+                        Some(Plasma::Available) => "Optional desktop with a panel, app menu and settings",
+                        Some(Plasma::Installing) => "Installing in the background…",
+                        Some(Plasma::Restart) => "Installed · Restart the VM to use Plasma",
+                        Some(Plasma::Running) => "KDE Plasma is running",
+                        Some(Plasma::Failed) => "Installation failed · You can try again",
+                        None if up => "Waiting for Debian…",
+                        None => "Start the VM to manage KDE Plasma",
+                    });
+                    if let Some(b) = p.buttons.get("install_plasma") {
+                        let restart = state == Some(Plasma::Restart);
+                        b.setTitle(&ns(if restart { "Restart VM" } else { "Install KDE Plasma" }));
+                        unsafe { b.setAction(Some(if restart { sel!(restartAction:) } else { sel!(installPlasma:) })) };
+                        b.setHidden(state == Some(Plasma::Running));
+                        b.setEnabled(matches!(state, Some(Plasma::Available | Plasma::Failed | Plasma::Restart)));
+                    }
+                }
                 if let Some(st) = crate::firstboot::state(&cfg.name).filter(|_| up) {
                     use crate::firstboot::State;
                     let (frac, caption, last) = match st {
@@ -2307,17 +2388,22 @@ impl Manager {
         }
     }
 
-    pub(crate) fn open_quick_app_from_menu(&self, app: debian::App) {
-        if let Err(error) = self.open_quick_app(app, true) {
+    pub(crate) fn open_quick_app_from_menu(&self, app: debian::App, preferred: Option<&str>) {
+        if let Err(error) = self.open_quick_app(app, true, preferred) {
             self.alert("Could not open the Debian app", &error);
         }
     }
 
-    fn open_quick_app(&self, app: debian::App, notify: bool) -> Result<String, String> {
+    fn open_quick_app(&self, app: debian::App, notify: bool, preferred: Option<&str>) -> Result<String, String> {
         if self.ivars().quitting.get() {
             return Err("DeskVM is quitting.".into());
         }
+        let eligible = |c: &Config| c.distro == "debian" && (app != debian::App::Craterline || c.games);
+        let preferred = preferred.and_then(|vm| Config::load(vm).ok()).filter(eligible).map(|cfg| cfg.name);
         if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            if preferred.as_ref().is_some_and(|vm| vm != &request.vm) {
+                return Err(format!("Quick Launch is still opening an app in {}. Try again once it opens.", request.vm));
+            }
             if app == debian::App::Craterline && Config::load(&request.vm).is_ok_and(|cfg| !cfg.games) {
                 return Err("Craterline is disabled in the Debian VM that is starting.".into());
             }
@@ -2327,8 +2413,7 @@ impl Manager {
             request.notify |= notify;
             return Ok(format!("Opening {} in {}", app.name(), request.vm));
         }
-        let eligible = |c: &Config| c.distro == "debian" && (app != debian::App::Craterline || c.games);
-        let vm = self.sel_cfg().filter(eligible).map(|c| c.name).or_else(|| {
+        let vm = preferred.or_else(|| self.sel_cfg().filter(eligible).map(|c| c.name)).or_else(|| {
             list_vms().into_iter()
                 .filter(|n| Config::load(n).is_ok_and(|c| eligible(&c)))
                 .max_by_key(|n| self.is_up(n))
@@ -2449,7 +2534,7 @@ impl Manager {
     }
 
     /// "running", "suspended", "stopped", ... including VMs without a window.
-    fn state_text(&self, name: &str) -> String {
+    pub(crate) fn state_text(&self, name: &str) -> String {
         match self.ivars().running.borrow().get(name) {
             Some(w) => w.status_text(),
             None if crate::suspend_file_exists(name) => "suspended".into(),
@@ -2535,6 +2620,7 @@ impl Manager {
             !gone
         });
         self.run_pending();
+        apps::refresh_status_panel();
         if !self.ivars().quitting.get() {
             self.check_quick_launch();
         }
@@ -2804,8 +2890,22 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "audio" => match Config::load(&name) {
+                Ok(cfg) => match parts.next() {
+                    None | Some("status") => format!("{}\n", audio::status(&cfg)),
+                    Some(mode @ ("on" | "off")) => match self.set_mac_audio(cfg, mode == "on") {
+                        Ok(()) => {
+                            self.rebuild();
+                            format!("Mac Speakers {}\n", if mode == "on" { "enabled" } else { "disabled" })
+                        }
+                        Err(err) => format!("{err}\n"),
+                    },
+                    _ => "usage: audio NAME [status|on|off]\n".into(),
+                },
+                Err(err) => format!("{err}\n"),
+            },
             "quick-app" => match debian::App::parse(&name) {
-                Some(app) => match self.open_quick_app(app, false) {
+                Some(app) => match self.open_quick_app(app, false, None) {
                     Ok(status) => format!("{status}\n"),
                     Err(error) => format!("{error}\n"),
                 },
@@ -2823,6 +2923,8 @@ impl Manager {
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
+            "panel" if name.is_empty() => apps::show_status_panel(),
+            "panel" => apps::test_status_panel(&name, &parts.collect::<Vec<_>>().join(" ")),
             "appstats" => apps::stats_text(),
             "click" | "rclick" | "key" | "close" | "wresize" | "wpng" => {
                 let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
@@ -3099,6 +3201,9 @@ impl Manager {
             }
             "snap" => {
                 let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
+                if let Some(view) = apps::status_panel_view() {
+                    shots.push((vms_root().join(".snap-status-panel.png"), view));
+                }
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
                 }

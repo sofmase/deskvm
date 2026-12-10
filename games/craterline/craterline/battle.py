@@ -197,6 +197,9 @@ class Battle:
         self.world.blit(self.terrain.surf, (0, 0))
         self.wind = float(self.prng.randint(-MAX_WIND, MAX_WIND))
         self.projectiles = []
+        self.trace_projectile = None
+        self.trace_color = INK
+        self.trace_points = []
         self.blasts = []
         self.particles = []
         self.beams = []
@@ -390,6 +393,9 @@ class Battle:
         self.fired_keys.add(key)
         mx, my = t.muzzle()
         a = math.radians(t.angle)
+        self.trace_color = t.player.color
+        self.trace_points = [(round(mx), round(my))]
+        self.trace_projectile = None
         self.phase = "flight"
         self.turn_t = 0.0
         self.steer = 0
@@ -399,7 +405,8 @@ class Battle:
             self.fire_beam(t, params, mx, my, a)
         else:
             v = t.power * POWER_TO_SPEED
-            self.projectiles.append(Projectile(key, kind, params, mx, my, math.cos(a) * v, -math.sin(a) * v, t))
+            self.trace_projectile = Projectile(key, kind, params, mx, my, math.cos(a) * v, -math.sin(a) * v, t)
+            self.projectiles.append(self.trace_projectile)
             self.play("fire")
         if not t.player.has(key) or (key == "starfall" and t.player.inv.get(key, 0) <= 0):
             t.weapon = "pebble"
@@ -429,6 +436,7 @@ class Battle:
 
     def fire_beam(self, t, params, mx, my, a):
         x, y, hit = self.trace_beam(t, params, mx, my, a)
+        self.trace_points.append((round(x), round(y)))
         self.terrain.carve_line(mx, my, x, y, 3)
         self.beams.append([mx, my, x, y, 0.0, t.player.color])
         self.add_particles(x, y, 18, (255, 240, 200), speed=200, kind=2, life=0.5, size=2)
@@ -538,6 +546,8 @@ class Battle:
 
     # ------------------------------------------------------------ projectiles
     def impact(self, p, x, y, tank, prevx, prevy):
+        if p is self.trace_projectile:
+            self.trace_points.append((round(x), round(y)))
         k = p.kind
         prm = p.p
         if k in ("shell", "cluster", "guided"):
@@ -923,6 +933,12 @@ class Battle:
                     self.step_projectile(p, sdt)
             self.projectiles = [p for p in self.projectiles if not p.dead]
         for p in self.projectiles:
+            if p is self.trace_projectile:
+                x, y = self.trace_points[-1]
+                if (x - p.x) ** 2 + (y - p.y) ** 2 >= 64:
+                    if len(self.trace_points) >= 256:
+                        self.trace_points = self.trace_points[::2]
+                    self.trace_points.append((round(p.x), round(p.y)))
             p.trail.append((p.x, p.y))
             if len(p.trail) > 16:
                 p.trail.pop(0)
@@ -1029,11 +1045,15 @@ class Battle:
         return (int(s * (0.6 * math.sin(t * 57) + 0.4 * math.sin(t * 31 + 1.3))),
                 int(s * (0.6 * math.sin(t * 49 + 0.7) + 0.4 * math.sin(t * 23 + 2.1))))
 
-    def draw(self, dst, show_aim=False):
+    def draw(self, dst, show_aim=False, show_trace=False):
         ox, oy = self.shake_offset()
         if ox or oy:
             dst.fill(self.bg.get_at((0, HUD_H)))
         dst.blit(self.world, (ox, oy))
+        if show_trace and len(self.trace_points) > 1:
+            points = [(x + ox, y + oy) for x, y in self.trace_points]
+            pygame.draw.lines(dst, (32, 31, 53), False, points, 3)
+            pygame.draw.lines(dst, ui.lerp_col(self.trace_color, (236, 225, 198), 0.25), False, points, 1)
         for t in self.tanks:
             self.draw_tank(dst, t, ox, oy)
         for f in self.fires:

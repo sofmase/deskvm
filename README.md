@@ -28,6 +28,11 @@ open it, and drag `deskvm.app` to Applications. The DMG includes the networking 
 Apple silicon. Check the release notes for its signing status. The initial `v0.1.0` preview uses
 ad hoc signing, so Gatekeeper may require approval.
 
+For Terminal commands, open DeskVM and choose **VMs → Install Terminal Command**. This links
+`deskvm` into `~/.local/bin` and makes it available in new zsh or Bash login windows. Other shells
+can add `~/.local/bin` to their PATH. The **Copy** button next to a VM's SSH command also works
+before this setup by using the app's full path.
+
 ## Build
 
 ```sh
@@ -47,6 +52,10 @@ IP and disk, and DeskVM assigns a local SSH port.
 
 ### Debian quick launch
 
+Click the **DeskVM icon on the right side of the macOS menu bar** for direct Firefox, Terminal and
+Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
+controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
+
 Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
 **Open app** menu for its installed applications.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
@@ -54,6 +63,11 @@ DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3
 in a Mac window. **Show Desktop** reveals the guest desktop with an application launcher and
 shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
 earlier Debian templates in the background when their VMs are running.
+
+For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
+**Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
+When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
+application menu, file manager and System Settings. Quick Launch is available in either session.
 
 The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
 DeskVM installs Craterline from the app bundle using dependencies already in the template.
@@ -90,6 +104,14 @@ between rounds.
 In the **Target Range**, try any weapon with unlimited ammo across three courses. The targets
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
 Online games with an older client use the original arsenal for everyone in that match.
+
+### Guest audio
+
+DeskVM plays the Linux desktop's audio on the Mac's current output device. In the guest this
+appears as **Mac Speakers**. It uses the existing private SSH connection and works for both
+Desktop mode and Quick Launch. The VM's **Hardware → Audio** checkbox switches back to the
+Virtualization framework's VirtIO output. Both modes leave guest-selected external audio devices
+available.
 
 ### Build a DMG
 

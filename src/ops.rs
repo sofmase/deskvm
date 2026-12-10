@@ -107,14 +107,19 @@ pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
     if let Some(i) = args.iter().position(|a| a == "BatchMode=yes") {
         args.drain(i - 1..=i);
     }
-    let cleaned: Vec<String> = args.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    let cleaned: Vec<String> = args.iter().map(|arg| shell_arg(arg)).collect();
     std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
     let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     run(Command::new("open").arg(&path)).map(|_| ())
 }
 
+fn shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub(crate) fn ssh_command_line(cfg: &Config) -> String {
-    format!("deskvm ssh {}", cfg.name)
+    let executable = crate::cli::executable().map(|p| shell_arg(&p.to_string_lossy())).unwrap_or_else(|_| "deskvm".into());
+    format!("{executable} ssh {}", shell_arg(&cfg.name))
 }
 
 // ------------------------------------------------------------------ guest stats
@@ -138,6 +143,7 @@ pub(crate) struct GuestInfo {
     pub(crate) install: Option<crate::firstboot::Report>,
     /// A desktop session (Plasma, GNOME) is running.
     pub(crate) desktop: bool,
+    pub(crate) plasma: crate::debian::Plasma,
 }
 
 #[derive(Clone, PartialEq)]
@@ -166,6 +172,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
         AUDIO_CHECKED.lock().unwrap().remove(gone);
+        crate::audio::stop(gone);
         GAMES.lock().unwrap().remove(gone);
         close_ssh(gone);
     }
@@ -215,6 +222,16 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
+            "plasma" => {
+                use crate::debian::Plasma;
+                g.plasma = match v {
+                    "running" => Plasma::Running,
+                    "installing" => Plasma::Installing,
+                    "restart" => Plasma::Restart,
+                    "failed" => Plasma::Failed,
+                    _ => Plasma::Available,
+                };
+            }
             "uptime" => g.uptime = v.to_string(),
             "cpus" => g.cpus = v.trim().parse().unwrap_or(0),
             "load" => g.load1 = v.trim().parse().unwrap_or(0.0),
@@ -531,7 +548,7 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
+/// VMs whose guest has the current display and settings helpers (checked once per deskvm run).
 static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Install or update the guest's boot hook that applies deskvm settings (display scale) before
@@ -559,6 +576,12 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
         s = crate::GUEST_SETTINGS_SCRIPT,
         u = crate::GUEST_SETTINGS_UNIT,
         rosetta = ROSETTA_SELINUX_FIX,
+    );
+    let script = format!(
+        "{script}\n\
+         if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
+           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\nfi\n",
+        display = crate::DISPLAY_SCRIPT,
     );
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
 }
@@ -630,7 +653,7 @@ pub(crate) fn start_monitor() {
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
             let script = if cfg.distro == "debian" {
-                STATS_SCRIPT.to_string()
+                format!("{STATS_SCRIPT}{}", crate::debian::PLASMA_STATS)
             } else {
                 format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
             };
@@ -661,6 +684,11 @@ pub(crate) fn start_monitor() {
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
                 if info.install.is_none() && !crate::firstboot::settling(&name) {
                     ensure_guest_audio(&cfg, &info.kernel);
+                    if WATCH.lock().unwrap().contains(&name) {
+                        if let Ok(current) = Config::load(&name) {
+                            crate::audio::ensure(&current);
+                        }
+                    }
                     certs::ensure(&cfg);
                     if cfg.games {
                         ensure_games(&cfg);

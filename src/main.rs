@@ -11,7 +11,9 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod audio;
 mod certs;
+mod cli;
 mod debian;
 mod firstboot;
 mod login;
@@ -51,6 +53,8 @@ use objc2_virtualization::*;
 use sha_crypt::{PasswordHasher, ShaCrypt};
 
 const BAR_HEIGHT: f64 = 40.0;
+const DEFAULT_VIEW_WIDTH: isize = 1280;
+const DEFAULT_VIEW_HEIGHT: isize = 800;
 const FEDORA_URL: &str =
     "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-43-1.6.aarch64.qcow2";
 const UBUNTU_URL: &str =
@@ -121,6 +125,8 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
+    /// Route the guest's default Linux audio to Mac Speakers.
+    mac_audio: bool,
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
     autostart: bool,
 }
@@ -158,6 +164,7 @@ impl Config {
             .collect();
         let get = |k: &str, d: &str| kv.get(k).cloned().unwrap_or_else(|| d.to_string());
         let disk_len = std::fs::metadata(dir.join("disk")).map(|m| m.len()).unwrap_or(0);
+        let display_scale = if get("display_scale", "2") == "1" { 1 } else { 2 };
         Ok(Config {
             name: name.to_string(),
             cpus: get("cpus", "4").parse().unwrap_or(4),
@@ -167,8 +174,8 @@ impl Config {
             ip: get("ip", ""),
             network: get("network", "nat"),
             ssh_port: get("ssh_port", "0").parse().unwrap_or(0),
-            width: get("width", "1920").parse().unwrap_or(1920),
-            height: get("height", "1200").parse().unwrap_or(1200),
+            width: get("width", "").parse().unwrap_or(DEFAULT_VIEW_WIDTH * display_scale as isize),
+            height: get("height", "").parse().unwrap_or(DEFAULT_VIEW_HEIGHT * display_scale as isize),
             ssh_user: get("ssh_user", &std::env::var("USER").unwrap_or_default()),
             desktop: get("desktop", "kde"),
             distro: get("distro", "ubuntu"),
@@ -183,11 +190,12 @@ impl Config {
                 .collect(),
             pending_hostname: get("pending_hostname", ""),
             fullscreen: get("fullscreen", "0") == "1",
-            display_scale: if get("display_scale", "2") == "1" { 1 } else { 2 },
+            display_scale,
             overlay: get("overlay", ""),
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",
+            mac_audio: get("mac_audio", "1") == "1",
             autostart: get("autostart", "0") == "1",
             dir,
         })
@@ -200,7 +208,7 @@ impl Config {
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
         let text = format!(
-            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nautostart={au}\n",
+            "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nmac_audio={ma}\nautostart={au}\n",
             name = self.name,
             cpus = self.cpus,
             mem = self.memory_gib,
@@ -222,6 +230,7 @@ impl Config {
             ou = self.overlay_url,
             op = if self.overlay_paused { 1 } else { 0 },
             gm = if self.games { 1 } else { 0 },
+            ma = if self.mac_audio { 1 } else { 0 },
             au = if self.autostart { 1 } else { 0 },
         );
         let tmp = self.dir.join("vm.conf.tmp");
@@ -424,21 +433,46 @@ fn indent(t: &str) -> String {
 
 /// Plasma on Wayland (Fedora; Ubuntu with KDE): use deskvm's display scale, and switch to the
 /// display's preferred mode (the deskvm window's size) whenever deskvm resizes it.
-const DISPLAY_SCRIPT: &str = r#"#!/bin/sh
+pub(crate) const DISPLAY_SCRIPT: &str = r#"#!/bin/sh
 # deskvm (Plasma on Wayland): use deskvm's display scale, and switch to the display's
 # preferred mode (the deskvm window's size) whenever deskvm resizes it.
 k=$(cat /var/lib/deskvm-scale 2>/dev/null || echo 2)
 fit() {
-  out=$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '/^Output:/{print $3; exit}')
-  [ -n "$out" ] || return
-  id=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json,sys
-for o in json.load(sys.stdin).get("outputs", []):
-    if o.get("connected") and o.get("preferredModes"):
-        print(o["preferredModes"][0]); break' 2>/dev/null)
-  [ -n "$id" ] && kscreen-doctor "output.$out.mode.$id" >/dev/null 2>&1
-  kscreen-doctor "output.$out.scale.$k" >/dev/null 2>&1
+  settings=$(kscreen-doctor -j 2>/dev/null | python3 -c 'import json, sys
+from pathlib import Path
+
+scale = float(sys.argv[1])
+for output in json.load(sys.stdin).get("outputs", []):
+    if output.get("connected") and output.get("enabled"):
+        name = output["id"]
+        current = output.get("currentModeId")
+        preferred = output.get("preferredModes", [])
+        # KScreen can keep the old size first in preferredModes after the host resizes.
+        # The virtual DRM connector puts the current host size first in its mode list.
+        connector = next(Path("/sys/class/drm").glob("card*-" + output["name"] + "/modes"), None)
+        matching = []
+        if connector:
+            try:
+                with connector.open() as modes:
+                    dimensions = modes.readline().strip()
+                matching = [m["id"] for m in output["modes"] if m["name"].split("@")[0] == dimensions]
+            except OSError:
+                pass
+        if matching:
+            preferred = [mode for mode in preferred if mode in matching] + matching
+        if preferred and current != preferred[0] and current not in matching:
+            print(f"output.{name}.mode.{preferred[0]}")
+        if scale != output.get("scale"):
+            print(f"output.{name}.scale.{scale:g}")
+        break' "$k" 2>/dev/null)
+  # Each setting is one argument, with no paths or other user data.
+  [ -z "$settings" ] || kscreen-doctor $settings >/dev/null 2>&1
 }
-sleep 3; fit
+# Apply as soon as KWin offers the output, then catch mode changes as login settles.
+for delay in 0 0.3 0.7 1 2; do
+  sleep "$delay"
+  fit
+done
 udevadm monitor --udev --subsystem-match=drm | while read -r line; do
   case "$line" in *change*) sleep 0.5; fit ;; esac
 done
@@ -778,8 +812,8 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             ip: if use_helper { USER_NET_IP.to_string() } else { next_free_ip() },
             network: if use_helper { "user".into() } else { "nat".into() },
             ssh_port: if use_helper { next_free_ssh_port() } else { 0 },
-            width: 1920,
-            height: 1200,
+            width: DEFAULT_VIEW_WIDTH * 2,
+            height: DEFAULT_VIEW_HEIGHT * 2,
             ssh_user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
             desktop: desktop.to_string(),
             distro: distro.to_string(),
@@ -792,6 +826,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             overlay_url: String::new(),
             overlay_paused: false,
             games: true,
+            mac_audio: true,
             autostart: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
@@ -1476,7 +1511,12 @@ impl VmWindow {
 
     fn build_window(&self, mtm: MainThreadMarker) {
         let cfg = &self.ivars().cfg;
-        let (w, h) = (1280.0, 800.0);
+        let (mut w, mut h) = (DEFAULT_VIEW_WIDTH as f64, DEFAULT_VIEW_HEIGHT as f64);
+        if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+            let visible = screen.visibleFrame().size;
+            w = w.min((visible.width - 32.0).max(840.0));
+            h = h.min((visible.height - BAR_HEIGHT - 60.0).max(420.0 - BAR_HEIGHT));
+        }
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -2165,7 +2205,7 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
         manager.start_vm(&n);
     }
     if let Some(app) = quick {
-        manager.open_quick_app_from_menu(app);
+        manager.open_quick_app_from_menu(app, None);
     }
     for n in login::autostart_vms() {
         if !manager.is_up(&n) {
@@ -2241,6 +2281,13 @@ fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "install-cli" => match cli::install() {
+            Ok(message) => println!("{message}"),
+            Err(error) => {
+                eprintln!("{error}");
+                exit(1);
+            }
+        },
         "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
             Some(app) => run_gui(None, Some(app)),
             None => {
@@ -2426,7 +2473,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" => {
+        "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {
@@ -2438,6 +2485,16 @@ fn main() {
                 }
             }
             print!("{}", send(&a.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
+        }
+        "install-plasma" => {
+            let name = need_name(&args);
+            match Config::load(&name).and_then(|cfg| debian::install_plasma(&cfg)) {
+                Ok(out) => print!("{out}"),
+                Err(err) => {
+                    eprintln!("{err}");
+                    exit(1);
+                }
+            }
         }
         "ip" | "ssh" => {
             let name = need_name(&args);
@@ -2477,7 +2534,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal|craterline\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|terminal|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

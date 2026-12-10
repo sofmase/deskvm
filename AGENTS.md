@@ -279,6 +279,25 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
+  native status menu and center the icons beside the card labels in VM Controls.
+- `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
+  installed applications from the macOS status item.
+- `done (2026-12-10)` **DMG command-line installation**: install the Terminal
+  command from the app and use an absolute command in the SSH copy field.
+- `done (2026-12-10)` **Retina desktop startup**: match the initial virtual display
+  to the Mac window and apply the correct KDE scale during login and window resizes.
+- `done (2026-12-10)` **KDE Plasma for Debian Quick Apps**: offer an optional
+  Plasma Wayland session on an existing Debian VM while keeping the template compact.
+- `done (2026-12-10)` **Fast Apps Mode on Retina**: fill the Mac window with the
+  1× guest frame. The user reported that Konsole covered only a quarter of the window.
+- `done (2026-12-10)` **Firefox scroll performance comparison**: reproduced the Apps Mode
+  slowdown in an isolated Debian VM. Fast display quality brought the two modes close
+  at the same window size. Improving the Sharp capture path remains open.
+- `done (2026-12-10)` **Craterline recording-based sound**: package stereo recordings for
+  cannon fire, impacts, explosions, debris and the energy beam.
+- `done (2026-12-10)` **Desktop guest audio and Craterline refresh**: route Linux
+  playback to macOS, fix Start Battle during name entry, and refresh battlefield art.
 - `done (2026-12-10)` **Craterline arsenal and ranges**: four new weapons, shared starting
   ammo, an in-battle weapon gallery, impact feedback, and three target courses.
 - `done (2026-12-10)` **Craterline Quick Launch and sound**: open the game as a Mac
@@ -411,6 +430,76 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
+  Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
+  The status item keeps its menu bar position with an autosave name. Within VM Controls
+  the three card icons sit next to their labels with room above and below. From the
+  compact DMG, verified all three native menu actions produced live Mac app windows,
+  the Terminal action still worked with the library closed, and VM Controls opened
+  from the status menu with visibly centered icons. All 21 Rust tests passed.
+- **Menu bar panel** (`153dbfc`): the status icon opens an AppKit popover with Debian
+  shortcuts, a VM picker, power and mode controls, and installed guest apps. It shares
+  the existing VMs menu's actions and keeps the VM list and status up to date while open.
+  From the packaged arm64 build, verified selecting a Debian VM and leaving the other VM
+  stopped, Firefox, Konsole, Dolphin and Craterline with live Mac windows, switching Apps
+  and Desktop modes, and graceful shutdown. Verified the installed-app picker by clicking
+  Konsole in the visible macOS popover. All 21 Rust tests passed.
+- **DMG CLI setup** (`fca54c2`): **VMs → Install Terminal Command** links the installed
+  app into `~/.local/bin` and adds it to zsh or Bash startup when needed. An existing
+  command is kept. The SSH field uses the quoted executable path. Verified the signed
+  compact DMG, the menu action in an isolated app, login with clean zsh and Bash homes,
+  repeat installs, an existing-command collision, and rejection from the mounted disk
+  image. Ran the exact Overview SSH command from an app path with spaces and an apostrophe
+  while DeskVM was absent from PATH. All 21 Rust tests passed.
+- **Retina desktop size** (`bcaa121`): a new 1280×800-point window now boots with a
+  2560×1600 scanout in Sharp. Apply scale as soon as KWin exposes the output. On a resize,
+  KScreen may keep the old mode first in its preferred list, so match the virtual DRM
+  connector's current dimensions. Verified a fresh Debian guest reached 2560×1600 at 2×,
+  and Plasma followed 1152×720, 1300×752 and 960×620 point windows at 2×. Upgraded the
+  live Debian guest's display service without restarting it and checked 2960×1824 at 2×.
+  All 21 Rust tests passed. Other distributions were not booted for this change.
+- **Optional Plasma and Fast app rendering** (`36ba896`): the Debian Overview can install
+  a minimal Plasma Wayland session from the Debian repository and restart into it with the
+  existing greetd autologin and standalone KWin fallback. Keep the template unchanged.
+  Installed about 142 MB of packages that add 434 MB on the guest disk. Verified the Plasma
+  panel, System Settings, Wayland session and DeskVM display and Apps services after a
+  reboot of an existing Debian guest. Guard both the Debian Waybar systemd unit and the two
+  DeskVM launcher units, since systemd still starts a skipped unit's dependencies. Confirmed
+  Fast Quick Launch sends a 793×423 guest surface to the 793×423-point Mac window and that
+  Konsole's content fills it on a Retina Mac. All 21 Rust tests and compact arm64 DMG passed.
+- **Craterline sampled combat effects** (`913f95a`): the owner reported that the same
+  audio fixture sounded similar directly on the Mac and through Debian. Added six edited
+  CC0 recordings, credited in the game package, and set the game mixer to 48 kHz stereo.
+  Built and verified the compact arm64 DMG, launched its game in an isolated Debian VM,
+  matched all six installed files by SHA-256 and loaded and played each event with SDL's
+  dummy output. The four-round self-test and missing-file fallback passed. The updated
+  recordings still need the owner's listening feedback.
+- **Firefox scrolling**: a local text-and-graphics page in Debian 13 used the same
+  1332×871-point Firefox window on the same 2-vCPU guest in both modes. At 2× scale,
+  Firefox's timed `requestAnimationFrame` scroll ran at about 10 updates/s in Apps Mode
+  and 13–15 in Desktop. Apps Mode transferred 116–126 MB/s over the measurement interval.
+  At 1× scale the same-size window reached about 33 updates/s in both modes. These are
+  browser callback rates for this test page. The owner's display settings were kept.
+- **Audio after a pause**: the owner's installed build produced an opening click and then
+  went quiet. A 760 Hz diagnostic still reached the guest's playback monitor. Keep the
+  Mac hardware queue fed while the guest is silent and refill a small PCM buffer before
+  resuming playback. The owner heard both beeps through the buffered route and a game
+  explosion in the sound test. Reworked Craterline's firing, impact, bounce and landing
+  samples to carry more energy in the midrange.
+- **Linux playback and Craterline refresh** (`7d48aa5`, `5bf2c5e`, `b6bd146`): the
+  owner's Mac played a native tone but was silent on the VirtIO tone. A transient PipeWire
+  playback sink now sends stereo PCM through DeskVM's existing guest SSH session and plays
+  directly on the default Mac output. The owner heard the two-tone test. Verified Firefox
+  streaming to Mac Speakers on an isolated Debian VM, the running host Core Audio stream,
+  and on/off switching without a restart. Native playback was not checked on Ubuntu or Fedora.
+  Craterline samples pixel-art skies and draws the latest shot trail (V toggles it). A Mac
+  app window opened too large for the Linux work area could swallow clicks near the bottom.
+  Limit its initial size and pass clicks through after closing the crew name editor. Verified
+  a click from the active editor starts round one in the final Mac window, and all four
+  self-test rounds passed.
+- **DeskVM development preview** (`v0.1.1-dev.1`, `722e739`): published the ad hoc Apple silicon
+  DMG with the bundled Debian image. The release tag resolves to the build commit. Both uploaded
+  SHA-256 digests match the local files.
 - **Craterline arsenal and target ranges** (`5b73f8e`, `9e0f6d6`, `bea2161`): Comet dives at
   the apex, Echo Bell bursts twice, Faultline cuts a trench, and Prism Ward shields friendly
   crews. The selectable weapon chip displays the equipped icon and opens the Arsenal with E.
