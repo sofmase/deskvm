@@ -59,6 +59,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
   HUD controls from the active font and verify text in the guest as well as on the Mac.
 
+- **Shared Git metadata**: the primary `work/deskvm` folder contains the Git database
+  for the linked worktrees. Keep it in place when clearing test builds and VMs.
+
 - **VM creation on stock macOS**: Apple's LibreSSL `openssl passwd` lacks `-6`. Generate guest
   password hashes in Rust. SHA-crypt salts are limited to 16 encoded characters, so supply 12
   random bytes to the encoder before hashing.
@@ -456,7 +459,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   21 Rust tests. A separate test identity received a visible menu bar window. The
   installed app recorded a native menu-open event, but the owner still could not
   see its icon. Both Apple Menu Bar entries for DeskVM were on. Keep the owner's
-  display configuration while investigating stale test-app registrations.
+  display configuration. Unregistered inactive test apps, moved 51 confirmed
+  temporary app and VM copies to the Trash, and relaunched only the installed
+  copy. macOS still parked its status-item window outside the built-in display.
+  Use a separate bundle identifier in temporary menu bar tests and remove those
+  test registrations after the check.
 - **Compact DMG, opt-in Plasma and library Quick Launch** (`8ce22ff`): integrate the
   on-demand Debian template download with the latest bundled Craterline. Serialize
   access to the partial download and verify it before use. Keep standalone KWin
