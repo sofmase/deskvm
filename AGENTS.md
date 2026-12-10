@@ -380,6 +380,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Remove the broken default Discover launcher on minimal Plasma**.
 - `done (2026-12-11)` **Overview fits the library window without scrolling**.
 - `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
 - `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
@@ -561,6 +562,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Plasma default taskbar** (Dev 21): omit Discover from the stock pins on
+  Debian and Fedora when the application is absent. Preserve explicitly configured
+  pins and retain the preferred browser and file manager. Verified the startup
+  migration and custom pins in isolated Debian Plasma, and removed the broken pin
+  in the owner's running Fedora session without restarting Plasma. Corrected the
+  guest settings shell script and added a syntax regression check. All 22 Rust
+  tests passed.
 - **Overview layout** (Dev 20): fit the machine, usage and connection rows into the
   minimum 920×560 library window. Keep the Plasma action next to its status and retain
   the connection controls. Track the form's natural height separately so a height-only

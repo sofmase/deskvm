@@ -582,7 +582,7 @@ const ROSETTA_SELINUX_FIX: &str = r#"if [ -e /sys/fs/selinux/enforce ] && grep -
 fi
 "#;
 
-pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
+fn guest_settings_script(distro: &str) -> String {
     let script = format!(
         "if ! cmp -s /usr/local/sbin/deskvm-settings - <<'DESKVM_EOF'\n{s}DESKVM_EOF\nthen\n\
          sudo tee /usr/local/sbin/deskvm-settings >/dev/null <<'DESKVM_EOF'\n{s}DESKVM_EOF\n\
@@ -594,12 +594,57 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
         rosetta = ROSETTA_SELINUX_FIX,
     );
     let script = format!(
-        "{script}\n\
-         if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
-           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\n+           if systemctl --user is-active --quiet deskvm-coherence.service; then\n+             systemd-run --user --quiet --collect -p RuntimeMaxSec=5s /usr/local/bin/deskvm-display --once || true\n+           fi\nfi\n",
+        r#"{script}
+if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'
+{display}DESKVM_EOF
+then
+  sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'
+{display}DESKVM_EOF
+  if systemctl --user is-active --quiet deskvm-coherence.service; then
+    systemd-run --user --quiet --collect -p RuntimeMaxSec=5s /usr/local/bin/deskvm-display --once || true
+  fi
+fi
+"#,
         display = crate::DISPLAY_SCRIPT,
     );
-    ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
+    if matches!(distro, "debian" | "fedora") {
+        // Let Plasma apply this at its next login, or immediately if the panel is already running.
+        let launchers = include_str!("../guest/plasma-default-launchers.js");
+        format!(r#"{script}
+pin_fix=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/deskvm-default-launchers.js
+if ! cmp -s "$pin_fix" - <<'DESKVM_LAUNCHERS'
+{launchers}DESKVM_LAUNCHERS
+then
+  sudo -n install -D -m 644 /dev/stdin "$pin_fix" <<'DESKVM_LAUNCHERS' || exit $?
+{launchers}DESKVM_LAUNCHERS
+fi
+if busctl --user --timeout=3 status org.kde.plasmashell >/dev/null 2>&1; then
+  busctl --user --quiet --timeout=3 call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell \
+    evaluateScript s "$(cat "$pin_fix")" || true
+fi
+"#)
+    } else {
+        script
+    }
+}
+
+pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
+    ssh_run(cfg, &guest_settings_script(&cfg.distro), Duration::from_secs(15)).map(|_| ())
+}
+
+#[cfg(test)]
+mod guest_settings_tests {
+    #[test]
+    fn guest_settings_scripts_parse() {
+        for distro in ["debian", "fedora", "ubuntu"] {
+            let script = super::guest_settings_script(distro);
+            let output = std::process::Command::new("bash")
+                .args(["-n", "-c", &script])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{distro}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
 }
 
 /// One audio check per VM and running kernel. Recheck after a full VM stop.
