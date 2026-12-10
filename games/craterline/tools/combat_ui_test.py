@@ -111,6 +111,33 @@ class CombatFeedbackTest(unittest.TestCase):
         self.assertEqual(list(scene.shot_log),
                          [("pebble", attacker.player.name, "23 damage  ·  12 absorbed by shields")])
 
+    def test_rejoining_leader_keeps_shop_receipt_received_before_snapshot(self):
+        with patch.object(online.net, "Connection"):
+            host = online.Session(self.app, "TESTER", True, "Adam", me="a0")
+            leader = online.Session(self.app, "TESTER", False, "Blair", me="b1")
+        seats = ["a0", "b1", "c2"]
+        names = ["Adam", "Blair", "Casey"]
+        cfg = host.cfg | {"rounds": 2, "timer": 0}
+        host.new_match(seats, names, cfg)
+        leader.new_match(seats, names, cfg)
+        leader.match.round_no = 1
+        leader.round_started = 0
+        leader.shopped[1] = {
+            i: {"money": 500, "inv": {"pebble": 1}}
+            for i in (0, 1)
+        }
+        snapshot = leader.snapshot("a0")
+        host.here = {"b1", "c2"}
+        host.on_message({"t": "shopped", "from": "c2", "r": 1, "seat": 2,
+                         "money": 350, "inv": {"pebble": 1}})
+
+        host.welcomed(snapshot)
+        host.lead()
+
+        self.assertFalse(host.game.waiting)
+        self.assertEqual(host.round_started, 1)
+        self.assertEqual(host.match.players[2].money, 350)
+
 
 if __name__ == "__main__":
     unittest.main()

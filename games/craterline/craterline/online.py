@@ -684,7 +684,9 @@ class Session:
                 p.kind = self.cpu_kind()
         self.timeouts = {int(k): int(v) for k, v in msg["timeouts"].items()}
         self.idles = {tuple(k) for k in msg["idles"]}
-        self.shopped = {m.round_no: {int(s): v for s, v in msg["shopped"].items()}}
+        # Another crew's shop receipt can arrive before the leader's older snapshot.
+        receipts = self.shopped.get(m.round_no, {}) | {int(s): v for s, v in msg["shopped"].items()}
+        self.shopped = {m.round_no: receipts}
         self.want_back = set(msg["want"])
         self.round_started = int(msg["started"])
         self.pending_result = None

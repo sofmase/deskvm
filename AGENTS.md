@@ -74,14 +74,8 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · `codex/deskvm-main-integration` · integrate Dev 12 and completed Craterline fields
-  and combat UI changes · 2026-12-10 23:42 · build, test, and land on `main`.
-- Codex · `deskvm-menu-bar-fix` · menu bar registration in the release build, Craterline
-  Cloudflare relay · 2026-12-10 23:33 · not on `main` (merges cleanly).
-- MacBook Air session · `craterline-new-fields` · Craterline new fields, siege effects,
-  match rules, shot log; compact build · 2026-12-10 23:13 · not on `main`; conflicts in
-  `src/debian.rs`, `src/ops.rs`, `src/apps/status_panel.rs`, and it makes Plasma opt-in
-  again (see Open questions).
+- MacBook Air session · `craterline-new-fields` · smaller Debian image and on-demand
+  Quick Launch packages · 2026-12-10 · fresh-VM validation and template upload in progress.
 
 ### Owner decisions
 - **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
@@ -539,6 +533,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Integrate tested DeskVM session work** (`d31e683`, `d2b712d`): land the Dev 12 menu bar
+  and production relay with Craterline's maps, weapons, match rules, and shot log. Keep
+  `main`'s Debian desktop default, session recovery, RAM and CPU defaults, and power fixes.
+  Live testing found a rejoin snapshot could erase an already-received shop receipt and
+  stall the next round. Preserve current-round receipts and cover the race with a regression
+  test. Verified 21 Rust tests, 15 weapon tests, five combat UI tests, the game self-test,
+  six loopback scenarios, both Dev 12 hosting orders, and three live reconnects after the
+  fix. Checked the package and native menu in an isolated VM root. A guest launch was
+  outside this integration check. The on-demand Debian experiment is tracked in Working now.
 - **MacBook Air menu bar diagnosis** (`deskvm-menu-bar-fix`, ported from `8636d19`): register
   a square status item after AppKit finishes launching and keep Quick Launch progress in its
   panel. On macOS 26.6.2, `panel inspect` showed the installed item's window at `(0,-5)`
