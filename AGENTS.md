@@ -73,7 +73,10 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · One-shot guest execution and recovery verified in an isolated root. Retained sessions, Activity and handoff are in progress.
+
 ### Owner decisions
+- **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
 - **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
   x11 and don't want x11").
 - **Scope is Apps mode working perfectly**; new distros or features need his go ("apps mode
@@ -146,6 +149,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- A VZ restore failure can leave a damaged backend. Release the failed VM and its view on the main queue. Calling stop on a failed restore produced a macOS virtualization service crash on this test host.
 
 - **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
   HUD controls from the active font and verify text in the guest as well as on the Mac.
@@ -397,10 +402,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-10)` **Debian Quick Launch installs apps on demand**:
   boot the 408 MB base, open Terminal over SSH, and install the selected graphical app
   in the same guest. KDE Plasma requires its own install action.
-- `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
+- `in progress (2026-12-11)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
-  order in ROADMAP.md "Phase 3". Nothing built yet; next step is the fork experiment.
+  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Next: retained sessions with pairing and Activity.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
@@ -558,6 +563,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Disposable workspace tool and fork experiment** (`49242b4`). The Mac-side CLI and LangChain adapter run one command in a clean Debian guest over vsock. Two concurrent calls returned Linux aarch64, distinct invocation IDs, separate disk writes, separate stderr and the original exit statuses. Timed-out and missing commands cleaned up their disks. Checked 25 Rust tests. The same-identity warm copy retained the fixture PID and boot ID. VZ failed restore with a fresh machine identity. Keep independent workspaces on the disk path.
+- **Personal VM resume recovery** (`5b93a1d`). Failed restores preserve saved memory and defer a disk boot to a user choice. A live mismatched-identity fixture kept its saved-state checksum and its disk and EFI timestamps. The isolated library stayed responsive and then resumed a healthy VM with its original boot ID and in-memory marker. A filesystem test covered failed and successful preservation. The native recovery dialog buttons still need an end-to-end UI check.
 - **Debian desktop template** (Dev 18): ship the graphical session and Craterline's
   dependencies in the separately downloaded `debian-template-3` image (895,156,224 bytes).
   A new VM boots into the lightweight Wayland desktop. Quick Launch uses 4 CPUs and
