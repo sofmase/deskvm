@@ -27,7 +27,7 @@ def main():
                             quit_after=int(opt("--quit-after", "0")), timeout=float(opt("--timeout", "300")),
                             pid=opt("--id", None), timer=int(opt("--timer", "0")),
                             cut_after=int(opt("--cut-after", "0")), leave_after=int(opt("--leave-after", "0")),
-                            idle="--idle" in args, shots=opt("--shots", None)))
+                            idle="--idle" in args, shots=opt("--shots", None), cpu=int(opt("--cpu", "0"))))
     if "--make-icon" in args:
         import pygame
         from craterline.app import make_icon

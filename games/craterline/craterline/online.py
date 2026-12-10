@@ -57,9 +57,11 @@ from .battle import Match
 MAX_CREWS = 6
 ARSENAL_VERSION = 1
 FIELD_PACK_VERSION = 1
+DROP_IN_VERSION = 1
+CPU_PREFIX = "#cpu"
 RESULT_GRACE = 6.0      # seconds a replay may lag behind the shooter's result before we snap
 AIM_EVERY = 0.12
-CFG_KEYS = ("rounds", "style", "aim", "timer", "wrap")
+CFG_KEYS = ("rounds", "style", "aim", "timer", "wrap", "bots")
 DEFAULT_ROUNDS = 5
 TURN_TIMES = [20, 45, 90, 0]            # lobby choices, seconds (0: no limit)
 DEFAULT_TIMER = 45
@@ -194,9 +196,14 @@ class Session:
         self.error = None
         self.here = set()                # other ids the relay says are in the game
         self.peers = {}                  # id -> name, host and arsenal support from "hi"
-        self.cfg = {"rounds": DEFAULT_ROUNDS, "style": 0, "aim": 1, "timer": DEFAULT_TIMER, "wrap": 0}
+        self.cfg = {"rounds": DEFAULT_ROUNDS, "style": 0, "aim": 1, "timer": DEFAULT_TIMER, "wrap": 0, "bots": 1}
         self.seats = []
         self.names = []
+        self.human_order = []           # existing players keep leadership priority when a spectator joins
+        self.drop_in = False
+        self.bot_level = 2
+        self.watchers = {}               # connected spectators -> (name, earliest round, earliest turn)
+        self.shot_replay = None          # (round, turn, state before firing, shot message)
         self.match = None
         self.game = None                 # scenes.GameScene
         self.inbox = collections.deque()
@@ -285,8 +292,9 @@ class Session:
             self.check_sync()
         if self.status == "playing" and self.match is not None and not self.frozen():
             self.between_rounds()
+            self.send_spectators()
             self.lead()
-            if now - self.saved_t > SAVE_EVERY:
+            if self.my_seat() is not None and now - self.saved_t > SAVE_EVERY:
                 self.save()
 
     def on_message(self, msg):
@@ -306,17 +314,23 @@ class Session:
                     self.send_cfg()
             elif self.status in ("playing", "rejoining"):
                 self.ask_back()
+                if self.status == "playing" and self.my_seat() is None:
+                    self.send_hi()
         elif t == "_join":
             pid = msg["id"]
             self.here.add(pid)
+            self.watchers.pop(pid, None)
             if self.status == "lobby":
                 self.send_hi()
                 if self.hosting:
                     self.send_cfg()
-            elif self.status == "playing" and pid not in self.seats:
+            elif self.status == "playing" and pid not in self.seats and not self.drop_in:
                 self.send({"t": "busy", "to": pid})
-            elif self.status == "playing":
-                self.came_back(pid)
+            elif self.status == "playing" and pid in self.seats:
+                if self.my_seat() is not None:
+                    self.came_back(pid)
+                else:
+                    self.send({"t": "status", "sync": True, "has": False, "to": pid})
             elif self.status == "rejoining":
                 self.send({"t": "status", "sync": True, "has": False, "to": pid})
         elif t == "_leave":
@@ -324,6 +338,7 @@ class Session:
             self.here.discard(pid)
             self.syncing.pop(pid, None)
             self.status_wait.discard(pid)
+            self.watchers.pop(pid, None)
             was = self.peers.pop(pid, None)
             if self.status == "lobby" and was and was.get("host") and not self.hosting:
                 rest = sorted(i for i in self.here if i in self.peers)
@@ -339,11 +354,15 @@ class Session:
             if src:
                 self.peers[src] = {"name": str(msg.get("name", "?"))[:12], "host": bool(msg.get("host")),
                                    "arsenal": msg.get("arsenal") == ARSENAL_VERSION,
-                                   "field_pack": msg.get("field_pack") == FIELD_PACK_VERSION}
+                                   "field_pack": msg.get("field_pack") == FIELD_PACK_VERSION,
+                                   "drop_in": msg.get("drop_in") == DROP_IN_VERSION}
                 self.here.add(src)
                 if self.status == "playing" and src in self.seats and src not in self.syncing:
                     self.syncing[src] = False   # lost its link in the lobby and missed the start
                     self.drop(src, quiet=True)
+                elif self.status == "playing" and self.leader() == self.me and src not in self.seats:
+                    if not (self.drop_in and self.peers[src]["drop_in"]):
+                        self.send({"t": "busy", "to": src})
         elif t == "cfg":
             if self.status == "lobby" and src in self.peers and self.peers[src].get("host"):
                 for k in CFG_KEYS:
@@ -365,6 +384,8 @@ class Session:
             if self.status == "lobby":
                 if self.me in msg["seats"]:
                     self.begin(msg)
+                elif msg.get("drop_in") == DROP_IN_VERSION:
+                    self.send_hi()
                 else:
                     self.error = "The game started without you (it was full)."
                     self.status = "closed"
@@ -387,18 +408,37 @@ class Session:
                 self.syncing.pop(msg["to"], None)
                 if self.match is not None and msg["to"] in self.seats:
                     self.undrop(msg["to"])
+                elif self.drop_in and msg.get("watch") is not None and msg["to"] in self.here:
+                    self.watchers[msg["to"]] = tuple(msg["watch"])
         elif t == "active":
-            self.want_back.add(int(msg["seat"]))
+            if src in self.seats:
+                self.want_back.add(int(msg["seat"]))
         elif t == "shopped":
-            self.shopped.setdefault(int(msg["r"]), {})[int(msg["seat"])] = msg
-        elif t in ("round", "aim", "shot", "steer", "result", "idle", "seat"):
+            if not self.seats or src in self.seats:
+                self.shopped.setdefault(int(msg["r"]), {})[int(msg["seat"])] = msg
+        elif t in ("round", "aim", "shot", "steer", "result", "idle", "seat", "claim"):
             if self.status in ("playing", "rejoining"):
                 self.inbox.append(msg)
+            elif self.status == "lobby" and not self.hosting and t != "aim":
+                # A shot or result from a different socket can precede the live snapshot.
+                self.inbox.append(msg)
+                if len(self.inbox) > 128:
+                    self.inbox.popleft()
 
     # ---- lobby
     def send_hi(self):
         self.send({"t": "hi", "name": self.name, "host": self.hosting, "arsenal": ARSENAL_VERSION,
-                   "field_pack": FIELD_PACK_VERSION})
+                   "field_pack": FIELD_PACK_VERSION, "drop_in": DROP_IN_VERSION})
+
+    def supports_drop_in(self):
+        return all(pid == self.me or self.peers[pid]["drop_in"] for pid, _, _ in self.crews())
+
+    def bot_limit(self):
+        return max(0, MAX_CREWS - len(self.crews())) if self.supports_drop_in() else 0
+
+    def lobby_bots(self):
+        return [(CPU_PREFIX + str(i), "CPU %d" % i, False)
+                for i in range(1, self.lobby_cfg()["bots"] + 1)]
 
     def supports_field_pack(self):
         return all(pid == self.me or self.peers[pid].get("field_pack", False)
@@ -409,6 +449,7 @@ class Session:
 
     def lobby_cfg(self):
         cfg = dict(self.cfg)
+        cfg["bots"] = max(0, min(cfg["bots"], self.bot_limit()))
         if not self.supports_field_pack():
             if cfg["style"] > len(CLASSIC_STYLE_NAMES):
                 cfg["style"] = 0
@@ -418,6 +459,7 @@ class Session:
 
     def send_cfg(self):
         msg = {"t": "cfg", **self.lobby_cfg()}
+        msg["bots"] = self.cfg["bots"]  # each lobby clamps the preference to its current open spaces
         # An older client may join after the host has selected a new map. Its style field
         # must still point into the original menu, even during the lobby.
         if msg["style"] > len(CLASSIC_STYLE_NAMES):
@@ -431,7 +473,7 @@ class Session:
             self.send_cfg()
 
     def can_start(self):
-        return self.hosting and self.status == "lobby" and 2 <= len(self.crews()) <= MAX_CREWS
+        return self.hosting and self.status == "lobby" and 2 <= len(self.crews()) + len(self.lobby_bots()) <= MAX_CREWS
 
     def start(self):
         if not self.can_start():
@@ -442,6 +484,12 @@ class Session:
             msg["arsenal"] = ARSENAL_VERSION
         if msg.get("arsenal") and self.supports_field_pack():
             msg["field_pack"] = FIELD_PACK_VERSION
+        if self.supports_drop_in():
+            bots = self.lobby_bots()
+            msg["drop_in"] = DROP_IN_VERSION
+            msg["cpu_level"] = self.cpu_kind()
+            msg["seats"].extend(pid for pid, _, _ in bots)
+            msg["names"].extend(name for _, name, _ in bots)
         self.send(msg)
         self.begin(msg)
         return True
@@ -450,7 +498,11 @@ class Session:
         self.seats = list(seats)
         self.names = list(names)
         self.cfg = {k: int(cfg.get(k, 0)) for k in CFG_KEYS}
-        specs = [(names[i], PLAYER_COLORS[i % len(PLAYER_COLORS)][0], 0) for i in range(len(self.seats))]
+        self.drop_in = cfg.get("drop_in") == DROP_IN_VERSION
+        self.bot_level = max(1, min(3, int(cfg.get("cpu_level", 2))))
+        self.human_order = [pid for pid in self.seats if not self.cpu_seat(pid)]
+        specs = [(name, PLAYER_COLORS[i % len(PLAYER_COLORS)][0], self.bot_level if self.cpu_seat(pid) else 0)
+                 for i, (pid, name) in enumerate(zip(self.seats, self.names))]
         field_pack = cfg.get("field_pack") == FIELD_PACK_VERSION
         styles = STYLE_NAMES if field_pack else CLASSIC_STYLE_NAMES
         index = self.cfg["style"]
@@ -467,6 +519,7 @@ class Session:
 
     def begin(self, msg):
         from . import scenes
+        self.inbox.clear()
         self.new_match(msg["seats"], msg["names"], msg)
         self.status = "playing"
         self.save()
@@ -477,23 +530,24 @@ class Session:
         self.app.goto(self.game)
 
     # ---- who plays what
+    def cpu_seat(self, pid):
+        return self.drop_in and pid.startswith(CPU_PREFIX)
+
     def my_seat(self):
-        return self.seats.index(self.me)
+        return self.seats.index(self.me) if self.me in self.seats else None
 
     def my_player(self):
-        return self.match.players[self.my_seat()] if self.match is not None else None
+        seat = self.my_seat()
+        return self.match.players[seat] if self.match is not None and seat is not None else None
 
     def live(self):
         """Seated players who are connected and have the game (not waiting for a snapshot)."""
-        ids = [i for i in self.here if i in self.seats and i not in self.syncing]
-        if self.me not in self.syncing and not self.reconnecting:
-            ids.append(self.me)
-        return ids
+        connected = self.here | ({self.me} if not self.reconnecting else set())
+        return [pid for pid in self.human_order if pid in connected and pid not in self.syncing]
 
     def leader(self):
-        """The live player with the lowest id runs the computer seats, starts rounds, hands out snapshots."""
-        ids = self.live()
-        return min(ids) if ids else None
+        """The first live human seat runs CPUs, starts rounds and hands out snapshots."""
+        return next(iter(self.live()), None)
 
     def frozen(self):
         """Our link is down or we wait for a snapshot: this machine's game must not move."""
@@ -507,7 +561,7 @@ class Session:
                 and (self.match.round_no, b.turns, player.idx) in self.idles)
 
     def computer_plays(self, player):
-        return player.dropped or player.away or self.yielded(player)
+        return self.cpu_seat(player.peer) or player.dropped or player.away or self.yielded(player)
 
     def control(self, player):
         """'human' (this machine's player), 'ai' (computer, run here) or 'remote'."""
@@ -525,7 +579,7 @@ class Session:
     def drop(self, pid, quiet=False):
         i = self.seats.index(pid)
         p = self.match.players[i]
-        if p.dropped:
+        if p.dropped or self.cpu_seat(pid):
             return
         p.dropped = True
         p.kind = self.cpu_kind()
@@ -584,7 +638,7 @@ class Session:
 
     def ask_back(self):
         """(Re)connected to a running game: ask for the game and learn who has it."""
-        has = self.match is not None
+        has = self.my_seat() is not None
         self.syncing = {self.me: has}
         self.status_wait = set(self.here)
         self.status_until = time.monotonic() + STATUS_WAIT
@@ -614,9 +668,9 @@ class Session:
         live = [i for i in self.here if i not in self.syncing and (not self.seats or i in self.seats)]
         if live:
             return                      # the live leader sends it at the next turn
-        has = self.match is not None
+        has = self.my_seat() is not None
         rivals = [i for i, h in self.syncing.items() if i != self.me and i in self.here and h is not False]
-        if has and all(self.me < i for i in rivals):
+        if has and self.me == next(pid for pid in self.human_order if pid == self.me or pid in rivals):
             self.self_sync()
         elif not has and not rivals:
             store.clear_online()
@@ -636,20 +690,22 @@ class Session:
         self.note("selfsync", self.match.round_no, b.turns if b is not None else -1)
         self.app.toast("Back online", "The game goes on from your screen.")
 
-    def snapshot(self, pid):
-        """Everything a returning player needs, taken at a turn boundary or between rounds."""
+    def snapshot(self, pid, replay=None):
+        """Everything a returning player or spectator needs to reconstruct the game."""
         m = self.match
         g = self.game
         b = g.battle if g is not None else None
         r = m.round_no
         battle = None
         if self.round_started == r and b is not None and self.round_info is not None:
-            battle = dict(self.round_info, n=b.turns, state=capture(b))
+            battle = dict(self.round_info, n=b.turns, state=replay[2] if replay else capture(b))
         flags = ["" if p.peer == pid else ("d" if p.dropped else "") + ("a" if p.away else "")
                  for p in m.players]
         cfg = self.cfg | ({"arsenal": ARSENAL_VERSION} if m.extended_arsenal else {})
         if m.field_pack:
             cfg["field_pack"] = FIELD_PACK_VERSION
+        if self.drop_in:
+            cfg.update(drop_in=DROP_IN_VERSION, cpu_level=self.bot_level)
         return {"t": "welcome", "to": pid, "seats": self.seats, "names": self.names, "cfg": cfg,
                 "round": r, "started": self.round_started, "history": [list(h) for h in m.history],
                 "players": [player_state(p) for p in m.players], "flags": flags,
@@ -657,13 +713,77 @@ class Session:
                 "idles": [list(k) for k in self.idles if k[0] == r],
                 "shopped": {str(s): v for s, v in self.shopped.get(r, {}).items()},
                 "syncing": [i for i in self.syncing if i != pid], "want": sorted(self.want_back),
-                "battle": battle}
+                "battle": battle, "watchers": self.watchers, "human_order": self.human_order}
+
+    def send_spectators(self):
+        if not self.drop_in or self.leader() != self.me:
+            return
+        pending = [pid for pid, peer in self.peers.items() if peer["drop_in"] and pid in self.here
+                   and pid not in self.seats and pid not in self.watchers]
+        if not pending:
+            return
+        r = self.match.round_no
+        b = self.game.battle
+        active = b is not None and self.round_started == r
+        if active and b.phase == "over":
+            return  # the scoreboard is already being resolved; send the next round's state
+        replay = None
+        if active and b.phase != "aim":
+            if self.shot_replay is None or self.shot_replay[:2] != (r, b.turns):
+                return
+            replay = self.shot_replay
+        for pid in pending:
+            watch = (self.peers[pid]["name"], r, b.turns + 1 if active else 0)
+            self.watchers[pid] = watch
+            msg = self.snapshot(pid, replay)
+            msg["watch"] = watch
+            if replay is not None:
+                msg["replay"] = replay[3]
+            self.send(msg)
+            self.syncing.pop(pid, None)
+            self.note("spectator", pid, r, b.turns if active else -1)
+
+    def claim_spectators(self, b):
+        """Promote spectators in arrival order, using a live CPU tank at a turn boundary."""
+        r, n = self.match.round_no, b.turns
+        first = b.cur.player.idx
+        free = [t.player.idx for t in b.tanks[first:] + b.tanks[:first]
+                if t.alive and self.cpu_seat(t.player.peer)]
+        for pid, (name, ready_round, ready_turn) in list(self.watchers.items()):
+            if not free:
+                break
+            if pid not in self.here or (r, n) < (ready_round, ready_turn):
+                continue
+            msg = {"t": "claim", "r": r, "n": n, "seat": free.pop(0), "id": pid, "name": name}
+            self.send(msg)
+            self.claim_seat(msg)
+
+    def claim_seat(self, msg):
+        seat, pid = int(msg["seat"]), msg["id"]
+        if not self.cpu_seat(self.seats[seat]) or pid in self.seats:
+            return
+        p = self.match.players[seat]
+        self.seats[seat] = p.peer = pid
+        self.human_order.append(pid)
+        self.names[seat] = p.name = str(msg["name"])[:12]
+        p.kind = 0
+        p.remote = pid != self.me
+        self.watchers.pop(pid, None)
+        self.syncing.pop(pid, None)
+        self.note("claim", pid, int(msg["r"]), int(msg["n"]), seat)
+        if pid == self.me:
+            self.save()
+            self.app.toast("You're in", "Your tank is ready for its next turn.")
+        elif pid not in self.here:
+            self.drop(pid, quiet=True)
 
     def send_welcomes(self):
         m = self.match
         b = self.game.battle if self.game is not None else None
         for pid in sorted(i for i in self.syncing if i in self.here and i in self.seats):
-            if m.field_pack and self.peers.get(pid, {}).get("field_pack") is False:
+            peer = self.peers.get(pid, {})
+            if (m.field_pack and peer.get("field_pack") is False
+                    or self.drop_in and peer.get("drop_in") is False):
                 self.send({"t": "busy", "to": pid})
                 self.syncing.pop(pid, None)
                 continue
@@ -681,6 +801,8 @@ class Session:
         self.status_wait.clear()
         self.reconnecting = False
         m = self.new_match(msg["seats"], msg["names"], msg["cfg"])
+        self.human_order = msg.get("human_order", self.human_order)
+        self.watchers = {pid: tuple(info) for pid, info in msg.get("watchers", {}).items()}
         m.round_no = int(msg["round"])
         m.history = [tuple(h) for h in msg["history"]]
         for p, ps, f in zip(m.players, msg["players"], msg["flags"]):
@@ -697,9 +819,12 @@ class Session:
         self.want_back = set(msg["want"])
         self.round_started = int(msg["started"])
         self.pending_result = None
+        self.shot_replay = None
         self.clock_key = None
         self.status = "playing"
-        self.save()
+        spectator = self.my_seat() is None
+        if not spectator:
+            self.save()
         g = scenes.GameScene(self.app, m, online=self)
         self.game = g
         bs = msg["battle"]
@@ -708,16 +833,24 @@ class Session:
             g.start_round(style=bs["style"], tod=bs["tod"], weather=bs["weather"], seed=int(bs["seed"]))
             apply_state(g.battle, bs["state"])
             g.battle.turns = int(bs["n"])
+            replay = msg.get("replay")
+            if replay:
+                self.inbox = collections.deque(event for event in self.inbox
+                                               if event["t"] != "shot" or self.turn_of(event, g.battle) != 0)
+                self.inbox.appendleft(replay)
             self.app.goto(g)
             self.note("welcome", self.me, m.round_no, int(bs["n"]), digest(g.battle))
         else:
             self.note("welcome", self.me, m.round_no, -1, None)
-            if m.round_no == 0 or self.my_seat() in self.shopped[m.round_no]:
+            if spectator or m.round_no == 0 or self.my_seat() in self.shopped[m.round_no]:
                 self.app.goto(g)
             else:
                 self.shop_started()
                 self.app.goto(scenes.ShopScene(self.app, m, [self.my_player()], g))
-        self.app.toast("You're back", "Your crew is yours again.")
+        if not spectator:
+            self.app.toast("You're back", "Your crew is yours again.")
+        else:
+            self.note("watching", m.round_no, int(bs["n"]) if bs else -1, bool(msg.get("replay")))
 
     # ---- rounds
     def between_rounds(self):
@@ -748,7 +881,7 @@ class Session:
         for i, p in enumerate(m.players):
             if r > 0 and i in done:
                 set_player(p, done[i])
-            elif r > 0 and (p.dropped or p.away):
+            elif r > 0 and (p.dropped or p.away or self.cpu_seat(p.peer)):
                 ai.shop(p, self.rng)
         g = self.game
         styles = STYLE_NAMES if m.field_pack else CLASSIC_STYLE_NAMES
@@ -910,6 +1043,7 @@ class Session:
             return
         if (self.leader() == self.me and self.pending_result is None and not self.inbox
                 and self.round_started == m.round_no):
+            self.claim_spectators(b)
             self.send_welcomes()            # a turn boundary: hand the game to returning players
             self.return_seats(b.turns)
         self.tick_clock(b)
@@ -933,6 +1067,8 @@ class Session:
         t = msg["t"]
         m = self.match
         b = g.battle
+        if msg.get("from") not in self.seats:
+            return "drop"
         if t == "round":
             r = int(msg["r"])
             if r < m.round_no or r <= self.round_started:
@@ -954,6 +1090,11 @@ class Session:
         if b is None or g.waiting or int(msg["r"]) > m.round_no:
             return "wait" if int(msg["r"]) >= m.round_no else "drop"
         when = self.turn_of(msg, b)
+        if t == "claim":
+            if when > 0:
+                return "wait"
+            self.claim_seat(msg)
+            return "done"
         if t in ("idle", "seat"):           # these count even when we are past that turn
             if when > 0:
                 return "wait"
@@ -977,6 +1118,8 @@ class Session:
             set_player(b.cur.player, msg["player"])
             if msg.get("from") == self.seats[seat]:
                 self.timeouts[seat] = 0     # the player fired: no longer idle
+            if self.drop_in:
+                self.shot_replay = (m.round_no, b.turns, capture(b), msg)
             self.note("shot", m.round_no, b.turns, seat, msg.get("from"))
             self.replaying = True
             try:
@@ -1003,8 +1146,11 @@ class Session:
         if self.replaying or self.control(t.player) == "remote":
             return
         seat = b.tanks.index(t)
-        self.send({"t": "shot", "r": self.match.round_no, "n": b.turns, "seat": seat,
-                   "tank": tank_state(t), "player": player_state(t.player)})
+        shot = {"t": "shot", "r": self.match.round_no, "n": b.turns, "seat": seat,
+                "tank": tank_state(t), "player": player_state(t.player)}
+        if self.drop_in:
+            self.shot_replay = (self.match.round_no, b.turns, capture(b), shot)
+        self.send(shot)
         if t.player.peer == self.me and not self.computer_plays(t.player):
             self.timeouts[seat] = 0
         self.note("shot", self.match.round_no, b.turns, seat, self.me)

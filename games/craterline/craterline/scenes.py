@@ -1077,8 +1077,11 @@ class GameScene:
             self.app.goto(ScoreScene(self.app, m))
             return
         if self.online is not None:     # shop on your own screen; the leader starts the round
-            self.online.shop_started()
-            self.app.goto(ShopScene(self.app, m, [m.players[self.online.my_seat()]], self))
+            me = self.online.my_player()
+            self.waiting = me is None
+            if me is not None:
+                self.online.shop_started()
+                self.app.goto(ShopScene(self.app, m, [me], self))
             return
         for p in m.players:
             if p.is_ai:
@@ -1180,6 +1183,16 @@ class GameScene:
                     bold=True, anchor="midtop")
             ui.text(dst, "Press any key or click to take it back.", (r.centerx, r.y + 38), 15, INK, anchor="midtop")
 
+    def draw_spectator(self, dst):
+        s = self.online
+        available = any(s.cpu_seat(pid) for pid in s.seats)
+        detail = "You'll take over a CPU tank when one is ready." if available else "All tanks are occupied."
+        r = pygame.Rect(0, 0, 500, 62)
+        r.midbottom = (W // 2, H - 14)
+        ui.panel(dst, r, PANEL, ACCENT, 12, 2)
+        ui.text(dst, "Spectating", (r.centerx, r.y + 9), 19, ACCENT, bold=True, anchor="midtop")
+        ui.text(dst, detail, (r.centerx, r.y + 36), 15, INK, anchor="midtop")
+
     def draw_waiting(self, dst):
         b = self.battle
         note = self.online_note()
@@ -1203,6 +1216,8 @@ class GameScene:
         ui.panel(dst, r, PANEL, ACCENT_DK, 12, 2)
         ui.text(dst, title, (r.centerx, r.y + 18), 30, INK, anchor="midtop", serif=True)
         ui.text(dst, who, (r.centerx, r.y + 70), 16, INK_DIM, anchor="midtop")
+        if self.online is not None and self.online.my_seat() is None and not note:
+            self.draw_spectator(dst)
         if self.pause:
             self.pause.draw(dst)
 
@@ -1260,7 +1275,9 @@ class GameScene:
             if left is not None:
                 self.draw_clock(dst, left, b.cur.player)
             me = self.online.my_player()
-            if me is not None and me.away and not self.online.frozen():
+            if me is None and not self.online.frozen():
+                self.draw_spectator(dst)
+            elif me is not None and me.away and not self.online.frozen():
                 self.draw_away(dst)
             note = self.online_note()
             if note:
@@ -2004,6 +2021,8 @@ class OnlineScene:
         rows = ["rounds", "style", "aim", "timer"]
         if self.session.supports_field_pack():
             rows.append("wrap")
+        if self.session.supports_drop_in():
+            rows.insert(0, "bots")
         return rows
 
     def lobby_rows(self):
@@ -2017,6 +2036,8 @@ class OnlineScene:
             opts = online.TURN_TIMES
             i = opts.index(c["timer"]) if c["timer"] in opts else 1
             s.set_cfg(timer=opts[(i + d) % len(opts)])
+        elif key == "bots":
+            s.set_cfg(bots=max(0, min(s.bot_limit(), c["bots"] + d)))
         elif key == "rounds":
             s.set_cfg(rounds=max(0 if s.supports_field_pack() else 1, c["rounds"] + d))
         elif key == "style":
@@ -2234,7 +2255,8 @@ class OnlineScene:
         rows = self.lobby_rows()
         self.lfocus = min(self.lfocus, len(rows) - 1)
         ui.text(dst, "Lobby", (90, 36), 42, INK, serif=True)
-        ui.text(dst, "Everyone in this game sees this screen.", (92, 94), 16, INK_DIM)
+        subtitle = "Share the room code and start when you're ready." if s.hosting else "Room %s" % s.code
+        ui.text(dst, subtitle, (92, 94), 16, INK_DIM)
         cr = pygame.Rect(90, 136, 520, 150)
         ui.panel(dst, cr, PANEL, ACCENT_DK, 12, 2)
         ui.text(dst, "GAME CODE", (cr.x + 20, cr.y + 16), 13, ACCENT, bold=True)
@@ -2246,17 +2268,19 @@ class OnlineScene:
         style = styles[c["style"] - 1] if 0 < c["style"] <= len(styles) else "Random"
         vals = {"rounds": ("Rounds", str(c["rounds"]) if c["rounds"] else "Endless"), "style": ("Ground", style),
                 "aim": ("Aim help", AIM_HELP[c["aim"]]), "timer": ("Turn time", online.timer_label(c["timer"])),
-                "wrap": ("Screen edges", "Wrap" if c["wrap"] else "Open")}
-        crews = s.crews()
+                "wrap": ("Screen edges", "Wrap" if c["wrap"] else "Open"), "bots": ("CPU opponents", str(c["bots"]))}
+        crews = s.crews() + s.lobby_bots()
         options = self.lobby_options()
         if s.hosting:
             for i, key in enumerate(options):
                 stepper(dst, mouse, self.rows, i, rows[self.lfocus] == key, vals[key][0], vals[key][1],
                         300 + i * 56, w=520)
             if len(crews) < 2:
-                note = "Waiting for others to join…"
+                note = "Add a CPU opponent or invite a player." if "bots" in options else "Waiting for others to join…"
             elif len(crews) > online.MAX_CREWS:
                 note = "Six crews at most: someone has to leave."
+            elif c["bots"]:
+                note = "Players can join midgame and take over a CPU tank."
             else:
                 note = "Start when everyone is in."
             ui.text(dst, note, (100, 310 + len(options) * 56), 15, INK_DIM)
@@ -2285,6 +2309,8 @@ class OnlineScene:
                 tags.append("you")
             if host:
                 tags.append("host")
+            if pid.startswith(online.CPU_PREFIX):
+                tags.append("computer")
             if tags:
                 ui.text(dst, " · ".join(tags), (pr.right - 20, y + 16), 14, INK_DIM, bold=True, anchor="topright")
         # buttons

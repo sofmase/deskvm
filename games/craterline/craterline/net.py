@@ -196,8 +196,10 @@ class Connection:
             except queue.Empty:
                 return out
 
-    def close(self):
+    def close(self, wait=0.0):
         self._stop.set()
+        if wait:
+            self._thread.join(wait)
 
     def cut(self):
         """Tests: drop the TCP link without a goodbye, like a network blip."""
@@ -283,7 +285,8 @@ class Connection:
         last_in = last_ping = time.monotonic()
         if self._pending:
             self._deliver(parser.feed(self._pending), sock)
-        while not self._stop.is_set():
+        while True:
+            closing = self._stop.is_set()
             while True:
                 try:
                     data = self.outbox.get_nowait()
@@ -291,6 +294,9 @@ class Connection:
                     break
                 sock.sendall(encode_frame(OP_TEXT, data, True))
                 self.sent += 1
+            # A match can finish with its last result still in the outbox.
+            if closing:
+                break
             now = time.monotonic()
             if now - last_ping > PING_EVERY:
                 sock.sendall(encode_frame(OP_TEXT, "ping", True))

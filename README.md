@@ -123,6 +123,12 @@ Choose **Endless** below one round or set any finite round count in **New Game**
 edges** to **Wrap** to have airborne shells cross between the left and right edges. Multiplayer
 lobbies offer those rules when everyone is on a compatible version.
 
+In **Play Online → Host**, set **CPU opponents** and start whenever you're ready. It defaults
+to one opponent so you can start as soon as the room opens. A player joining midmatch with
+the room code watches the current turn, then takes over an available CPU tank at a turn
+boundary. If every tank belongs to a player, newcomers can still watch. Use the same
+current version for CPU opponents and midmatch joins.
+
 ### Guest audio
 
 DeskVM plays the Linux desktop's audio on the Mac's current output device. In the guest this
