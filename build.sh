@@ -33,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>deskvm</string>
   <key>CFBundleDisplayName</key><string>deskvm</string>
-  <key>CFBundleIdentifier</key><string>io.github.sofmase.deskvm</string>
+  <key>CFBundleIdentifier</key><string>io.github.sofmase.deskvm.identity-preview</string>
   <key>CFBundleExecutable</key><string>deskvm</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
