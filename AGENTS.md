@@ -371,6 +371,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Google Chrome Quick Launch**: install official Chrome Stable for
+  ARM64 in the Debian guest on first selection and reuse it on subsequent opens.
 - `done (2026-12-11)` **Craterline tank destruction**: three distinct animated blast
   patterns with earth, metal, sparks, and smoke. Online results show missing wreck effects
   once even when the local replay misses an elimination.
@@ -541,6 +543,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Google Chrome on demand** (`fddebee`): add the Chrome shortcut to the status menu,
+  Library and CLI. On a clean Debian VM, APT verified Google's repository and installed
+  the ARM64 package. Chrome's first-run terms dialog requires `qt6-wayland` under KWin.
+  With it installed, the dialog rendered in a Mac window and reopened without running APT.
+  Verified all 21 Rust tests and an Apple silicon DMG. Browser use after accepting Google's
+  terms was outside this check.
 - **Craterline destruction and release workflow**: the original Scorched Earth developer's
   FAQ documents multiple ways to die in releases 1.1 and 1.2. Add original rupture, fountain,
   and staggered blast effects with palette-sampled dirt and rotating fragments. The existing
