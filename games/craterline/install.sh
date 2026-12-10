@@ -6,9 +6,10 @@ DEST=/opt/craterline
 USER_NAME=${1:-${SUDO_USER:-$(id -un)}}
 
 rm -rf "$DEST"
-mkdir -p "$DEST/craterline"
+mkdir -p "$DEST/craterline/sfx"
 install -m 644 "$SRC/main.py" "$DEST/main.py"
 install -m 644 "$SRC"/craterline/*.py "$DEST/craterline/"
+install -m 644 "$SRC"/craterline/sfx/*.wav "$SRC/craterline/sfx/CREDITS.md" "$DEST/craterline/sfx/"
 python3 -m compileall -q "$DEST" || true
 
 cat > /usr/local/bin/craterline <<'SH'

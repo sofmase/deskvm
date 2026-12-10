@@ -5,7 +5,7 @@
 //! and close requests back. Wire protocol v1 is in docs/SEAMLESS-APPS.md.
 
 use super::*;
-use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
+use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFDictionary, CFString};
@@ -16,6 +16,8 @@ use objc2_io_surface::{
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::fd::FromRawFd;
+
+mod status_panel;
 
 pub(crate) const PORT: u32 = 7100;
 const VERSION: u32 = 2;
@@ -387,6 +389,13 @@ fn on_main(conn: u64, msg: Msg) {
                 }
             }
             Msg::New { id, w, h, title, app_id, parent, x, y, kind } => {
+                // KWin can report the Debian layer-shell desktop chrome as ordinary windows.
+                // Keep it in the guest display, including on older guest helpers.
+                if [title.as_str(), app_id.as_str()].iter().any(|name| {
+                    matches!(*name, "waybar" | "swaybg" | "fuzzel")
+                }) && Config::load(&c.vm).is_ok_and(|cfg| cfg.distro == "debian") {
+                    return;
+                }
                 let view = AppView::new(&c.vm, id, c.tx.clone(), mtm);
                 let parent = c.windows.get(&parent).map(|p| p.window().retain());
                 let nth = c.windows.values().filter(|v| v.window().parentWindow().is_none()).count();
@@ -906,6 +915,10 @@ impl AppView {
         let asked = (w, h);
         let (w, h) = if parent.is_some() {
             (w.max(1) as f64, h.max(1) as f64)
+        } else if (title == "Craterline" || app_id == "craterline") && (w > 960 || h > 600) {
+            // SDL can open a scaled window larger than the guest work area, where
+            // the compositor cannot deliver input to its bottom edge.
+            (960.0, 600.0)
         } else if w < 480 && h < 360 {
             let vis = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size).unwrap_or(NSSize::new(1440.0, 900.0));
             ((vis.width * 0.75).min(1280.0), (vis.height * 0.8).min(860.0))
@@ -949,7 +962,9 @@ impl AppView {
         unsafe {
             let layer: *mut AnyObject = msg_send![self, layer];
             if let Some(layer) = layer.as_ref() {
-                let gravity = ns("topLeft");
+                // The guest buffer can be 1× on a Retina Mac, or smaller while a resize settles.
+                // Each frame represents the whole client, so map it to the whole content view.
+                let gravity = ns("resize");
                 let _: () = msg_send![layer, setContentsGravity: &*gravity];
                 let _: () = msg_send![layer, setContentsScale: window.backingScaleFactor()];
             }
@@ -1362,6 +1377,13 @@ pub(crate) fn connected(name: &str) -> bool {
     STATE.with(|s| s.borrow().by_vm.contains_key(name))
 }
 
+pub(crate) fn ready_for_quick_launch(name: &str) -> bool {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|id| s.conns.get(id)).is_some_and(|c| c.version >= 2)
+    })
+}
+
 /// Test hook: move the guest pointer to (x, y) points in app window `id`, as a mouse move would.
 pub(crate) fn test_pointer(name: &str, id: u32, x: f64, y: f64) -> String {
     STATE.with(|s| {
@@ -1459,6 +1481,7 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 #[derive(Clone)]
 enum Action {
     Launch(String, String),
+    Quick(debian::App, Option<String>),
     Mode(String, bool),
     Refresh(String),
     Start(String),
@@ -1466,12 +1489,13 @@ enum Action {
     Show(String),
     Library,
     Login,
+    InstallCli,
     Autostart(String),
 }
 
 thread_local! {
     static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
-    static MENUS: RefCell<Option<(Retained<AppsMenu>, Retained<NSStatusItem>)>> = const { RefCell::new(None) };
+    static MENU: OnceCell<Retained<AppsMenu>> = const { OnceCell::new() };
 }
 
 define_class!(
@@ -1495,63 +1519,83 @@ define_class!(
             let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
             let tag = item.tag();
             let action = ACTIONS.with(|a| a.borrow().get(tag as usize).cloned());
-            match action {
-                Some(Action::Launch(vm, cmd)) => {
-                    launch(&vm, &cmd);
-                }
-                Some(Action::Mode(vm, on)) => set_mode(&vm, on, self.mtm()),
-                Some(Action::Refresh(vm)) => {
-                    INSTALLED.lock().unwrap().remove(&vm);
-                    refresh_installed(&vm);
-                }
-                Some(Action::Start(vm)) => {
-                    MANAGER.with(|m| {
-                        if let Some(m) = m.get() {
-                            m.start_vm(&vm);
-                        }
-                    });
-                }
-                Some(Action::Stop(vm)) => {
-                    let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
-                    if let Some(w) = w {
-                        w.request_stop();
-                    }
-                }
-                Some(Action::Show(vm)) => {
-                    let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
-                    if let Some(w) = w {
-                        if w.apps_mode() {
-                            set_mode(&vm, false, self.mtm());
-                        } else {
-                            w.window().makeKeyAndOrderFront(None);
-                            NSApplication::sharedApplication(self.mtm()).activate();
-                        }
-                    }
-                }
-                Some(Action::Login) => {
-                    if let Err(e) = login::set(!login::enabled()) {
-                        let alert = NSAlert::new(self.mtm());
-                        alert.setMessageText(&ns("Could not change Open at login"));
-                        alert.setInformativeText(&ns(&e));
-                        alert.runModal();
-                    }
-                }
-                Some(Action::Autostart(vm)) => {
-                    let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);
-                    let _ = login::set_autostart(&vm, !on);
-                }
-                Some(Action::Library) => {
-                    MANAGER.with(|m| {
-                        if let Some(m) = m.get() {
-                            m.show_library();
-                        }
-                    });
-                }
-                None => {}
+            if let Some(action) = action {
+                perform_action(action, self.mtm());
             }
         }
     }
 );
+
+fn perform_action(action: Action, mtm: MainThreadMarker) {
+    match action {
+        Action::Launch(vm, cmd) => {
+            launch(&vm, &cmd);
+        }
+        Action::Quick(app, vm) => MANAGER.with(|m| {
+            if let Some(m) = m.get() {
+                m.open_quick_app_from_menu(app, vm.as_deref());
+            }
+        }),
+        Action::Mode(vm, on) => set_mode(&vm, on, mtm),
+        Action::Refresh(vm) => {
+            INSTALLED.lock().unwrap().remove(&vm);
+            refresh_installed(&vm);
+        }
+        Action::Start(vm) => {
+            MANAGER.with(|m| {
+                if let Some(m) = m.get() {
+                    m.start_vm(&vm);
+                }
+            });
+        }
+        Action::Stop(vm) => {
+            let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+            if let Some(w) = w {
+                w.request_stop();
+            }
+        }
+        Action::Show(vm) => {
+            let w = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned()));
+            if let Some(w) = w {
+                if w.apps_mode() {
+                    set_mode(&vm, false, mtm);
+                } else {
+                    w.window().makeKeyAndOrderFront(None);
+                    NSApplication::sharedApplication(mtm).activate();
+                }
+            }
+        }
+        Action::Login => {
+            if let Err(e) = login::set(!login::enabled()) {
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&ns("Could not change Open at login"));
+                alert.setInformativeText(&ns(&e));
+                alert.runModal();
+            }
+        }
+        Action::InstallCli => {
+            let (title, text) = match cli::install() {
+                Ok(text) => ("Terminal command installed", text),
+                Err(error) => ("Could not install the Terminal command", error),
+            };
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&ns(title));
+            alert.setInformativeText(&ns(&text));
+            alert.runModal();
+        }
+        Action::Autostart(vm) => {
+            let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);
+            let _ = login::set_autostart(&vm, !on);
+        }
+        Action::Library => {
+            MANAGER.with(|m| {
+                if let Some(m) = m.get() {
+                    m.show_library();
+                }
+            });
+        }
+    }
+}
 
 impl AppsMenu {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -1590,6 +1634,15 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
+        let quick = self.item(menu, "Quick Launch", None);
+        quick.setEnabled(true);
+        let shortcuts = NSMenu::new(mtm);
+        shortcuts.setAutoenablesItems(false);
+        for app in [debian::App::Firefox, debian::App::Terminal, debian::App::Craterline] {
+            self.item(&shortcuts, app.name(), Some(Action::Quick(app, None)));
+        }
+        quick.setSubmenu(Some(&shortcuts));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Every VM: running ones with their mode and programs, stopped ones with Start.
         let running: HashMap<String, bool> = MANAGER.with(|m| {
             let Some(m) = m.get() else { return HashMap::new() };
@@ -1617,7 +1670,7 @@ impl AppsMenu {
             };
             let up = connected(vm);
             self.item(menu, &format!("● {vm} — {}", if apps_mode { "Apps mode" } else { "Desktop mode" }), None);
-            self.item(menu, if apps_mode { "Show the desktop   ⌃⌘C" } else { "Show window" }, Some(if apps_mode {
+            self.item(menu, if apps_mode { "Show Desktop   ⌃⌘C" } else { "Show Desktop" }, Some(if apps_mode {
                 Action::Mode(vm.clone(), false)
             } else {
                 Action::Show(vm.clone())
@@ -1659,6 +1712,7 @@ impl AppsMenu {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login_item = self.item(menu, "Open deskvm at login", Some(Action::Login));
         login_item.setState(if login::enabled() { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        self.item(menu, "Install Terminal Command", Some(Action::InstallCli));
         self.item(menu, "Open deskvm…", Some(Action::Library));
     }
 
@@ -1669,8 +1723,7 @@ impl AppsMenu {
     }
 }
 
-/// The "Apps" menu in the menu bar and the same menu behind a menu-bar icon, so guest programs
-/// can be opened and the mode switched while the desktop window is hidden.
+/// Install the application's VMs menu and the status item in the macOS menu bar.
 pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     let target = AppsMenu::new(mtm);
     let top = NSMenuItem::new(mtm);
@@ -1678,26 +1731,40 @@ pub(crate) fn install_menus(bar: &NSMenu, mtm: MainThreadMarker) {
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     top.setSubmenu(Some(&menu));
     bar.addItem(&top);
-    let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
-    if let Some(button) = item.button(mtm) {
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &ns("macwindow.on.rectangle"),
-            Some(&ns("deskvm apps")),
-        );
-        match image {
-            Some(img) => button.setImage(Some(&img)),
-            None => button.setTitle(&ns("deskvm")),
-        }
-    }
-    let status_menu = NSMenu::new(mtm);
-    status_menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-    item.setMenu(Some(&status_menu));
-    MENUS.with(|m| *m.borrow_mut() = Some((target, item)));
+    let _ = MENU.with(|stored| stored.set(target));
+    status_panel::install(mtm);
+}
+
+pub(crate) fn refresh_status_panel() {
+    status_panel::refresh();
+}
+
+pub(crate) fn show_status_panel() -> String {
+    if status_panel::show(None) { "opened DeskVM menu bar panel\n" } else { "menu bar panel unavailable\n" }.into()
+}
+
+pub(crate) fn status_panel_view() -> Option<Retained<NSView>> {
+    status_panel::visible_view()
+}
+
+pub(crate) fn test_status_panel(kind: &str, title: &str) -> String {
+    if status_panel::test_action(kind, title) { "ok\n" } else { "panel control unavailable\n" }.into()
 }
 
 /// Switch a VM between Desktop mode (its window shown) and Apps mode (window hidden, programs
 /// as their own Mac windows).
 pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
+    set_mode_inner(vm, apps_mode, mtm, true);
+}
+
+pub(crate) fn quick_launch(vm: &str, apps: &[debian::App], mtm: MainThreadMarker) {
+    set_mode_inner(vm, true, mtm, false);
+    for app in apps {
+        launch(vm, app.command());
+    }
+}
+
+fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_when_empty: bool) {
     let win = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).cloned()));
     let Some(win) = win else { return };
     if apps_mode && !connected(vm) {
@@ -1718,33 +1785,15 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
             }
         }
     });
-    if apps_mode {
+    if apps_mode && show_menu_when_empty {
         // KDE's windows arrive in a moment; if none do, open the menu so the next step is clear.
         let vm = vm.to_string();
         let check = RcBlock::new(move |_t: NonNull<NSTimer>| {
             if window_count(&vm) == 0 && vm_apps_mode(&vm) {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    pop_menu(mtm);
-                }
+                status_panel::show(Some(&vm));
             }
         });
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.5, false, &check) };
-    }
-}
-
-/// Open the menu-bar icon's menu (later, not inside an event or menu action).
-fn pop_menu(mtm: MainThreadMarker) {
-    {
-        MENUS.with(|m| {
-            if let Some((_, item)) = m.borrow().as_ref() {
-                if let Some(b) = item.button(mtm) {
-                    // Later, not inside this event or menu action: opening a menu runs a loop.
-                    let _: () = unsafe {
-                        msg_send![&*b, performSelector: sel!(performClick:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.2f64]
-                    };
-                }
-            }
-        });
     }
 }
 
@@ -1851,7 +1900,7 @@ pub(crate) mod clipboard {
 
 /// The menu-bar menu as text (control command `menu`), so it can be checked without a screen.
 pub(crate) fn dump_menu(mtm: MainThreadMarker) -> String {
-    let Some(target) = MENUS.with(|m| m.borrow().as_ref().map(|(t, _)| t.clone())) else {
+    let Some(target) = MENU.with(|m| m.get().cloned()) else {
         return "no menu\n".into();
     };
     let menu = NSMenu::new(mtm);

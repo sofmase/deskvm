@@ -55,6 +55,7 @@ from .config import (W, PLAYER_COLORS, STYLE_NAMES, TIMES, WEAPON_BY_KEY, TANK_M
 from .battle import Match
 
 MAX_CREWS = 6
+ARSENAL_VERSION = 1
 RESULT_GRACE = 6.0      # seconds a replay may lag behind the shooter's result before we snap
 AIM_EVERY = 0.12
 CFG_KEYS = ("rounds", "style", "aim", "timer")
@@ -103,7 +104,9 @@ def player_state(p):
 
 def set_player(p, s):
     p.money = int(s["money"])
-    p.inv.update({k: int(v) for k, v in s["inv"].items()})
+    ammo = {k: int(v) for k, v in s["inv"].items()}
+    p.inv.update({k: ammo.get(k, 0) for k in p.inv})
+    p.inv.update(ammo)
     for k in ("wins", "kills", "damage", "deaths"):
         if k in s:
             setattr(p, k, int(s[k]))
@@ -181,7 +184,7 @@ class Session:
         self.status = "connecting"       # connecting, lobby, rejoining, playing, over, closed
         self.error = None
         self.here = set()                # other ids the relay says are in the game
-        self.peers = {}                  # id -> {"name", "host"} for those who said hi
+        self.peers = {}                  # id -> name, host and arsenal support from "hi"
         self.cfg = {"rounds": 5, "style": 0, "aim": 1, "timer": DEFAULT_TIMER}
         self.seats = []
         self.names = []
@@ -289,7 +292,7 @@ class Session:
             if self.status == "connecting":
                 self.status = "rejoining" if self.rejoin else "lobby"
             if self.status == "lobby":
-                self.send({"t": "hi", "name": self.name, "host": self.hosting})
+                self.send_hi()
                 if self.hosting:
                     self.send_cfg()
             elif self.status in ("playing", "rejoining"):
@@ -298,7 +301,7 @@ class Session:
             pid = msg["id"]
             self.here.add(pid)
             if self.status == "lobby":
-                self.send({"t": "hi", "name": self.name, "host": self.hosting})
+                self.send_hi()
                 if self.hosting:
                     self.send_cfg()
             elif self.status == "playing" and pid not in self.seats:
@@ -317,7 +320,7 @@ class Session:
                 rest = sorted(i for i in self.here if i in self.peers)
                 if not rest or self.me < rest[0]:
                     self.hosting = True       # the host left: the lowest id takes over
-                    self.send({"t": "hi", "name": self.name, "host": True})
+                    self.send_hi()
                     self.send_cfg()
             if self.status == "playing" and pid in self.seats:
                 self.drop(pid)
@@ -325,7 +328,8 @@ class Session:
             self.lost(msg.get("error") or "the connection closed", msg.get("code"))
         elif t == "hi":
             if src:
-                self.peers[src] = {"name": str(msg.get("name", "?"))[:12], "host": bool(msg.get("host"))}
+                self.peers[src] = {"name": str(msg.get("name", "?"))[:12], "host": bool(msg.get("host")),
+                                   "arsenal": msg.get("arsenal") == ARSENAL_VERSION}
                 self.here.add(src)
                 if self.status == "playing" and src in self.seats and src not in self.syncing:
                     self.syncing[src] = False   # lost its link in the lobby and missed the start
@@ -379,6 +383,9 @@ class Session:
                 self.inbox.append(msg)
 
     # ---- lobby
+    def send_hi(self):
+        self.send({"t": "hi", "name": self.name, "host": self.hosting, "arsenal": ARSENAL_VERSION})
+
     def send_cfg(self):
         self.send({"t": "cfg", **self.cfg})
 
@@ -395,6 +402,8 @@ class Session:
             return False
         crews = self.crews()
         msg = {"t": "start", "seats": [c[0] for c in crews], "names": [c[1] for c in crews], **self.cfg}
+        if all(pid == self.me or self.peers[pid]["arsenal"] for pid in msg["seats"]):
+            msg["arsenal"] = ARSENAL_VERSION
         self.send(msg)
         self.begin(msg)
         return True
@@ -405,7 +414,8 @@ class Session:
         self.cfg = {k: int(cfg.get(k, 0)) for k in CFG_KEYS}
         specs = [(names[i], PLAYER_COLORS[i % len(PLAYER_COLORS)][0], 0) for i in range(len(self.seats))]
         style = "Random" if self.cfg["style"] == 0 else STYLE_NAMES[self.cfg["style"] - 1]
-        m = Match(specs, self.cfg["rounds"], style, teams=0, aim_help=self.cfg["aim"])
+        m = Match(specs, self.cfg["rounds"], style, teams=0, aim_help=self.cfg["aim"],
+                  extended_arsenal=cfg.get("arsenal") == ARSENAL_VERSION)
         for p, pid in zip(m.players, self.seats):
             p.peer = pid
             p.remote = pid != self.me
@@ -595,7 +605,8 @@ class Session:
             battle = dict(self.round_info, n=b.turns, state=capture(b))
         flags = ["" if p.peer == pid else ("d" if p.dropped else "") + ("a" if p.away else "")
                  for p in m.players]
-        return {"t": "welcome", "to": pid, "seats": self.seats, "names": self.names, "cfg": self.cfg,
+        cfg = self.cfg | ({"arsenal": ARSENAL_VERSION} if m.extended_arsenal else {})
+        return {"t": "welcome", "to": pid, "seats": self.seats, "names": self.names, "cfg": cfg,
                 "round": r, "started": self.round_started, "history": [list(h) for h in m.history],
                 "players": [player_state(p) for p in m.players], "flags": flags,
                 "timeouts": {str(k): v for k, v in self.timeouts.items()},

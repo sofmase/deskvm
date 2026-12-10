@@ -28,6 +28,7 @@ import (
 	"github.com/containers/gvisor-tap-vsock/pkg/services/forwarder"
 	"github.com/containers/gvisor-tap-vsock/pkg/types"
 	"github.com/containers/gvisor-tap-vsock/pkg/virtualnetwork"
+	dnswire "github.com/miekg/dns"
 )
 
 // Status is what deskvm shows for the private network.
@@ -66,18 +67,14 @@ type options struct {
 	listenQemu, services, api string
 	sshPort                   int
 	deviceMAC                 string
+	guestIP                   string
 	mode, stateDir, hostname  string
 	controlURL, keyFile       string
 	wgConfig, logFile         string
 	pidFile                   string
 }
 
-const (
-	subnet    = "192.168.127.0/24"
-	gatewayIP = "192.168.127.1"
-	guestIP   = "192.168.127.2"
-	hostIP    = "192.168.127.254"
-)
+const defaultGuestIP = "192.168.127.2"
 
 func main() {
 	var o options
@@ -85,7 +82,8 @@ func main() {
 	flag.StringVar(&o.services, "services", "", "unix:///path gvproxy services API (port forwarding)")
 	flag.StringVar(&o.api, "api", "", "unix:///path private network status API")
 	flag.IntVar(&o.sshPort, "ssh-port", 0, "forward 127.0.0.1:PORT to the guest's SSH")
-	flag.StringVar(&o.deviceMAC, "device-mac", "", "the guest's MAC, leased "+guestIP)
+	flag.StringVar(&o.deviceMAC, "device-mac", "", "the guest's MAC for the DHCP lease")
+	flag.StringVar(&o.guestIP, "guest-ip", defaultGuestIP, "the guest's IPv4 address on its isolated /24 network")
 	flag.StringVar(&o.mode, "mode", "none", "private network: none, tailscale, netbird, wireguard")
 	flag.StringVar(&o.stateDir, "state", "", "directory for the private network's identity")
 	flag.StringVar(&o.hostname, "hostname", "deskvm", "the VM's name on the private network")
@@ -124,6 +122,18 @@ func main() {
 }
 
 func run(o options) error {
+	addr, err := netip.ParseAddr(o.guestIP)
+	if err != nil || !addr.Is4() || addr.As4()[3] < 2 || addr.As4()[3] > 253 {
+		return fmt.Errorf("invalid guest IPv4 address: %q", o.guestIP)
+	}
+	guestIP := addr.String()
+	subnet := netip.PrefixFrom(addr, 24).Masked().String()
+	peer := addr.As4()
+	peer[3] = 1
+	gatewayIP := netip.AddrFrom4(peer).String()
+	peer[3] = 254
+	hostIP := netip.AddrFrom4(peer).String()
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -194,6 +204,17 @@ func run(o options) error {
 			return nil, false
 		}
 		return ov.Lookup(name)
+	}
+	if warp, ok := ov.(*cloudflareOverlay); ok {
+		dns.TunnelExchange = func(query *dnswire.Msg) (*dnswire.Msg, bool) {
+			if paused.Load() {
+				return nil, false
+			}
+			return warp.exchangeDNS(query), true
+		}
+		forwarder.AllowDirectICMP = func(addr netip.Addr) bool {
+			return paused.Load() || addr.IsLoopback()
+		}
 	}
 	if ov != nil {
 		go func() {

@@ -62,6 +62,12 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **DMG verification on macOS 26**: use `codesign --display --xml --entitlements -` to get a
   plist for PlistBuddy. With `lipo`, put the binary path before `-verify_arch arm64`.
 
+- **Debian Quick Apps**: standalone KWin needs `kwin-common` for its screencast plug-in and an
+  XDG applications menu so the desktop service cache indexes the helper's restricted Wayland
+  interfaces. Keep the authorization for the helper in its installed `.desktop` file. The
+  IPv4-only DeskVM links should set Debian Netplan's `accept-ra: false`; the DHCPv6 failure
+  otherwise kept the static address from being applied and delayed startup by two minutes.
+
 - **Fedora SELinux and the Rosetta share**: virtiofs files are `unlabeled_t`, so
   systemd-binfmt (init_t) may not execute `/mnt/rosetta/rosetta`: "Failed Units:
   systemd-binfmt.service" at every login. New Fedora VMs mount it with
@@ -86,7 +92,15 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   compositing and animations are off for that reason.
 - **Mac keyboard**: ⌘ arrives in the guest as Meta, so ⌘V opened Klipper instead of pasting.
   The guest swaps Win and Ctrl (`ctrl:swap_lwin_lctl`).
-- **Sound**: Ubuntu's cloud kernel has no `virtio_snd`; install `linux-image-generic`.
+- **Sound**: VirtIO sound needs a driver for the exact running kernel, then a real PipeWire
+  sink. `/proc/asound/cards` must show `virtio-snd`; `wpctl status -n` should show a real
+  default instead of `auto_null`. Ubuntu cloud's `linux-virtual` omits the driver. Install
+  `linux-image-generic` in the retryable desktop transaction: cloud-init can mark a
+  once-per-instance package module as run even when provisioning stops partway through.
+  `linux-modules-extra-$(uname -r)` plus `modprobe virtio_snd` repairs a running Ubuntu guest.
+  Fedora's ARM64 `kernel-modules` contains the driver. If its exact package has aged out of the
+  mirror, install the current complete kernel before the first reboot. For prebuilt Debian,
+  check that the installed ARM64 kernel has the module and that PipeWire and WirePlumber are present.
 - **Clones on user networking keep the MAC**: the guest's netplan matches on it.
 - **Suspend** needs free Mac disk space of about memory + 1 GB; deskvm refuses otherwise.
 - **objc2**: callbacks can fire while an object is still being built (`windowDidResize` during
@@ -225,6 +239,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Private networks (`net/`)
+- `done (2026-12-10)` **Packaged networking defaults and NAT migration**: start new VMs with
+  Cloudflare WARP via the bundled helper and offer migration from macOS NAT in the Network tab.
 - `done (2026-12-08)` **deskvm-net**: Go helper replacing gvproxy; Tailscale (tsnet:
   outbound via `Dial`, inbound on any port via the fallback TCP handler, MagicDNS), NetBird
   (embed client: setup key, `ListenTCP` per guest port), WireGuard (wg-quick `.conf`, any
@@ -263,6 +279,37 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
+  native status menu and center the icons beside the card labels in VM Controls.
+- `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
+  installed applications from the macOS status item.
+- `done (2026-12-10)` **DMG command-line installation**: install the Terminal
+  command from the app and use an absolute command in the SSH copy field.
+- `done (2026-12-10)` **Retina desktop startup**: match the initial virtual display
+  to the Mac window and apply the correct KDE scale during login and window resizes.
+- `done (2026-12-10)` **KDE Plasma for Debian Quick Apps**: offer an optional
+  Plasma Wayland session on an existing Debian VM while keeping the template compact.
+- `done (2026-12-10)` **Fast Apps Mode on Retina**: fill the Mac window with the
+  1× guest frame. The user reported that Konsole covered only a quarter of the window.
+- `done (2026-12-10)` **Firefox scroll performance comparison**: reproduced the Apps Mode
+  slowdown in an isolated Debian VM. Fast display quality brought the two modes close
+  at the same window size. Improving the Sharp capture path remains open.
+- `done (2026-12-10)` **Craterline recording-based sound**: package stereo recordings for
+  cannon fire, impacts, explosions, debris and the energy beam.
+- `done (2026-12-10)` **Desktop guest audio and Craterline refresh**: route Linux
+  playback to macOS, fix Start Battle during name entry, and refresh battlefield art.
+- `done (2026-12-10)` **Craterline arsenal and ranges**: four new weapons, shared starting
+  ammo, an in-battle weapon gallery, impact feedback, and three target courses.
+- `done (2026-12-10)` **Craterline Quick Launch and sound**: open the game as a Mac
+  window, keep the Teams layout fixed, and verify guest audio output.
+- `done (2026-12-10)` **Debian desktop and Quick Launch**: dedicated Quick Launch submenu, one
+  Open app list per VM, and a small desktop launcher for Show Desktop.
+- `done (2026-12-09)` **Template disk cache**: prepare a reusable raw Debian base disk and use
+  APFS copies for new VMs. Other templates can opt in without changing their guest setup.
+- `done (2026-12-09)` **Debian 13 quick start**: a prebuilt lightweight Wayland session and direct
+  Firefox and Terminal launch in Mac app windows.
+- `done (2026-12-09)` **Craterline polish and practice**: fitted team options, live terrain preview,
+  a practice range, faster background rendering and dirt settling.
 - `done (2026-12-09)` **VM creation on stock macOS**: generate the guest's password hash in Rust
   and clear failed creation entries.
 - `blocked (Apple signing credentials)` **Developer ID and notarization**: the `v0.1.1` release
@@ -282,8 +329,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-09)` Menu-bar icon menu (also the **VMs** menu in the menu bar): every VM; stopped →
   Start; running → mode, Show window, Apps mode switch, Shut down, Open app ▸ (guest programs);
   Open deskvm…. Control command `menu` prints it as text (verified).
-- `on hold` Templates gallery (other distros): the owner did not ask for more distros (a Debian 13
-  attempt was dropped on 2026-12-09: "apps mode should be perfect and thats it"). Ask first.
+- `on hold` Templates gallery for additional distros. Debian 13 ships as a Quick Apps template.
 - `done (2026-12-09)` **Export / import**: ⋯ → Export… (stopped VMs), New VM → Import…, CLI
   `deskvm export NAME FILE.deskvm` / `deskvm import FILE.deskvm [NAME]`. Apple Archive (`aa`,
   LZFSE) of disk, efi-vars, ssh key, machine-id and vm.conf with the private network cleared
@@ -313,6 +359,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   is not tested by tools (the security policy blocks pbcopy; do not work around it).
 
 ### Guest
+- `done (2026-12-09)` **Sound on existing Ubuntu VMs**: repair the active guest's missing VirtIO
+  audio module and include the kernel dependencies in the retryable installer.
 - `done (2026-12-09)` **First install visible**: progress in the VM window's status bar ("Installing
   the desktop… 6 min (step: setting up packages, 812 of 1530, 58%)"), sidebar, header, Overview
   ("First setup" bar + last output line), `deskvm status`; overlay over the console with spinner
@@ -391,8 +439,136 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   xterm rect right; idle KWin ~1%; `top -d 0.1` in Konsole: KWin ~150% in Apps mode vs ~45% in
   Desktop mode (each change is a full 2x window capture; Plasma 6 needs no captures, ~76% both).
   1x Mac screen: cursor 32 px box at 1x as expected.
+- **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
+  Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
+  The status item keeps its menu bar position with an autosave name. Within VM Controls
+  the three card icons sit next to their labels with room above and below. From the
+  compact DMG, verified all three native menu actions produced live Mac app windows,
+  the Terminal action still worked with the library closed, and VM Controls opened
+  from the status menu with visibly centered icons. All 21 Rust tests passed.
+- **Menu bar panel** (`153dbfc`): the status icon opens an AppKit popover with Debian
+  shortcuts, a VM picker, power and mode controls, and installed guest apps. It shares
+  the existing VMs menu's actions and keeps the VM list and status up to date while open.
+  From the packaged arm64 build, verified selecting a Debian VM and leaving the other VM
+  stopped, Firefox, Konsole, Dolphin and Craterline with live Mac windows, switching Apps
+  and Desktop modes, and graceful shutdown. Verified the installed-app picker by clicking
+  Konsole in the visible macOS popover. All 21 Rust tests passed.
+- **DMG CLI setup** (`fca54c2`): **VMs → Install Terminal Command** links the installed
+  app into `~/.local/bin` and adds it to zsh or Bash startup when needed. An existing
+  command is kept. The SSH field uses the quoted executable path. Verified the signed
+  compact DMG, the menu action in an isolated app, login with clean zsh and Bash homes,
+  repeat installs, an existing-command collision, and rejection from the mounted disk
+  image. Ran the exact Overview SSH command from an app path with spaces and an apostrophe
+  while DeskVM was absent from PATH. All 21 Rust tests passed.
+- **Retina desktop size** (`bcaa121`): a new 1280×800-point window now boots with a
+  2560×1600 scanout in Sharp. Apply scale as soon as KWin exposes the output. On a resize,
+  KScreen may keep the old mode first in its preferred list, so match the virtual DRM
+  connector's current dimensions. Verified a fresh Debian guest reached 2560×1600 at 2×,
+  and Plasma followed 1152×720, 1300×752 and 960×620 point windows at 2×. Upgraded the
+  live Debian guest's display service without restarting it and checked 2960×1824 at 2×.
+  All 21 Rust tests passed. Other distributions were not booted for this change.
+- **Optional Plasma and Fast app rendering** (`36ba896`): the Debian Overview can install
+  a minimal Plasma Wayland session from the Debian repository and restart into it with the
+  existing greetd autologin and standalone KWin fallback. Keep the template unchanged.
+  Installed about 142 MB of packages that add 434 MB on the guest disk. Verified the Plasma
+  panel, System Settings, Wayland session and DeskVM display and Apps services after a
+  reboot of an existing Debian guest. Guard both the Debian Waybar systemd unit and the two
+  DeskVM launcher units, since systemd still starts a skipped unit's dependencies. Confirmed
+  Fast Quick Launch sends a 793×423 guest surface to the 793×423-point Mac window and that
+  Konsole's content fills it on a Retina Mac. All 21 Rust tests and compact arm64 DMG passed.
+- **Craterline sampled combat effects** (`913f95a`): the owner reported that the same
+  audio fixture sounded similar directly on the Mac and through Debian. Added six edited
+  CC0 recordings, credited in the game package, and set the game mixer to 48 kHz stereo.
+  Built and verified the compact arm64 DMG, launched its game in an isolated Debian VM,
+  matched all six installed files by SHA-256 and loaded and played each event with SDL's
+  dummy output. The four-round self-test and missing-file fallback passed. The updated
+  recordings still need the owner's listening feedback.
+- **Firefox scrolling**: a local text-and-graphics page in Debian 13 used the same
+  1332×871-point Firefox window on the same 2-vCPU guest in both modes. At 2× scale,
+  Firefox's timed `requestAnimationFrame` scroll ran at about 10 updates/s in Apps Mode
+  and 13–15 in Desktop. Apps Mode transferred 116–126 MB/s over the measurement interval.
+  At 1× scale the same-size window reached about 33 updates/s in both modes. These are
+  browser callback rates for this test page. The owner's display settings were kept.
+- **Audio after a pause**: the owner's installed build produced an opening click and then
+  went quiet. A 760 Hz diagnostic still reached the guest's playback monitor. Keep the
+  Mac hardware queue fed while the guest is silent and refill a small PCM buffer before
+  resuming playback. The owner heard both beeps through the buffered route and a game
+  explosion in the sound test. Reworked Craterline's firing, impact, bounce and landing
+  samples to carry more energy in the midrange.
+- **Linux playback and Craterline refresh** (`7d48aa5`, `5bf2c5e`, `b6bd146`): the
+  owner's Mac played a native tone but was silent on the VirtIO tone. A transient PipeWire
+  playback sink now sends stereo PCM through DeskVM's existing guest SSH session and plays
+  directly on the default Mac output. The owner heard the two-tone test. Verified Firefox
+  streaming to Mac Speakers on an isolated Debian VM, the running host Core Audio stream,
+  and on/off switching without a restart. Native playback was not checked on Ubuntu or Fedora.
+  Craterline samples pixel-art skies and draws the latest shot trail (V toggles it). A Mac
+  app window opened too large for the Linux work area could swallow clicks near the bottom.
+  Limit its initial size and pass clicks through after closing the crew name editor. Verified
+  a click from the active editor starts round one in the final Mac window, and all four
+  self-test rounds passed.
+- **DeskVM development preview** (`v0.1.1-dev.1`, `722e739`): published the ad hoc Apple silicon
+  DMG with the bundled Debian image. The release tag resolves to the build commit. Both uploaded
+  SHA-256 digests match the local files.
+- **Craterline arsenal and target ranges** (`5b73f8e`, `9e0f6d6`, `bea2161`): Comet dives at
+  the apex, Echo Bell bursts twice, Faultline cuts a trench, and Prism Ward shields friendly
+  crews. The selectable weapon chip displays the equipped icon and opens the Arsenal with E.
+  Arrows or hover preview the focus, Enter or click equips, and the aim guide previews Comet
+  and Needle Beam using their flight logic. Added damage and shield cues, shot results, three
+  target courses, and a four-row Supply Depot. Verified the four-round game self-test, nine
+  focused weapon tests, six current-version relay scenarios covering 538 matched turn states,
+  and an older client as host and joiner covering 26 matched turn states with classic ammo.
+  Apple silicon QA checked Quick Launch, the picker, a Comet shot, stereo output at the
+  guest VirtIO sink, and fractional scaling after a window resize. The Mac's physical
+  speakers were not measured.
+- **Craterline Quick Launch** (`04a1820`, `21a60bf`): open Craterline in a Mac window with
+  VMs → Quick Launch. Create the Debian Quick Apps VM when necessary and hold its game launch
+  until the bundle's version is installed. Render the title before building the demo and start
+  the audio mixer on the first effect. The Teams value fits between the drawn arrows, and M
+  shows the game mute state. Verified from an empty VM root on Apple silicon: 21.94 s to the
+  first rendered game window, 0.48 s to reopen it on the running VM, Teams screenshot, Practice
+  input, and nonzero 48 kHz stereo PCM captured at the game VM's active VirtIO output. Also
+  verified all 20 Rust tests, the four-round offline game suite, a two-player loopback round,
+  and the developer DMG checksum. Physical speaker output was not measured.
+- **Default Cloudflare WARP and Debian desktop** (`a6a48ad`): new VMs detect the bundled
+  `deskvm-net`; migrate existing macOS NAT VMs from Network while preserving their guest
+  address and disk. WARP DNS handles all record types through the tunnel, and external ICMP
+  does not use the host directly. Added a separate Quick Launch submenu and a small Debian
+  desktop with Waybar, swaybg, and Fuzzel. Verified migration and SSH on the isolated builder,
+  a fresh bundled Debian VM with `warp=on`, a tunneled TXT response, the two Mac app windows,
+  Desktop mode, and the background installation on an older Debian template. All 20 Rust
+  tests and the Go networking tests passed. Other providers' account sign-in was not tested.
 
 ### 2026-12-09
+- **Debian 13 Quick Apps** (`e33d410`, `8b8cd40`): a 1.24 GB ARM64 template with standalone KWin,
+  Firefox ESR, Konsole, Dolphin, and preinstalled Craterline dependencies. Existing DeskVM
+  Apps mode presents them in Mac windows without boot-time package installation. A new VM
+  rendered Konsole 21.6 s after Quick Launch, then Firefox in 2.1 s, followed by Dolphin and
+  Craterline. An additional VM's disk cloned in 0.33 s with a separate VM identity. Verified
+  SSH, the active VirtIO stereo sink, 20 Rust tests, and the developer DMG. A Developer ID
+  and Apple notarization are still required for a signed GitHub release.
+- **Template disk cache** (`28e3d02`, integrated in `0233b52` and `8d31743`): reuse the existing
+  APFS copy helper for cached pristine disks. Serialize cache preparation and cloning across CLI
+  and GUI processes, refresh an updated source, and use direct conversion if the cache is
+  unavailable. Verified a signed native build and 20 Rust tests. Created three Debian VMs from
+  the same 1.1 GB image. The initial creation took 10.97 s, and two warm creations took 0.31 s
+  each, including separate VM identities and disks at 12 and 18 GiB. These measure creation
+  through the CLI before boot. The release check covers app launch from the packaged image.
+- **VirtIO sound recovery** (`13f1667`): the Apple silicon MacBook Air's Ubuntu guest had a
+  VirtIO audio device but no driver after a partial cloud-init run. Installed its signed
+  matching package and loaded the module without restarting. The game's existing stream moved
+  from Dummy Output to the real 48 kHz stereo PCM device and its hardware pointer advanced.
+  Ubuntu's installer now retries the generic kernel and PipeWire packages with the desktop.
+  Fedora retries with the current complete kernel when it cannot install the running
+  kernel's sound modules. The Mac monitor checks existing guests after setup and can install
+  the running kernel's module on Ubuntu and Fedora. Verified the signed build, 17 Rust tests,
+  six mock audio recovery cases, and the Fedora ARM64 module in the official package header.
+  Physical speaker output and a fresh Fedora boot were not tested.
+- **Craterline practice and menu layout** (`e601f20`): keep selector values between their arrows,
+  preview terrain in setup and practice with three targets, wind controls, full aim arc and last
+  shot recall. Precompute background gradients and vectorize dirt settling. Verified the menu
+  screenshot, headless self-tests on macOS and Ubuntu, six local multiplayer scenarios, and
+  exact output hashes across 138 backgrounds and 1,516 terrain checkpoints. Paired Ubuntu
+  medians improved 15–24% for backgrounds and 56% for 30 dirt-settling steps.
 - **Apps mode: open menus no longer change their window's picture.** KWin draws a window's
   popups into its stream, which grows to hold them (Firefox ☰ menu: 1280x843 → 1280x902), and
   the crop found no matching rect, so the whole stream went out (a menu above or left of the

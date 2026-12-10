@@ -76,7 +76,8 @@ pub(crate) fn desktop_packages(distro: &str, desktop: &str) -> &'static str {
         let _ = desktop;
         // Plasma 5.27 on Wayland: plasma-workspace-wayland brings the session (plasmawayland)
         // and kwin-wayland; kscreen brings kscreen-doctor (deskvm-display).
-        "kde-plasma-desktop plasma-workspace-wayland kscreen plasma-nm network-manager konsole dolphin firefox sddm"
+        "kde-plasma-desktop plasma-workspace-wayland kscreen plasma-nm network-manager konsole dolphin firefox sddm \
+         linux-image-generic pipewire pipewire-pulse wireplumber"
     }
 }
 
@@ -87,11 +88,16 @@ pub(crate) fn desktop_packages(distro: &str, desktop: &str) -> &'static str {
 /// Run by cloud-init on the first boot, and by Retry in deskvm.
 pub(crate) fn install_script(distro: &str, desktop: &str) -> String {
     let body = if distro == "fedora" {
-        r#"# The cloud image has no kernel-modules package, so no virtio_snd (sound).
-dnf -y install "kernel-modules-$(uname -r)" >> $log 2>&1 || true
+        r#"# Cloud images can lack the extra sound driver. If the running kernel is no
+# longer in the repositories, install the current matched kernel and modules for reboot.
+kernel_package=
+if ! modinfo virtio_snd >/dev/null 2>&1 &&
+   ! dnf -y --setopt=retries=3 install "kernel-modules-$(uname -r)" >> "$log" 2>&1; then
+  kernel_package=kernel
+fi
 for try in 1 2 3 4 5 6 7 8; do
   echo "deskvm: $(date +%T) installing the desktop (try $try)" > /dev/hvc0
-  if dnf -y --setopt=install_weak_deps=False --setopt=retries=10 install @PACKAGES@ >> $log 2>&1; then
+  if dnf -y --setopt=install_weak_deps=False --setopt=retries=10 install @PACKAGES@ $kernel_package >> $log 2>&1; then
     ok=1; break
   fi
   tail -n 5 $log > /dev/hvc0
@@ -818,22 +824,26 @@ mod tests {
             assert!(fail < target && target < ok, "{distro}");
             assert!(s.contains("sddm"), "{distro}");
             if distro == "ubuntu" {
+                assert!(s[..fail].contains("linux-image-generic pipewire pipewire-pulse wireplumber"));
                 assert!(fail < s.find("renderer: NetworkManager").unwrap());
+            } else {
+                assert!(s[..fail].contains("kernel_package=kernel"));
+                assert!(s[..fail].contains("kernel-modules-$(uname -r)"));
             }
         }
     }
 }
 
 /// `DESKVM_DUMP_CLOUD_INIT=DIR cargo test dump_cloud_init`: write the user-data deskvm generates
-/// (Ubuntu KDE, Fedora) to DIR, to check it with a YAML parser.
+/// (Ubuntu, Fedora, Debian) to DIR, to check it with a YAML parser.
 #[cfg(test)]
 mod dump {
     use super::*;
 
     #[test]
     fn dump_cloud_init() {
-        let Ok(dir) = std::env::var("DESKVM_DUMP_CLOUD_INIT") else { return };
-        for (distro, desktop) in [("ubuntu", "kde"), ("fedora", "kde")] {
+        let dir = std::env::var("DESKVM_DUMP_CLOUD_INIT").ok();
+        for (distro, desktop) in [("ubuntu", "kde"), ("fedora", "kde"), ("debian", "kde")] {
             let cfg = Config {
                 name: "t1".into(),
                 dir: PathBuf::from("/tmp/t1"),
@@ -858,10 +868,20 @@ mod dump {
                 overlay_url: String::new(),
                 overlay_paused: false,
                 games: true,
+                mac_audio: true,
                 autostart: false,
             };
-            let (user, _, _) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
-            std::fs::write(format!("{dir}/{distro}-{desktop}.yaml"), user).unwrap();
+            let (user, _, net) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
+            if distro == "debian" {
+                assert!(user.contains("/etc/greetd/config.toml"));
+                assert!(net.contains("accept-ra: false"));
+                for step in ["package_update:", "\npackages:", "deskvm-install-desktop", "power_state:"] {
+                    assert!(!user.contains(step), "unexpected provisioning step: {step}");
+                }
+            }
+            if let Some(dir) = &dir {
+                std::fs::write(format!("{dir}/{distro}-{desktop}.yaml"), user).unwrap();
+            }
         }
     }
 }

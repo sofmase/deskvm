@@ -1,6 +1,7 @@
 package forwarder
 
 import (
+	"net/netip"
 	"sync"
 
 	log "github.com/sirupsen/logrus"
@@ -8,6 +9,9 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
+
+// AllowDirectICMP lets a full tunnel stop external ping from bypassing it on the host.
+var AllowDirectICMP func(netip.Addr) bool
 
 type Forwarder struct {
 	handler func(request *ICMPForwarderRequest)
@@ -29,6 +33,13 @@ func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mut
 		if pkt == nil {
 			log.Warningf("Dropping ICMP packet from VM (no packet data)")
 			return
+		}
+		if AllowDirectICMP != nil {
+			addr, _ := netip.AddrFromSlice(localAddress.AsSlice())
+			if !AllowDirectICMP(addr) {
+				pkt.DecRef()
+				return
+			}
 		}
 
 		// Check if this is an ICMP Echo Request (PING)

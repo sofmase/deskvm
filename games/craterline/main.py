@@ -29,11 +29,8 @@ def main():
                             cut_after=int(opt("--cut-after", "0")), leave_after=int(opt("--leave-after", "0")),
                             idle="--idle" in args, shots=opt("--shots", None)))
     if "--make-icon" in args:
-        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         import pygame
         from craterline.app import make_icon
-        pygame.init()
-        pygame.display.set_mode((1, 1))
         path = args[args.index("--make-icon") + 1]
         size = int(args[args.index("--size") + 1]) if "--size" in args else 256
         pygame.image.save(make_icon(size), path)

@@ -3,6 +3,7 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------------------ SSH
@@ -106,14 +107,19 @@ pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
     if let Some(i) = args.iter().position(|a| a == "BatchMode=yes") {
         args.drain(i - 1..=i);
     }
-    let cleaned: Vec<String> = args.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    let cleaned: Vec<String> = args.iter().map(|arg| shell_arg(arg)).collect();
     std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
     let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     run(Command::new("open").arg(&path)).map(|_| ())
 }
 
+fn shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub(crate) fn ssh_command_line(cfg: &Config) -> String {
-    format!("deskvm ssh {}", cfg.name)
+    let executable = crate::cli::executable().map(|p| shell_arg(&p.to_string_lossy())).unwrap_or_else(|_| "deskvm".into());
+    format!("{executable} ssh {}", shell_arg(&cfg.name))
 }
 
 // ------------------------------------------------------------------ guest stats
@@ -137,6 +143,7 @@ pub(crate) struct GuestInfo {
     pub(crate) install: Option<crate::firstboot::Report>,
     /// A desktop session (Plasma, GNOME) is running.
     pub(crate) desktop: bool,
+    pub(crate) plasma: crate::debian::Plasma,
 }
 
 #[derive(Clone, PartialEq)]
@@ -164,6 +171,9 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
     for gone in w.difference(&names) {
         GUEST.lock().unwrap().remove(gone);
         FORWARDS.lock().unwrap().remove(gone);
+        AUDIO_CHECKED.lock().unwrap().remove(gone);
+        crate::audio::stop(gone);
+        GAMES.lock().unwrap().remove(gone);
         close_ssh(gone);
     }
     *w = names;
@@ -199,7 +209,7 @@ fn close_ssh(name: &str) {
     });
 }
 
-fn parse_stats(text: &str) -> GuestInfo {
+fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
     let mut g = GuestInfo::default();
     let mut ports = BTreeMap::new();
     for line in text.lines() {
@@ -212,6 +222,16 @@ fn parse_stats(text: &str) -> GuestInfo {
             "os" => g.os = v.to_string(),
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
+            "plasma" => {
+                use crate::debian::Plasma;
+                g.plasma = match v {
+                    "running" => Plasma::Running,
+                    "installing" => Plasma::Installing,
+                    "restart" => Plasma::Restart,
+                    "failed" => Plasma::Failed,
+                    _ => Plasma::Available,
+                };
+            }
             "uptime" => g.uptime = v.to_string(),
             "cpus" => g.cpus = v.trim().parse().unwrap_or(0),
             "load" => g.load1 = v.trim().parse().unwrap_or(0.0),
@@ -228,7 +248,7 @@ fn parse_stats(text: &str) -> GuestInfo {
                 let (addr, procs) = v.split_once(' ').unwrap_or((v, ""));
                 let Some((host, port)) = addr.rsplit_once(':') else { continue };
                 let Ok(port) = port.parse::<u16>() else { continue };
-                let reachable = matches!(host, "0.0.0.0" | "*" | "[::]" | "192.168.127.2");
+                let reachable = matches!(host, "0.0.0.0" | "*" | "[::]") || host == guest_ip;
                 if !reachable || port == 22 {
                     continue;
                 }
@@ -349,22 +369,28 @@ fn is_dns_name(s: &str) -> bool {
 static CRATERLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/craterline.tar.gz"));
 const CRATERLINE_VERSION: &str = env!("CRATERLINE_VERSION");
 
-/// VMs checked for the bundled games this run, or being installed now.
-static GAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The game installation for each running VM. Old workers keep their own readiness flag.
+static GAMES: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
 
 /// Install or update the bundled games (Craterline) in the guest, in the background: after
-/// cloud-init, with the distro's pygame. Once per VM per deskvm run; a no-op when current.
-pub(crate) fn ensure_games(cfg: &Config) {
-    if !GAMES.lock().unwrap().insert(cfg.name.clone()) {
-        return;
-    }
+/// cloud-init, with the distro's pygame. Return true when the current build can be launched.
+pub(crate) fn ensure_games(cfg: &Config) -> bool {
+    let ready = {
+        let mut games = GAMES.lock().unwrap();
+        if let Some(ready) = games.get(&cfg.name) {
+            return ready.load(Ordering::Acquire);
+        }
+        let ready = Arc::new(AtomicBool::new(false));
+        games.insert(cfg.name.clone(), ready.clone());
+        ready
+    };
     let cfg = cfg.clone();
     std::thread::spawn(move || {
         let b64 = base64_encode(CRATERLINE);
         let script = format!(
             r#"set -e
 want={v}
-[ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
+[ -x /usr/local/bin/craterline ] && [ "$(cat /opt/craterline/.deskvm-version 2>/dev/null)" = "$want" ] && exit 0
 sudo cloud-init status --wait >/dev/null 2>&1 || true
 if command -v apt-get >/dev/null; then
   dpkg -s python3-pygame python3-numpy fonts-dejavu-core >/dev/null 2>&1 ||
@@ -386,14 +412,22 @@ echo installed
             v = CRATERLINE_VERSION
         );
         match ssh_run(&cfg, &script, Duration::from_secs(1800)) {
-            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "games: Craterline installed"),
-            Ok(_) => {}
+            Ok(out) => {
+                ready.store(true, Ordering::Release);
+                if out.contains("installed") {
+                    crate::vm_log(&cfg, "games: Craterline installed");
+                }
+            }
             Err(e) => {
                 crate::vm_log(&cfg, &format!("games: Craterline not installed: {e}"));
-                GAMES.lock().unwrap().remove(&cfg.name); // try again on the next pass
+                let mut games = GAMES.lock().unwrap();
+                if games.get(&cfg.name).is_some_and(|current| Arc::ptr_eq(current, &ready)) {
+                    games.remove(&cfg.name); // try again on the next pass
+                }
             }
         }
     });
+    false
 }
 
 static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));
@@ -446,12 +480,43 @@ pub(crate) fn ensure_apps(cfg: &Config) {
         return;
     }
     let cfg = cfg.clone();
-    std::thread::spawn(move || match ssh_run(&cfg, &coherence_script(&base64_encode(COHERENCE)), Duration::from_secs(3600)) {
-        Ok(out) if out.contains("installed") => crate::vm_log(&cfg, "apps: deskvm-coherence installed"),
-        Ok(_) => {}
-        Err(e) => {
-            crate::vm_log(&cfg, &format!("apps: deskvm-coherence not installed: {e}"));
-            APPS.lock().unwrap().remove(&cfg.name); // try again on the next pass
+    std::thread::spawn(move || {
+        let (script, package) = if cfg.distro == "debian" {
+            // The template already includes the agent. Upgrade older copies of the template
+            // with the small desktop launcher while leaving their session running.
+            let install = include_str!("../guest/debian-desktop/install.sh");
+            (format!(r#"set -e
+[ -f /etc/deskvm-template ] && [ ! -f /usr/lib/systemd/user/deskvm-desktop.service ] || exit 0
+if ! command -v waybar >/dev/null || ! command -v swaybg >/dev/null || ! command -v fuzzel >/dev/null; then
+    sudo -n apt-get -q -o Acquire::Retries=2 update >/dev/null
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends \
+        -o Acquire::Retries=2 -o DPkg::Lock::Timeout=180 install waybar swaybg fuzzel >/dev/null
+fi
+sudo -n sh -s <<'DESKVM_DESKTOP_EOF'
+{install}
+DESKVM_DESKTOP_EOF
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    systemctl --user daemon-reload
+    if systemctl --user --quiet is-active deskvm-coherence.service; then
+        systemctl --user start deskvm-desktop.service
+    fi
+fi
+echo installed
+"#), "Debian desktop launcher")
+        } else {
+            (coherence_script(&base64_encode(COHERENCE)), "deskvm-coherence")
+        };
+        match ssh_run(&cfg, &script, Duration::from_secs(3600)) {
+            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, &format!("apps: {package} installed")),
+            Ok(_) => {}
+            Err(e) => {
+                crate::vm_log(&cfg, &format!("apps: {package} not installed: {e}"));
+                if cfg.distro == "debian" {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                APPS.lock().unwrap().remove(&cfg.name);
+            }
         }
     });
 }
@@ -483,7 +548,7 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// VMs whose guest has the current deskvm-settings boot hook (checked once per deskvm run).
+/// VMs whose guest has the current display and settings helpers (checked once per deskvm run).
 static SETTINGS_OK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Install or update the guest's boot hook that applies deskvm settings (display scale) before
@@ -512,7 +577,72 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
         u = crate::GUEST_SETTINGS_UNIT,
         rosetta = ROSETTA_SELINUX_FIX,
     );
+    let script = format!(
+        "{script}\n\
+         if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
+           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\nfi\n",
+        display = crate::DISPLAY_SCRIPT,
+    );
     ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
+}
+
+/// One audio check per VM and running kernel. Recheck after a full VM stop.
+static AUDIO_CHECKED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+// The VirtIO bus device ID for sound is 0x0019. Guard on it so guests carrying
+// other sound cards aren't changed. A module loaded into the running kernel is
+// picked up by WirePlumber without restarting applications or the desktop.
+const CHECK_AUDIO: &str = r#"set -eu
+grep -q 'virtio-snd' /proc/asound/cards 2>/dev/null && exit 0
+grep -qx '0x0019' /sys/bus/virtio/devices/*/device 2>/dev/null || exit 0
+
+if ! sudo -n modinfo virtio_snd >/dev/null 2>&1; then
+  . /etc/os-release
+  case "$ID" in
+    ubuntu)
+      module_package="linux-modules-extra-$(uname -r)"
+      install_module() {
+        sudo -n env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -q -y \
+          -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180 install --no-install-recommends "$module_package" >/dev/null
+      }
+      if ! install_module; then
+        sudo -n apt-get -q -o Acquire::Retries=3 update >/dev/null
+        install_module
+      fi
+      ;;
+    fedora)
+      sudo -n dnf -q -y --setopt=retries=3 install "kernel-modules-$(uname -r)" >/dev/null
+      ;;
+    *)
+      echo "virtio_snd is missing for the running kernel $(uname -r)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+sudo -n modprobe virtio_snd
+if ! grep -q 'virtio-snd' /proc/asound/cards; then
+  echo 'virtio_snd loaded but no VirtIO sound card was registered' >&2
+  exit 1
+fi
+echo 'VirtIO sound card ready'
+"#;
+
+fn ensure_guest_audio(cfg: &Config, kernel: &str) {
+    if kernel.is_empty() {
+        return;
+    }
+    let mut checked = AUDIO_CHECKED.lock().unwrap();
+    if checked.get(&cfg.name).is_some_and(|old| old == kernel) {
+        return;
+    }
+    checked.insert(cfg.name.clone(), kernel.to_string());
+    let cfg = cfg.clone();
+    std::thread::spawn(move || match ssh_run(&cfg, CHECK_AUDIO, Duration::from_secs(600)) {
+        Ok(out) if !out.trim().is_empty() => crate::vm_log(&cfg, out.trim()),
+        Ok(_) => {}
+        Err(e) => crate::vm_log(&cfg, &format!("audio setup: {e}")),
+    });
 }
 
 /// Background thread: every few seconds, read each running guest's stats, keep port
@@ -522,18 +652,24 @@ pub(crate) fn start_monitor() {
         let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
-            let script = format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT);
+            let script = if cfg.distro == "debian" {
+                format!("{STATS_SCRIPT}{}", crate::debian::PLASMA_STATS)
+            } else {
+                format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
+            };
             let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
-                Ok(text) => parse_stats(&text),
+                Ok(text) => parse_stats(&text, &cfg.ip),
                 Err(e) => {
                     let mut old = guest_info(&name).unwrap_or_default();
                     old.error = Some(e);
                     old
                 }
             };
-            let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
-            for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
-                crate::vm_log(&cfg, line);
+            if cfg.distro != "debian" {
+                let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
+                for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
+                    crate::vm_log(&cfg, line);
+                }
             }
             if info.error.is_none() {
                 info.updated = Some(Instant::now());
@@ -547,6 +683,12 @@ pub(crate) fn start_monitor() {
                 // Not while the first install runs: its package upgrades restart sshd, which
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
                 if info.install.is_none() && !crate::firstboot::settling(&name) {
+                    ensure_guest_audio(&cfg, &info.kernel);
+                    if WATCH.lock().unwrap().contains(&name) {
+                        if let Ok(current) = Config::load(&name) {
+                            crate::audio::ensure(&current);
+                        }
+                    }
                     certs::ensure(&cfg);
                     if cfg.games {
                         ensure_games(&cfg);
@@ -617,7 +759,7 @@ fn sync_forwards(cfg: &Config, ports: &[(u16, String)]) {
             match gv_api(
                 cfg,
                 "/services/forwarder/expose",
-                Some(&format!(r#"{{"local":"127.0.0.1:{p}","remote":"{}:{p}","protocol":"tcp"}}"#, USER_NET_IP)),
+                Some(&format!(r#"{{"local":"127.0.0.1:{p}","remote":"{}:{p}","protocol":"tcp"}}"#, cfg.ip)),
             ) {
                 Ok(_) => Forward::Active,
                 Err(e) => Forward::Failed(e),
@@ -648,8 +790,8 @@ pub(crate) fn when(secs: u64) -> String {
     run(Command::new("date").args(["-r", &secs.to_string(), "+%d %b %Y, %H:%M"])).unwrap_or_default().trim().to_string()
 }
 
-/// APFS clone (copy-on-write): instant, and shares blocks until either side changes.
-fn clone_file(src: &Path, dst: &Path) -> Result<(), String> {
+/// Copy-on-write on APFS, with `cp`'s copy fallback on other volumes.
+pub(crate) fn clone_file(src: &Path, dst: &Path) -> Result<(), String> {
     run(Command::new("cp").arg("-c").arg(src).arg(dst)).map(|_| ())
 }
 

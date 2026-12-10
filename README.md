@@ -28,6 +28,11 @@ open it, and drag `deskvm.app` to Applications. The DMG includes the networking 
 Apple silicon. Check the release notes for its signing status. The initial `v0.1.0` preview uses
 ad hoc signing, so Gatekeeper may require approval.
 
+For Terminal commands, open DeskVM and choose **VMs → Install Terminal Command**. This links
+`deskvm` into `~/.local/bin` and makes it available in new zsh or Bash login windows. Other shells
+can add `~/.local/bin` to their PATH. The **Copy** button next to a VM's SSH command also works
+before this setup by using the app's full path.
+
 ## Build
 
 ```sh
@@ -38,6 +43,75 @@ ad hoc signing, so Gatekeeper may require approval.
 Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net` (in `net/`),
 the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
 gvisor-tap-vsock) if it is installed, without private networks.
+
+New VMs start with Cloudflare WARP when the bundled network helper is available. While WARP is
+active, guest internet connections and DNS wait for the tunnel to connect. Set another provider
+or turn it off from the **Network** tab. For a VM using macOS NAT, choose **Enable Cloudflare
+WARP** in its **Network** tab. A running VM asks you to approve a restart. The VM keeps its guest
+IP and disk, and DeskVM assigns a local SSH port.
+
+### Debian quick launch
+
+Click the **DeskVM icon on the right side of the macOS menu bar** for direct Firefox, Terminal and
+Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
+controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
+
+Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
+**Open app** menu for its installed applications.
+DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
+12-GB sparse disk. The guest boots into a minimal KWin Wayland session and the first app appears
+in a Mac window. **Show Desktop** reveals the guest desktop with an application launcher and
+shortcuts for Firefox, Terminal, Files, and Craterline. DeskVM adds the desktop launcher to
+earlier Debian templates in the background when their VMs are running.
+
+For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
+**Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
+When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
+application menu, file manager and System Settings. Quick Launch is available in either session.
+
+The template contains Firefox ESR, Konsole, Dolphin, audio support, and deskvm-coherence.
+DeskVM installs Craterline from the app bundle using dependencies already in the template.
+You can install additional Debian software with APT from the terminal.
+DeskVM looks for `deskvm-debian13-arm64.qcow2` in the VM root's `.cache` or in the app's Resources.
+Each VM gets its own cloud-init identity, user, and SSH keys.
+DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
+disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
+the template refreshes the cache. Each existing VM keeps its own disk.
+
+To build the template, download `debian-13-generic-arm64.qcow2` and verify it against `SHA512SUMS`
+from the [official Debian 13 cloud image directory](https://cloud.debian.org/images/cloud/trixie/latest/).
+On ARM64 Linux with loop devices, use `qemu-utils`, `cloud-guest-utils`, `fdisk`, `e2fsprogs`,
+Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.3-dev`, and
+`plasma-wayland-protocols`. Run the builder as root on a build machine.
+
+```sh
+sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-arm64.qcow2
+```
+
+The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
+filesystem with enough space for an 8 GiB disk if you need a different location.
+Rebuild the template when updating its Debian packages or the bundled guest helper. Set
+`DESKVM_DEBIAN_TEMPLATE` to the absolute path of the resulting image on the Mac when running
+`./build.sh` or `./tools/package-dmg.sh` to include it in the app bundle.
+
+### Craterline
+
+Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
+**E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
+or press Enter to equip it. Tab cycles through weapons with ammo. The Supply Depot opens
+between rounds.
+
+In the **Target Range**, try any weapon with unlimited ammo across three courses. The targets
+never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
+Online games with an older client use the original arsenal for everyone in that match.
+
+### Guest audio
+
+DeskVM plays the Linux desktop's audio on the Mac's current output device. In the guest this
+appears as **Mac Speakers**. It uses the existing private SSH connection and works for both
+Desktop mode and Quick Launch. The VM's **Hardware → Audio** checkbox switches back to the
+Virtualization framework's VirtIO output. Both modes leave guest-selected external audio devices
+available.
 
 ### Build a DMG
 
@@ -68,7 +142,8 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 
 ```
 deskvm [gui]                      open the library window
-deskvm create NAME [--distro ubuntu|fedora] [--cpus N --memory GB --disk GB]
+deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
+deskvm quick-app firefox|terminal|craterline  open a Debian app in a Mac window
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
@@ -77,6 +152,7 @@ deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
 deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
+deskvm network NAME enable-private  switch an existing stopped NAT VM to private-capable networking
 deskvm network NAME pause|resume  turn the private network off or on, at once
 deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)
 deskvm apps NAME                  list the guest app windows open on the Mac

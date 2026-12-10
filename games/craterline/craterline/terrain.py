@@ -209,23 +209,20 @@ class Terrain:
         lo, hi = self.w, 0
         for x in self.falling:
             c = self.solid[x]
-            nz = np.flatnonzero(c)
-            if nz.size == 0:
+            top = int(c.argmax())
+            if not c[top]:
                 done.append(x)
                 continue
-            top = int(nz[0])
-            holes = np.flatnonzero(~c[top:])
-            if holes.size == 0:
+            hole = self.h - 1 - int(c[::-1].argmin())
+            if hole <= top or c[hole]:
                 done.append(x)
                 continue
-            e = top + int(holes[-1])
-            above = np.flatnonzero(c[top:e])
-            last = top + int(above[-1])
-            s = min(smax, e - last)
-            c[top + s:e + 1] = c[top:e + 1 - s].copy()
+            last = hole - 1 - int(c[top:hole][::-1].argmax())
+            s = min(smax, hole - last)
+            c[top + s:hole + 1] = c[top:hole + 1 - s].copy()
             c[top:top + s] = False
             col = self.color[x]
-            col[top + s:e + 1] = col[top:e + 1 - s].copy()
+            col[top + s:hole + 1] = col[top:hole + 1 - s].copy()
             lo = min(lo, x)
             hi = max(hi, x + 1)
         for x in done:
@@ -255,62 +252,72 @@ class Terrain:
 
 
 TOD_SKY = {
-    "day": [(70, 130, 210), (140, 190, 236), (220, 236, 246)],
-    "night": [(4, 6, 18), (14, 20, 46), (34, 42, 78)],
+    "day": ((40, 91, 168), (91, 162, 206), (208, 219, 206)),
+    "dusk": ((25, 27, 70), (153, 70, 109), (254, 164, 99)),
+    "night": ((9, 12, 36), (29, 36, 82), (75, 77, 127)),
 }
+DITHER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16
 
 
 def sky_colors(style, tod):
-    """Blend the style's own dusk sky toward a day or night sky."""
-    pal = STYLES[style]["sky"]
-    if tod not in TOD_SKY:
-        return [tuple(c) for c in pal]
-    k = 0.78 if tod == "day" else 0.72
-    return [tuple(int(a + (b - a) * k) for a, b in zip(c, t)) for c, t in zip(pal, TOD_SKY[tod])]
+    """Time of day defines the sky. Each field shifts the local palette."""
+    palette = np.array(STYLES[style]["sky"], dtype=float)
+    daylight = np.array(TOD_SKY[tod], dtype=float)
+    return daylight * 0.82 + palette * 0.18
 
 
 def make_background(style, rng, w=W, h=H, sun=True, tod="dusk"):
+    """Render the distant landscape on a coarse grid, leaving the playable terrain sharp."""
+    pixel = 4
+    sw, sh = (w + pixel - 1) // pixel, (h + pixel - 1) // pixel
+    xs, ys = np.arange(sw), np.arange(sh)
+    top, mid, bottom = sky_colors(style, tod)
+    bands = 26
+    band = ys[None, :] / max(1, sh - 1) * bands
+    shade = np.minimum(bands, (band + DITHER[xs[:, None] % 4, ys[None, :] % 4]).astype(int)) / bands
+    t = shade[..., None]
+    arr = np.where(t < 0.51, top + (mid - top) * t / 0.51,
+                   mid + (bottom - mid) * (t - 0.51) / 0.49).astype(np.uint8)
+
     pal = STYLES[style]
-    top, mid, bot = [np.array(c, float) for c in sky_colors(style, tod)]
-    t = np.linspace(0, 1, h)[:, None]
-    grad = np.where(t < 0.55, top + (mid - top) * (t / 0.55),
-                    mid + (bot - mid) * ((t - 0.55) / 0.45))
-    img = np.repeat(grad[None, :, :], w, axis=0)
     if pal["stars"] or tod == "night":
         n = 160 if tod != "day" else 0
-        sx = rng.integers(0, w, n)
-        sy = rng.integers(HUD_H, int(h * 0.45), n)
-        b = rng.uniform(0.35, 1.0, n)[:, None]
-        img[sx, sy] = img[sx, sy] * (1 - b) + 255 * b
-    surf = pygame.Surface((w, h), 0, 32)
-    pygame.surfarray.blit_array(surf, np.clip(img, 0, 255).astype(np.uint8))
-    # sun / moon with soft halo rings
-    sxp = int(rng.uniform(w * 0.15, w * 0.85))
-    syp = int(rng.uniform(h * 0.22, h * 0.38))
+        sx = rng.integers(0, w, n) // pixel
+        sy = rng.integers(HUD_H, int(h * 0.45), n) // pixel
+        light = rng.uniform(0.35, 1.0, n)[:, None]
+        if tod == "night":
+            arr[sx, sy] = arr[sx, sy] * (1 - light) + np.array([228, 228, 205]) * light
+
+    sxp = int(rng.uniform(w * 0.15, w * 0.85)) // pixel
+    syp = int(rng.uniform(h * 0.22, h * 0.38)) // pixel
     if sun:
-        sc = pal["sun"] if tod != "night" else (224, 230, 246)
-        if tod == "day":
-            sc = (255, 250, 228)
-        halo = pygame.Surface((w, h), pygame.SRCALPHA)
-        for rr, a in ((150, 16), (110, 22), (80, 30), (60, 40)):
-            pygame.draw.circle(halo, (*sc, a), (sxp, syp), rr)
-        pygame.draw.circle(halo, (*sc, 255), (sxp, syp), 42 if tod != "night" else 30)
-        if tod == "night":  # crescent: bite the moon with sky colour
-            bite = tuple(int(v) for v in (top + (mid - top) * (syp / h / 0.55)))
-            pygame.draw.circle(halo, (*bite, 255), (sxp + 12, syp - 6), 26)
-        surf.blit(halo, (0, 0))
-    # distant ridges
-    ys = np.arange(h)[None, :]
-    for li, (col, base, amp, step) in enumerate(
-            ((pal["ridge"][0], 0.50, 70, 260), (pal["ridge"][1], 0.60, 55, 150))):
+        if tod == "night":
+            color, radius = (206, 210, 231), max(3, sh // 17)
+        elif tod == "dusk":
+            syp += sh // 3
+            color, radius = (255, 204, 130), max(3, sh // 7)
+        else:
+            color, radius = (252, 234, 187), max(3, sh // 13)
+        dx, dy = xs[:, None] - sxp, ys[None, :] - syp
+        distance = dx * dx + dy * dy
+        disk = distance <= radius * radius
+        edge_glow = (distance <= (radius + 3) ** 2) & ~disk
+        arr[edge_glow] = arr[edge_glow] * 0.76 + np.array(color) * 0.24
+        if tod == "night":
+            disk &= (dx - radius // 2) ** 2 + (dy + radius // 4) ** 2 > radius * radius
+        arr[disk] = color
+        if tod == "dusk":
+            stripes = disk & (dy > radius // 4) & ((dy % 5) < 2)
+            arr[stripes] = np.array(color) * 0.76 + bottom * 0.24
+
+    for color, base, amp, step in ((pal["ridge"][0], 0.54, 76, 260), (pal["ridge"][1], 0.66, 64, 150)):
+        # Keep the terrain RNG's draws stable for clients using the earlier renderer.
         ridge = h * base + amp * value_noise(w, step, rng) + amp * 0.3 * value_noise(w, step / 4, rng)
-        mask = ys >= ridge[:, None]
-        arr = pygame.surfarray.pixels3d(surf)
-        f = {"day": 1.25, "night": 0.45}.get(tod, 1.0)
-        haze = np.clip(np.array(col, float) * f, 0, 255).astype(np.int16)
-        arr[mask] = haze.astype(np.uint8)
-        del arr
-    return surf
+        boundary = np.floor(ridge[::pixel] / pixel)
+        mask = ys[None, :] >= boundary[:, None]
+        factor = {"day": 0.91, "night": 0.43}.get(tod, 0.73)
+        arr[mask] = np.asarray(color) * factor + bottom * 0.14
+    return pygame.transform.scale(pygame.surfarray.make_surface(arr), (w, h))
 
 
 def make_space_background(rng, w=W, h=H):

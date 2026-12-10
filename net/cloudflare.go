@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/miekg/dns"
 	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
 )
@@ -453,6 +454,32 @@ func (c *cloudflareOverlay) Lookup(name string) ([]net.IPAddr, bool) {
 		return wg.Lookup(name)
 	}
 	return nil, true
+}
+
+// Use Cloudflare's tunnel resolver for every record type, including SRV and TXT.
+func (c *cloudflareOverlay) exchangeDNS(query *dns.Msg) *dns.Msg {
+	wg := c.inner()
+	if wg == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, server := range wg.cfg.dns {
+		address := net.JoinHostPort(server.String(), "53")
+		for _, protocol := range []string{"udp", "tcp"} {
+			conn, err := wg.Dial(ctx, protocol, address)
+			if err != nil {
+				continue
+			}
+			client := dns.Client{Net: protocol}
+			reply, _, err := client.ExchangeWithConnContext(ctx, query, &dns.Conn{Conn: conn})
+			_ = conn.Close()
+			if err == nil && reply != nil && !reply.Truncated {
+				return reply
+			}
+		}
+	}
+	return nil
 }
 
 func (c *cloudflareOverlay) Status() Status {

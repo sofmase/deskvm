@@ -52,11 +52,11 @@ class App:
         os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "craterline")
         # keep KWin compositing on while the game window is up
         os.environ.setdefault("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "0")
-        try:
-            pygame.mixer.pre_init(22050, -16, 2, 512)
-        except Exception:
-            pass
-        pygame.init()
+        quality = os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
+        # Pygame 2.6 reads this literal hint to decide whether to round the window scale.
+        os.environ.setdefault("SDL_HINT_RENDER_SCALE_QUALITY", "0" if quality in ("0", "nearest") else "1")
+        pygame.display.init()
+        pygame.font.init()
         pygame.display.set_caption(TITLE)
         try:
             pygame.display.set_icon(make_icon(64))
@@ -67,8 +67,8 @@ class App:
         self.selftest = selftest
         self.fast = selftest
         self.settings = store.load_settings()
-        self.sound = Sound()
-        self.sound.volume = self.settings["volume"] / 100
+        self.sound = Sound(self.settings["volume"] / 100)
+        self.mute_key_down = False
         self.clock = pygame.time.Clock()
         self.setup = self.default_setup()
         self.logo = scenes.make_logo()
@@ -99,6 +99,18 @@ class App:
     def goto(self, scene):
         self.scene = scene
 
+    def toggle_sound(self):
+        if self.sound.toggle():
+            self.toast("Sound muted", "")
+        elif self.sound.volume <= 0:
+            self.toast("Sound volume is 0%", "Adjust sound volume in Options.")
+        else:
+            self.sound.play("click", 0.65)
+            if self.sound.ok:
+                self.toast("Sound on", "")
+            else:
+                self.toast("Audio unavailable", "Press M twice to retry the audio device.")
+
     def start_match(self, specs, rounds, style, teams=0, aim_help=1):
         self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help)))
 
@@ -113,6 +125,8 @@ class App:
 
     def cheat_scene(self):
         sc = self.scene
+        if getattr(sc, "practice", False):
+            return False
         if getattr(getattr(sc, "match", None), "online", None) is not None:
             return False           # cheats would split the machines' games apart
         return isinstance(sc, (scenes.GameScene, scenes.ShopScene)) and sc.pause is None
@@ -131,6 +145,8 @@ class App:
             if e.type == pygame.QUIT:
                 self.running = False
                 continue
+            if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_m):
+                self.mute_key_down = False
             if self.console.open:
                 self.console.handle(e, self)
                 continue
@@ -144,7 +160,9 @@ class App:
                 except Exception:
                     pass
             elif e.type == pygame.KEYDOWN and e.key == pygame.K_m and not text_active:
-                self.sound.toggle()
+                if not self.mute_key_down:
+                    self.mute_key_down = True
+                    self.toggle_sound()
             else:
                 if e.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                     self.mouse = e.pos
@@ -180,7 +198,10 @@ class App:
 
     def run(self, max_seconds=None):
         t0 = time.time()
-        frames = 0
+        # The first update builds the demo. Present the menu before doing that work.
+        self.draw()
+        pygame.display.flip()
+        frames = 1
         while self.running:
             dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
             events = pygame.event.get()
@@ -448,8 +469,92 @@ def _selftest(outdir):
                 app.draw()
 
     print("craterline self-test  (config in %s)" % os.environ["CRATERLINE_HOME"])
+    app.draw()
+    assert app.scene.demo is None and not app.sound.attempted, "first title frame must not load the demo or audio"
+    mute_down = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_m, unicode="m")
+    mute_up = pygame.event.Event(pygame.KEYUP, key=pygame.K_m)
+    app.process([mute_down, mute_down], 1 / 60)
+    assert app.sound.muted and not app.sound.attempted, "held M toggles once and does not start the mixer"
+    app.process([mute_up, mute_down, mute_up], 1 / 60)
+    assert not app.sound.muted and app.sound.attempted
+    if os.environ.get("SDL_AUDIODRIVER") == "dummy":
+        assert app.sound.ok, "the SDL test device should accept the sound effects"
+    if app.sound.ok:
+        app.sound.play("round")
+        assert pygame.mixer.get_busy(), "sound reaches a mixer channel"
+        app.sound.set_volume(0)
+        assert not pygame.mixer.get_busy(), "setting volume to zero stops existing effects"
+        app.sound.set_volume(app.settings["volume"] / 100)
     frames(240)
     snap("title")
+    # Practice has independent controls and returns each turn to the trainee.
+    for _ in range(5):
+        _key(pygame.K_DOWN)
+    _key(pygame.K_RETURN)
+    frames(2)
+    sc = app.scene
+    assert isinstance(sc, scenes.PracticeScene) and sc.human_turn() and sc.aim_mode() == 2
+    b = sc.battle
+    assert b.cur.x == min(t.x for t in b.tanks) and b.wind == 0
+    app.draw()
+    _click(sc.buttons["arsenal"].center)
+    frames(1)
+    assert sc.arsenal is not None and sc.arsenal.keys[sc.arsenal.focus] == "pebble"
+    _key(pygame.K_RIGHT)
+    _key(pygame.K_RETURN)
+    frames(1)
+    assert sc.arsenal is None and b.cur.weapon == "boulder"
+    _key(pygame.K_e)
+    frames(1)
+    picker = sc.arsenal
+    comet = picker.cards[picker.keys.index("comet")]
+    pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=comet.center, rel=(0, 0), buttons=(0, 0, 0)))
+    frames(1)
+    assert b.cur.weapon == "boulder" and picker.keys[picker.focus] == "comet"
+    snap("arsenal")
+    _click(comet.center)
+    frames(1)
+    assert sc.arsenal is None and b.cur.weapon == "comet" and sc.preview_key[1] == "comet"
+    _key(pygame.K_1)
+    _key(pygame.K_w)
+    _key(pygame.K_SPACE)
+    frames(2)
+    assert b.last_shot == (b.cur.angle, b.cur.power, b.cur.weapon, 6.0) and b.phase == "flight"
+    for _ in range(480):
+        app.process(pygame.event.get(), 1 / 60)
+        if sc.human_turn():
+            break
+    assert sc.human_turn() and b.turns == 1 and b.cur is b.tanks[0]
+    assert sc.impact is not None and sc.impact[0] == "pebble"
+    assert len(b.trace_points) > 5, "the actual shot's trail should remain after impact"
+    _key(pygame.K_v)
+    frames(1)
+    assert app.settings["shot_trail"] is False
+    _key(pygame.K_v)
+    frames(1)
+    assert app.settings["shot_trail"] is True
+    b.cur.angle, b.cur.power = 12.0, 23.0
+    _key(pygame.K_w)
+    _key(pygame.K_t)
+    frames(2)
+    assert (b.cur.angle, b.cur.power, b.cur.weapon, b.wind) == b.last_shot
+    snap("practice")
+    _key(pygame.K_r)
+    frames(2)
+    assert sc.battle is not b and sc.battle.turns == 0 and sc.battle.last_shot is None
+    _key(pygame.K_c)
+    frames(1)
+    assert sc.battle.style == "Rust Canyon" and sc.aim_mode() == 1 and sc.battle.wind == 6.0
+    _key(pygame.K_c)
+    frames(1)
+    assert sc.battle.style == "Frost Dunes" and sc.aim_mode() == 0 and sc.battle.wind == -6.0
+    assert not store.load_scores()
+    _key(pygame.K_ESCAPE)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_DOWN)
+    _key(pygame.K_RETURN)
+    frames(2)
+    assert isinstance(app.scene, scenes.TitleScene), "Practice → Main Menu"
     # Play Online: the menu draws and Esc goes back (no network is touched)
     _key(pygame.K_DOWN)
     _key(pygame.K_DOWN)
@@ -510,6 +615,17 @@ def _selftest(outdir):
     _key(pygame.K_RETURN)
     frames(2)
     assert isinstance(app.scene, scenes.SetupScene), "title → setup"
+    sc = app.scene
+    left, right = [rect for action, rect in sc.rows if action[:2] == ("adj", 3)][:2]
+    width = right.left - left.right - 20
+    team_value, size = ui.fit_text("Off (free for all)", 18, width, True)
+    assert team_value == "Off (free for all)" and ui.font(size, True).size(team_value)[0] <= width
+    assert sc.preview_style == "Random"
+    sc.adjust(2, 1)
+    app.draw()
+    assert sc.preview_style == scenes.STYLE_NAMES[0]
+    sc.adjust(2, -1)
+    snap("setup_freeforall")
     _key(pygame.K_RIGHT)
     _key(pygame.K_RIGHT)                    # 4 players
     _key(pygame.K_DOWN)
@@ -543,12 +659,30 @@ def _selftest(outdir):
     assert cfg["n"] == 4 and cfg["rounds"] == 4 and cfg["teams"] == 2, cfg
     assert cfg["kinds"][:4] == [0, 3, 2, 1], cfg["kinds"]
     assert cfg["colors"][1] != 1, "repaint"
-    _key(pygame.K_RETURN)
+    _click((750, 148 + 31))                  # leave the rename box active
+    frames(1)
+    assert sc.editing == 0
+    _click(next(rect.center for action, rect in sc.rows if action == ("start",)))
     frames(2)
-    assert isinstance(app.scene, scenes.GameScene), "Enter on setup should start a match"
+    assert isinstance(app.scene, scenes.GameScene), "Start Battle should also work while renaming"
     game = app.scene
     match = game.match
     assert [p.team for p in match.players] == [0, 1, 0, 1]
+    specs = [(p.name, p.color, 0) for p in match.players[:2]]
+    stock = scenes.GameScene(app, scenes.Match(specs, 1, "Meadow"))
+    app.goto(stock)
+    _key(pygame.K_e)
+    frames(1)
+    picker = stock.arsenal
+    locked = picker.cards[picker.keys.index("ward")]
+    _click(locked.center)
+    _key(pygame.K_SPACE)
+    frames(1)
+    assert stock.arsenal is picker and stock.battle.cur.weapon == "pebble" and stock.battle.phase == "aim"
+    _key(pygame.K_ESCAPE)
+    frames(1)
+    assert stock.arsenal is None and stock.pause is None
+    app.goto(game)
     for p in match.players:
         if p.is_ai:
             p.cheat_unlimited = True
@@ -591,13 +725,14 @@ def _selftest(outdir):
             shop_steps += 1
             if shop_steps == 1:
                 _key(pygame.K_RETURN)                 # Boulder
-                for _ in range(14):
+                for _ in range(sc.catalog.index("lodestone")):
                     _key(pygame.K_RIGHT)              # Lodestone
                 _key(pygame.K_RETURN)
             elif shop_steps == 6 and "shop" not in got:
                 got.add("shop")
                 assert human.inv["lodestone"] >= 1
                 snap("shop")
+                assert all(rect.bottom < 652 for key, rect in sc.cards if key != "done")
             elif shop_steps >= 8:
                 _key(pygame.K_TAB)
                 shop_steps = 0

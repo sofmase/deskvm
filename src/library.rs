@@ -9,7 +9,7 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWorkspace,
 };
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SIDEBAR_W: f64 = 248.0;
 const ROW_H: f64 = 54.0;
@@ -23,6 +23,14 @@ enum Pending {
     Snapshot(String),
     Restore(String),
     Restart,
+    EnablePrivateNetwork,
+}
+
+struct QuickLaunch {
+    vm: String,
+    apps: Vec<debian::App>,
+    deadline: Option<Instant>,
+    notify: bool,
 }
 
 struct Row {
@@ -68,6 +76,7 @@ pub(crate) struct ManagerIvars {
     tab: Cell<usize>,
     pane: RefCell<Pane>,
     pending: RefCell<HashMap<String, Pending>>,
+    quick_launch: RefCell<Option<QuickLaunch>>,
     pub(crate) running: RefCell<HashMap<String, Retained<VmWindow>>>,
     quitting: Cell<bool>,
     quit_deadline: Cell<u32>,
@@ -237,6 +246,22 @@ define_class!(
             }
         }
 
+        #[unsafe(method(installPlasma:))]
+        fn install_plasma(&self, _sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            std::thread::spawn(move || {
+                if let Err(err) = debian::install_plasma(&cfg) {
+                    DispatchQueue::main().exec_async(move || {
+                        MANAGER.with(|m| {
+                            if let Some(m) = m.get() {
+                                m.alert("Could not start the KDE Plasma installation", &err);
+                            }
+                        })
+                    });
+                }
+            });
+        }
+
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, _sender: Option<&AnyObject>) {
             self.hardware_changed();
@@ -245,6 +270,17 @@ define_class!(
         #[unsafe(method(applyHardware:))]
         fn apply_hardware(&self, _sender: Option<&AnyObject>) {
             self.save_hardware();
+        }
+
+        #[unsafe(method(toggleMacAudio:))]
+        fn toggle_mac_audio(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(cfg) = self.sel_cfg() else { return };
+            let enabled = button.state() == objc2_app_kit::NSControlStateValueOn;
+            if let Err(err) = self.set_mac_audio(cfg, enabled) {
+                self.alert("Could not save audio", &err);
+                self.rebuild();
+            }
         }
 
         #[unsafe(method(growDisk:))]
@@ -294,6 +330,22 @@ define_class!(
         #[unsafe(method(importWireguard:))]
         fn import_wireguard_action(&self, _sender: Option<&AnyObject>) {
             self.import_wireguard();
+        }
+
+        #[unsafe(method(enablePrivateNetwork:))]
+        fn enable_private_network_action(&self, _sender: Option<&AnyObject>) {
+            let Some(name) = self.sel() else { return };
+            if self.is_up(&name) && !self.confirm(
+                &format!("Enable Cloudflare WARP for {name}?"),
+                "DeskVM will shut the VM down and start it again with WARP. Save your work in the VM first.",
+                "Restart with WARP",
+                false,
+            ) {
+                return;
+            }
+            if let Err(err) = self.after_shutdown(&name, Pending::EnablePrivateNetwork) {
+                self.alert("Could not enable private networking", &err);
+            }
         }
 
         #[unsafe(method(overlaySignIn:))]
@@ -676,6 +728,7 @@ impl Manager {
             tab: Cell::new(0),
             pane: RefCell::new(Pane::default()),
             pending: RefCell::new(HashMap::new()),
+            quick_launch: RefCell::new(None),
             running: RefCell::new(HashMap::new()),
             quitting: Cell::new(false),
             quit_deadline: Cell::new(0),
@@ -1061,13 +1114,19 @@ impl Manager {
                     Pending::Snapshot(_) => "taking a snapshot after shutdown".into(),
                     Pending::Restore(_) => "restoring a snapshot after shutdown".into(),
                     Pending::Restart => "restarting".into(),
+                    Pending::EnablePrivateNetwork => "switching to Cloudflare WARP".into(),
                 },
             );
         }
         if let Ok(c) = Config::load(&name) {
-            let fallback = if c.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" };
+            let fallback = c.distro_title();
             let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| fallback.into());
-            parts.push(format!("{os} · {}", if c.desktop == "gnome" { "GNOME" } else { "KDE Plasma" }));
+            let session = match (c.distro.as_str(), c.desktop.as_str()) {
+                ("debian", _) => "KWin Wayland",
+                (_, "gnome") => "GNOME",
+                _ => "KDE Plasma",
+            };
+            parts.push(format!("{os} · {session}"));
         }
         let free = ops::host_free_bytes();
         if free < (6 << 30) {
@@ -1249,6 +1308,12 @@ impl Manager {
             p.labels.insert("setup_last", last);
         }
         f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        if cfg.distro == "debian" {
+            f.section("Desktop");
+            p.labels.insert("plasma", f.text("KDE Plasma", ""));
+            let buttons = f.buttons(Form::X + LABEL_W, &[("Install KDE Plasma", sel!(installPlasma:), 0)]);
+            p.buttons.insert("install_plasma", buttons[0].clone());
+        }
         f.section("Usage");
         let (b, c) = f.meter("CPU");
         p.bars.insert("cpu", b);
@@ -1270,16 +1335,22 @@ impl Manager {
             p.labels.insert("overlay", f.text(OVERLAYS.iter().find(|(k, _)| *k == cfg.overlay).map(|(_, t)| t.split(" (").next().unwrap_or("")).unwrap_or("Private"), ""));
         }
         f.key("Command");
-        let cmd = label(&ops::ssh_command_line(cfg), 12.0, false, false, f.mtm);
+        let ssh_command = ops::ssh_command_line(cfg);
+        let cmd = label(&ssh_command, 12.0, false, false, f.mtm);
         cmd.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { objc2_app_kit::NSFontWeightRegular })));
         cmd.setSelectable(true);
-        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, 220.0, 16.0));
+        cmd.setToolTip(Some(&ns(&ssh_command)));
+        if let Some(cell) = cmd.cell() {
+            cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        }
+        let cmd_width = (f.width - 2.0 * Form::X - LABEL_W - 132.0).max(160.0);
+        cmd.setFrame(rect(Form::X + LABEL_W, f.y + 2.0, cmd_width, 16.0));
         f.view.addSubview(&cmd);
         let copy = make_button("Copy", sel!(copySSH:), self, f.mtm);
-        copy.setFrame(rect(Form::X + LABEL_W + 226.0, f.y - 4.0, 70.0, 28.0));
+        copy.setFrame(rect(Form::X + LABEL_W + cmd_width + 6.0, f.y - 4.0, 70.0, 28.0));
         f.view.addSubview(&copy);
         let note = label("", 11.0, false, true, f.mtm);
-        note.setFrame(rect(Form::X + LABEL_W + 302.0, f.y + 3.0, 100.0, 16.0));
+        note.setFrame(rect(Form::X + LABEL_W + cmd_width + 82.0, f.y + 3.0, 50.0, 16.0));
         f.view.addSubview(&note);
         p.labels.insert("ssh_note", note);
         f.y += 34.0;
@@ -1362,6 +1433,28 @@ impl Manager {
         p.buttons.insert("save", b[0].clone());
         p.labels.insert("hw_status", status);
         f.note("Changes take effect the next time the VM starts. Use ⋯ → Restart to apply them now.");
+        f.section("Audio");
+        let check = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns("Play Linux audio through Mac Speakers"), Some(self), Some(sel!(toggleMacAudio:)), f.mtm,
+            )
+        };
+        check.setState(if cfg.mac_audio { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        check.setFrame(rect(Form::X, f.y, f.width - 2.0 * Form::X, 20.0));
+        f.view.addSubview(&check);
+        f.y += 26.0;
+        f.note("Switches the Linux sound output while the VM is running.");
+    }
+
+    fn set_mac_audio(&self, mut cfg: Config, enabled: bool) -> Result<(), String> {
+        cfg.mac_audio = enabled;
+        cfg.save().map_err(|err| err.to_string())?;
+        if enabled && self.is_up(&cfg.name) {
+            audio::ensure(&cfg);
+        } else {
+            audio::stop(&cfg.name);
+        }
+        Ok(())
     }
 
     fn hardware_changed(&self) {
@@ -1481,8 +1574,8 @@ impl Manager {
         let up = self.is_up(&cfg.name);
         f.section("Connection");
         if cfg.network == "user" {
-            f.text("Internet", "Through your Mac's own connection (works with VPN and Zscaler)");
-            f.text("VM address", USER_NET_IP);
+            f.text("Internet", "DeskVM user-mode network");
+            f.text("VM address", &cfg.ip);
             f.text("SSH", &format!("127.0.0.1 port {}", cfg.ssh_port));
         } else {
             f.text("Internet", "macOS shared network (NAT)");
@@ -1597,8 +1690,18 @@ impl Manager {
     /// install in the guest.
     fn pane_private_network(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
         f.section("Private network");
+        if net_helper_path().is_none() {
+            f.note("Private networks require a DeskVM build that includes deskvm-net.");
+            return;
+        }
         if cfg.network != "user" {
-            f.note("Private networks need the VM's own user-mode network (gvproxy), not macOS NAT.");
+            if suspend_file(cfg).exists() && !self.is_up(&cfg.name) {
+                f.note("Resume the VM before switching its network.");
+            } else {
+                f.note("Enable Cloudflare WARP to switch this VM to DeskVM networking and keep its guest address.");
+                let title = if self.is_up(&cfg.name) { "Enable Cloudflare WARP…" } else { "Enable Cloudflare WARP" };
+                f.buttons(Form::X, &[(title, sel!(enablePrivateNetwork:), 0)]);
+            }
             return;
         }
         f.key("Join");
@@ -1741,6 +1844,37 @@ impl Manager {
         if let Some(l) = p.labels.get("ov_status") {
             l.setStringValue(&ns(&text));
         }
+    }
+
+    /// Keep a NAT guest's network settings and put the host-side network on deskvm-net.
+    fn enable_private_network(&self, name: &str) -> Result<(), String> {
+        let mut cfg = Config::load(name)?;
+        if net_helper_path().is_none() {
+            return Err("Private networks require a DeskVM build that includes deskvm-net.".into());
+        }
+        if cfg.network == "user" {
+            return Ok(());
+        }
+        if self.is_up(name) || self.ivars().pending.borrow().contains_key(name) || suspend_file(&cfg).exists() {
+            return Err("Shut down the VM before enabling private networking.".into());
+        }
+        let valid_ip = cfg.ip.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+            let [a, b, c, host] = ip.octets();
+            [a, b, c] == [192, 168, 64] && (2..254).contains(&host)
+        });
+        if cfg.network != "nat" || !valid_ip {
+            return Err("This VM needs a static address on the macOS NAT subnet to switch networks.".into());
+        }
+        cfg.network = "user".into();
+        cfg.ssh_port = next_free_ssh_port();
+        if cfg.overlay.is_empty() {
+            cfg.overlay = "warp".into();
+        }
+        cfg.save().map_err(|e| e.to_string())?;
+        if self.sel().as_deref() == Some(name) {
+            self.build_pane();
+        }
+        Ok(())
     }
 
     /// Turn the saved private network off or on. A running VM switches at once.
@@ -2024,6 +2158,26 @@ impl Manager {
         match self.ivars().tab.get() {
             0 => {
                 set("state", &capitalize(&self.state_text(&cfg.name)));
+                if cfg.distro == "debian" {
+                    use debian::Plasma;
+                    let state = g.as_ref().filter(|g| g.error.is_none()).map(|g| g.plasma);
+                    set("plasma", match state {
+                        Some(Plasma::Available) => "Optional desktop with a panel, app menu and settings",
+                        Some(Plasma::Installing) => "Installing in the background…",
+                        Some(Plasma::Restart) => "Installed · Restart the VM to use Plasma",
+                        Some(Plasma::Running) => "KDE Plasma is running",
+                        Some(Plasma::Failed) => "Installation failed · You can try again",
+                        None if up => "Waiting for Debian…",
+                        None => "Start the VM to manage KDE Plasma",
+                    });
+                    if let Some(b) = p.buttons.get("install_plasma") {
+                        let restart = state == Some(Plasma::Restart);
+                        b.setTitle(&ns(if restart { "Restart VM" } else { "Install KDE Plasma" }));
+                        unsafe { b.setAction(Some(if restart { sel!(restartAction:) } else { sel!(installPlasma:) })) };
+                        b.setHidden(state == Some(Plasma::Running));
+                        b.setEnabled(matches!(state, Some(Plasma::Available | Plasma::Failed | Plasma::Restart)));
+                    }
+                }
                 if let Some(st) = crate::firstboot::state(&cfg.name).filter(|_| up) {
                     use crate::firstboot::State;
                     let (frac, caption, last) = match st {
@@ -2061,7 +2215,7 @@ impl Manager {
                     }
                     _ => {
                         let waiting = if up { "waiting for the VM…" } else { dash };
-                        set("os", if up { waiting } else if cfg.distro == "fedora" { "Fedora 43" } else { "Ubuntu 24.04" });
+                        set("os", if up { waiting } else { cfg.distro_title() });
                         set("uptime", if up { waiting } else { "not running" });
                         for k in ["cpu", "mem", "disk"] {
                             meter(k, 0.0);
@@ -2135,6 +2289,7 @@ impl Manager {
                 self.ivars().running.borrow_mut().remove(name);
             }
             Pending::Restart => {}
+            Pending::EnablePrivateNetwork => self.enable_private_network(name)?,
         }
         if self.sel().as_deref() == Some(name) {
             self.build_pane();
@@ -2192,10 +2347,16 @@ impl Manager {
     }
 
     pub(crate) fn start_vm(&self, name: &str) -> String {
+        self.start_vm_with_desktop(name, true)
+    }
+
+    fn start_vm_with_desktop(&self, name: &str, show_desktop: bool) -> String {
         let existing = self.ivars().running.borrow().get(name).cloned();
         if let Some(w) = existing {
             if !is_down(w.raw_state()) {
-                w.show();
+                if show_desktop {
+                    w.show();
+                }
                 return "already running".into();
             }
             // Stopped: build it again so settings and networking start fresh.
@@ -2209,7 +2370,7 @@ impl Manager {
         };
         match VmWindow::new(cfg, self.mtm()) {
             Ok(w) => {
-                w.start();
+                w.start(show_desktop);
                 self.ivars().running.borrow_mut().insert(name.to_string(), w);
                 self.refresh_header();
                 "starting".into()
@@ -2219,10 +2380,139 @@ impl Manager {
                     crate::vm_log(&cfg, &format!("cannot start: {e}"));
                 }
                 // No modal from a script (the control socket would hang until it is clicked).
-                if !self.ivars().quiet_start.get() {
+                if show_desktop && !self.ivars().quiet_start.get() {
                     self.alert(&format!("Cannot start {name}"), &e);
                 }
                 e
+            }
+        }
+    }
+
+    pub(crate) fn open_quick_app_from_menu(&self, app: debian::App, preferred: Option<&str>) {
+        if let Err(error) = self.open_quick_app(app, true, preferred) {
+            self.alert("Could not open the Debian app", &error);
+        }
+    }
+
+    fn open_quick_app(&self, app: debian::App, notify: bool, preferred: Option<&str>) -> Result<String, String> {
+        if self.ivars().quitting.get() {
+            return Err("DeskVM is quitting.".into());
+        }
+        let eligible = |c: &Config| c.distro == "debian" && (app != debian::App::Craterline || c.games);
+        let preferred = preferred.and_then(|vm| Config::load(vm).ok()).filter(eligible).map(|cfg| cfg.name);
+        if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            if preferred.as_ref().is_some_and(|vm| vm != &request.vm) {
+                return Err(format!("Quick Launch is still opening an app in {}. Try again once it opens.", request.vm));
+            }
+            if app == debian::App::Craterline && Config::load(&request.vm).is_ok_and(|cfg| !cfg.games) {
+                return Err("Craterline is disabled in the Debian VM that is starting.".into());
+            }
+            if !request.apps.contains(&app) {
+                request.apps.push(app);
+            }
+            request.notify |= notify;
+            return Ok(format!("Opening {} in {}", app.name(), request.vm));
+        }
+        let vm = preferred.or_else(|| self.sel_cfg().filter(eligible).map(|c| c.name)).or_else(|| {
+            list_vms().into_iter()
+                .filter(|n| Config::load(n).is_ok_and(|c| eligible(&c)))
+                .max_by_key(|n| self.is_up(n))
+        });
+        let create = vm.is_none();
+        let (cpus, memory, disk) = debian::QUICK_RESOURCES;
+        let vm = match vm {
+            Some(n) => n,
+            None => {
+                debian::image()?;
+                check_limits(cpus, memory, disk)?;
+                (1..).map(|i| if i == 1 { "debian".into() } else { format!("debian-{i}") })
+                    .find(|n| !vm_path(n).exists() && !PREPARING.lock().unwrap().contains_key(n))
+                    .unwrap()
+            }
+        };
+        *self.ivars().quick_launch.borrow_mut() = Some(QuickLaunch {
+            vm: vm.clone(), apps: vec![app], deadline: None, notify,
+        });
+        if create {
+            set_progress(&vm, "copying the Debian template");
+            *self.ivars().selected.borrow_mut() = Some(vm.clone());
+            self.rebuild();
+            let name = vm.clone();
+            std::thread::spawn(move || {
+                let result = create_vm(&name, cpus, memory, disk, "kde", "debian");
+                DispatchQueue::main().exec_async(move || MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.rebuild();
+                        match result {
+                            Ok(()) => m.start_quick_vm(&name),
+                            Err(error) => m.fail_quick_launch(&error),
+                        }
+                    }
+                }));
+            });
+        } else {
+            self.start_quick_vm(&vm);
+        }
+        Ok(format!("Opening {} in {vm}", app.name()))
+    }
+
+    fn start_quick_vm(&self, vm: &str) {
+        if self.ivars().quitting.get() {
+            self.ivars().quick_launch.borrow_mut().take();
+            return;
+        }
+        let status = self.start_vm_with_desktop(vm, false);
+        if status != "starting" && status != "already running" {
+            self.fail_quick_launch(&status);
+            return;
+        }
+        if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            request.deadline = Some(Instant::now() + Duration::from_secs(90));
+        }
+        self.check_quick_launch();
+    }
+
+    fn check_quick_launch(&self) {
+        let mut pending = self.ivars().quick_launch.borrow_mut();
+        let Some(request) = pending.as_mut() else { return };
+        let Some(deadline) = request.deadline else { return };
+        let expired = Instant::now() >= deadline;
+        if !apps::ready_for_quick_launch(&request.vm) {
+            drop(pending);
+            if expired {
+                self.fail_quick_launch("Debian did not connect to Apps Mode. Open its display from the VMs menu to check the guest.");
+            }
+            return;
+        }
+        let game_ready = request.apps.contains(&debian::App::Craterline)
+            && Config::load(&request.vm).is_ok_and(|cfg| cfg.games && ops::ensure_games(&cfg));
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut request.apps).into_iter()
+            .partition(|app| *app != debian::App::Craterline || game_ready);
+        let waiting_for_game = !waiting.is_empty();
+        let vm = request.vm.clone();
+        request.apps = waiting;
+        if !waiting_for_game {
+            pending.take();
+        }
+        drop(pending);
+        if !ready.is_empty() {
+            apps::quick_launch(&vm, &ready, self.mtm());
+        }
+        if waiting_for_game && expired {
+            self.fail_quick_launch("Craterline is still unavailable. Check the VM's Logs tab for the game installation status.");
+        }
+    }
+
+    fn fail_quick_launch(&self, error: &str) {
+        let request = self.ivars().quick_launch.borrow_mut().take();
+        if let Some(request) = request {
+            if let Ok(cfg) = Config::load(&request.vm) {
+                vm_log(&cfg, &format!("quick launch: {error}"));
+            } else {
+                eprintln!("{}: {error}", request.vm);
+            }
+            if request.notify {
+                self.alert("Could not open the Debian app", error);
             }
         }
     }
@@ -2244,7 +2534,7 @@ impl Manager {
     }
 
     /// "running", "suspended", "stopped", ... including VMs without a window.
-    fn state_text(&self, name: &str) -> String {
+    pub(crate) fn state_text(&self, name: &str) -> String {
         match self.ivars().running.borrow().get(name) {
             Some(w) => w.status_text(),
             None if crate::suspend_file_exists(name) => "suspended".into(),
@@ -2298,6 +2588,7 @@ impl Manager {
                 Pending::Snapshot(l) => ops::take_snapshot(&cfg, l),
                 Pending::Restore(id) => ops::restore_snapshot(&cfg, id),
                 Pending::Restart => Ok(()),
+                Pending::EnablePrivateNetwork => self.enable_private_network(&name),
             };
             if let Err(e) = result {
                 self.alert(&format!("{name}: that did not work"), &e);
@@ -2329,6 +2620,10 @@ impl Manager {
             !gone
         });
         self.run_pending();
+        apps::refresh_status_panel();
+        if !self.ivars().quitting.get() {
+            self.check_quick_launch();
+        }
         let up: BTreeSet<String> = self
             .ivars()
             .running
@@ -2433,9 +2728,9 @@ impl Manager {
             default = format!("ubuntu-{n}");
         }
         let a = NSAlert::new(mtm);
-        a.setMessageText(&ns("New Ubuntu 24.04 VM"));
+        a.setMessageText(&ns("New Linux VM"));
         a.setInformativeText(&ns(
-            "The first start installs the desktop (about 10 minutes) and restarts by itself. You are signed in automatically; the password is \"linux\".",
+            "Debian includes a ready-to-use session for individual apps. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));
@@ -2461,6 +2756,7 @@ impl Manager {
         let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(122.0, 0.0, 216.0, 26.0), false);
         popup.addItemWithTitle(&ns("Ubuntu 24.04 · KDE Plasma"));
         popup.addItemWithTitle(&ns("Fedora 43 · KDE Plasma"));
+        popup.addItemWithTitle(&ns("Debian 13 · Quick Apps"));
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
         a.window().setInitialFirstResponder(Some(&fields[0]));
@@ -2475,10 +2771,17 @@ impl Manager {
         let v: Vec<String> = fields.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect();
         let (distro, desktop) = match popup.indexOfSelectedItem() {
             1 => ("fedora", "kde"),
+            2 => ("debian", "kde"),
             _ => ("ubuntu", "kde"),
         };
         let (distro, desktop) = (distro.to_string(), desktop.to_string());
         let name = v[0].clone();
+        if distro == "debian" {
+            if let Err(error) = debian::image() {
+                self.alert("Debian template unavailable", &error);
+                return;
+            }
+        }
         let (Ok(cpus), Ok(mem), Ok(disk)) = (v[1].parse::<usize>(), v[2].parse::<u64>(), v[3].parse::<u64>()) else {
             self.alert("Invalid values", "CPUs, memory and disk must be whole numbers.");
             return;
@@ -2487,7 +2790,7 @@ impl Manager {
             self.alert("Invalid values", &e);
             return;
         }
-        if !valid_name(&name) || vm_path(&name).exists() {
+        if !valid_name(&name) || vm_path(&name).exists() || PREPARING.lock().unwrap().contains_key(&name) {
             self.alert("Invalid name", "Use a new name made of letters, digits, - or _.");
             return;
         }
@@ -2587,7 +2890,29 @@ impl Manager {
                 out
             }
             "status" => self.vm_state(&name) + "\n",
+            "audio" => match Config::load(&name) {
+                Ok(cfg) => match parts.next() {
+                    None | Some("status") => format!("{}\n", audio::status(&cfg)),
+                    Some(mode @ ("on" | "off")) => match self.set_mac_audio(cfg, mode == "on") {
+                        Ok(()) => {
+                            self.rebuild();
+                            format!("Mac Speakers {}\n", if mode == "on" { "enabled" } else { "disabled" })
+                        }
+                        Err(err) => format!("{err}\n"),
+                    },
+                    _ => "usage: audio NAME [status|on|off]\n".into(),
+                },
+                Err(err) => format!("{err}\n"),
+            },
+            "quick-app" => match debian::App::parse(&name) {
+                Some(app) => match self.open_quick_app(app, false, None) {
+                    Ok(status) => format!("{status}\n"),
+                    Err(error) => format!("{error}\n"),
+                },
+                None => "usage: quick-app firefox|terminal|craterline\n".into(),
+            },
             "retry-install" => match Config::load(&name) {
+                Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),
                 Ok(cfg) if self.is_up(&name) => {
                     self.retry_install_for(cfg);
                     "retrying the desktop install\n".into()
@@ -2598,6 +2923,8 @@ impl Manager {
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),
+            "panel" if name.is_empty() => apps::show_status_panel(),
+            "panel" => apps::test_status_panel(&name, &parts.collect::<Vec<_>>().join(" ")),
             "appstats" => apps::stats_text(),
             "click" | "rclick" | "key" | "close" | "wresize" | "wpng" => {
                 let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
@@ -2774,6 +3101,15 @@ impl Manager {
                         None => format!("mode={}\nstate={}\n", if cfg.overlay.is_empty() { "off" } else { &cfg.overlay }, if self.is_up(&name) { "starting" } else { "vm not running" }),
                     };
                 }
+                if args.as_slice() == ["enable-private"] {
+                    return match self.enable_private_network(&name) {
+                        Ok(()) => "Private networking enabled.\n".into(),
+                        Err(e) => e + "\n",
+                    };
+                }
+                if args[0] != "off" && (cfg.network != "user" || net_helper_path().is_none()) {
+                    return "Enable private networking for this VM in the Network tab first.\n".into();
+                }
                 if matches!(args[0], "pause" | "resume") {
                     if cfg.overlay.is_empty() {
                         return "no private network is set\n".into();
@@ -2865,6 +3201,9 @@ impl Manager {
             }
             "snap" => {
                 let mut shots: Vec<(PathBuf, Retained<NSView>)> = Vec::new();
+                if let Some(view) = apps::status_panel_view() {
+                    shots.push((vms_root().join(".snap-status-panel.png"), view));
+                }
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
                 }
