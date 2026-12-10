@@ -319,7 +319,7 @@ def make_logo():
 
 # ====================================================================== options
 class OptionsScene:
-    ROWS = ["Sound volume", "New CPU seats", "Aim help", "Weather", "Screen shake", "Sunburst effects"]
+    ROWS = ["Sound volume", "New CPU seats", "Aim help", "Weather", "Screen shake", "Blast effects"]
 
     def __init__(self, app):
         self.app = app

@@ -115,7 +115,8 @@ opens between rounds.
 In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
 never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
 Try **Sunburst** for a large crater, **Pinwheel** for shells that split on impact, and **Rampart**
-to raise dirt cover. The **Sunburst effects** option softens its impact flash. The additional
+to raise dirt cover. Destroyed tanks throw dirt, metal and sparks in three different patterns.
+**Blast effects → Reduced** softens Sunburst and wreck shockwaves. The additional
 weapons and fields are available online when everyone in the lobby supports them.
 Choose **Endless** below one round or set any finite round count in **New Game**. Set **Screen
 edges** to **Wrap** to have airborne shells cross between the left and right edges. Multiplayer

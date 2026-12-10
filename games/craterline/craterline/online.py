@@ -121,7 +121,7 @@ def capture(b):
             "cur": b.tanks.index(b.cur), "wind": float(b.wind)}
 
 
-def apply_state(b, s):
+def apply_state(b, s, *, show_destruction=False):
     """Snap a battle to another machine's state. Terrain colour is kept where it can be."""
     ter = b.terrain
     auth = unpack_mask(s["mask"], ter.solid.shape)
@@ -143,6 +143,13 @@ def apply_state(b, s):
         b.world.blit(ter.surf, (x0, 0), (x0, 0, x1 - x0, b.world.get_height()))
     for t, ts in zip(b.tanks, s["tanks"]):
         set_tank(t, ts)
+        if t.alive:
+            b.shown_destruction.discard(t.player.idx)
+        elif t.wreck:
+            if show_destruction:
+                b.show_destruction(t)
+            else:
+                b.shown_destruction.add(t.player.idx)
     for p, ps in zip(b.match.players, s["players"]):
         set_player(p, ps)
     b.cur = b.tanks[s["cur"]]
@@ -1027,7 +1034,7 @@ class Session:
 
     def apply_result(self, b, msg):
         self.pending_result = None
-        apply_state(b, msg["state"])
+        apply_state(b, msg["state"], show_destruction=True)
         b.turns = int(msg["n"])
         if msg.get("over"):
             b.end_round()

@@ -22,6 +22,7 @@ PROJECTILE_COLORS = {"dive": (98, 225, 255), "echo": (218, 153, 248),
                      "fault": (255, 184, 89), "ward": (136, 244, 183),
                      "sunburst": (255, 166, 70), "pinwheel": (240, 141, 180), "rampart": (211, 180, 117)}
 STARTER_AMMO = {"boulder": 2, "skipper": 1, "comet": 1}
+DESTRUCTION_STYLES = ("rupture", "fountain", "cookoff")
 
 
 class Player:
@@ -158,15 +159,18 @@ class Projectile:
 
 
 class Blast:
-    __slots__ = ("x", "y", "r", "t", "dur", "dirt", "hue", "sunburst")
+    __slots__ = ("x", "y", "r", "t", "dur", "dirt", "hue", "sunburst", "destruction")
 
-    def __init__(self, x, y, r, dirt=False, hue=None, sunburst=False):
+    def __init__(self, x, y, r, dirt=False, hue=None, sunburst=False, destruction=None):
         self.x, self.y, self.r = x, y, r
         self.t = 0.0
         self.dur = 2.5 if sunburst else 0.4 + r / 150.0
         self.dirt = dirt
         self.hue = hue
         self.sunburst = sunburst
+        self.destruction = destruction
+        if destruction is not None:
+            self.dur = 1.18
 
 
 def hue_rgb(h, s=0.85, v=1.0):
@@ -186,6 +190,9 @@ class Battle:
         self.reduced_blasts = reduced_blasts
         self.rng = np.random.default_rng(seed)
         self.prng = random.Random(seed)
+        self.destruction_offset = seed % len(DESTRUCTION_STYLES)
+        self.destruction_rng = random.Random(seed ^ 0x6C75)
+        self.shown_destruction = set()
         self.terrain = Terrain(style, self.rng, light=LIGHT.get(tod, 1.0))
         self.bg_normal = make_background(style, self.rng, tod=tod)
         self.bg_space = None
@@ -311,9 +318,9 @@ class Battle:
             g = min(g, self.terrain.surface_y(t.x + dx, t.y - 2))
         return g
 
-    def add_particles(self, x, y, n, color, speed=160, kind=0, life=0.9, size=2, up=0.0):
+    def add_particles(self, x, y, n, color, speed=160, kind=0, life=0.9, size=2, up=0.0, *, rng=None):
         n = min(n, max(0, MAX_PARTICLES - len(self.particles)))
-        r = self.prng
+        r = self.prng if rng is None else rng
         rainbow = self.match.flags.get("rainbow") and kind == 2
         for i in range(n):
             a = r.uniform(0, 2 * math.pi)
@@ -321,6 +328,38 @@ class Battle:
             lf = life * r.uniform(0.6, 1.2)
             c = hue_rgb(self.time * 0.7 + i / max(1, n)) if rainbow else color
             self.particles.append([x, y, math.cos(a) * s, math.sin(a) * s - up, lf, lf, c, size, kind])
+
+    def show_destruction(self, tank):
+        """Eject earth and metal once per wreck, independently of damage and terrain."""
+        seat = tank.player.idx
+        if seat in self.shown_destruction:
+            return
+        self.shown_destruction.add(seat)
+        if tank.y >= H:
+            return
+        x, y = tank.x, tank.y - 10
+        style = DESTRUCTION_STYLES[(self.destruction_offset + seat) % len(DESTRUCTION_STYLES)]
+        self.blasts.append(Blast(x, y, 46, destruction=style))
+        rng = self.destruction_rng
+        if style == "rupture":
+            dirt, sparks, shards, speed, lift = 36, 18, 12, 380, 170
+        elif style == "fountain":
+            dirt, sparks, shards, speed, lift = 22, 38, 8, 180, 310
+        else:
+            dirt, sparks, shards, speed, lift = 30, 24, 10, 270, 225
+        for side in (-1, 1):
+            edge = x + side * 20
+            ground = self.terrain.surface_y(edge, y)
+            if ground < H and ground - y <= 54:
+                color = self.terrain.sample_color(edge, ground + 2)
+                self.add_particles(edge, ground - 3, dirt // 2, color, speed=speed, life=1.7,
+                                   size=3, up=lift, rng=rng)
+        self.add_particles(x, y, sparks, (255, 181, 76), speed=speed * 0.7, kind=2, life=0.9,
+                           size=3, up=lift * 0.75, rng=rng)
+        self.add_particles(x, y, shards, tank.player.color, speed=speed * 0.85, kind=4, life=1.5,
+                           size=6, up=lift, rng=rng)
+        self.add_particles(x, y, 11, (77, 69, 65), speed=83, kind=1, life=2.1, size=7, up=65, rng=rng)
+        self.play("dirt" if style == "rupture" else "rumble", 0.55)
 
     def trace(self, tank, angle, power, t_max=20.0, dt=1 / 40, weapon=None):
         """Flight path from the muzzle: (xs, ys, end_index, hit) with the round's gravity and wind."""
@@ -539,7 +578,7 @@ class Battle:
                 owner.player.money += KILL_BONUS
             self.pending.append([0.35, ("deathblast", t, owner)])
 
-    def explode(self, x, y, r, dmg, owner, sound=True, hue=None, sunburst=False):
+    def explode(self, x, y, r, dmg, owner, sound=True, hue=None, sunburst=False, *, fireball=True):
         cols = []
         for _ in range(6):
             sx = x + self.prng.uniform(-r, r) * 0.7
@@ -549,7 +588,8 @@ class Battle:
         self.terrain.carve(x, y, r)
         if self.match.flags.get("rainbow"):
             hue = self.time * 0.37 + x * 0.002
-        self.blasts.append(Blast(x, y, r, hue=hue, sunburst=sunburst))
+        if fireball:
+            self.blasts.append(Blast(x, y, r, hue=hue, sunburst=sunburst))
         self.shake = max(self.shake, min(16.0, r / 4.5))
         for t in self.tanks:
             if not t.alive:
@@ -1005,8 +1045,9 @@ class Battle:
                 self.pending.remove(ev)
                 kind, t, owner = ev[1]
                 if kind == "deathblast":
-                    self.explode(t.x, t.y - 6, 34, 30, owner)
+                    self.explode(t.x, t.y - 6, 34, 30, owner, fireball=False)
                     self.add_particles(t.x, t.y - 8, 20, t.player.color, speed=200, kind=0, life=1.2, size=3, up=150)
+                    self.show_destruction(t)
         for b in self.blasts:
             b.t += dt
         self.blasts = [b for b in self.blasts if b.t < b.dur]
@@ -1057,7 +1098,7 @@ class Battle:
             if kind == 1:          # smoke: drifts with the wind, rises
                 q[2] += (drift - q[2]) * dt
                 q[3] += (-30 - q[3]) * dt
-            elif kind == 0:        # debris: falls, stops on dirt
+            elif kind in (0, 4):   # earth and metal: fall and stop on dirt
                 q[3] += g * dt
             elif kind == 2:        # spark: drag and light gravity
                 q[2] *= 1 - 1.8 * dt
@@ -1067,7 +1108,7 @@ class Battle:
                 q[3] += (-40 - q[3]) * dt
             q[0] += q[2] * dt
             q[1] += q[3] * dt
-            if kind == 0 and solid(q[0], q[1]):
+            if kind in (0, 4) and solid(q[0], q[1]):
                 continue
             keep.append(q)
         self.particles = keep
@@ -1149,6 +1190,12 @@ class Battle:
             elif kind == 3:
                 if (flick + x) % 3:
                     dst.fill(ui.lerp_col((200, 80, 30), q[6], k), (x, y, 2, 2))
+            elif kind == 4:
+                spin = q[4] * 17 + q[5] * 9
+                dx, dy = int(q[7] * math.cos(spin)), int(q[7] * math.sin(spin))
+                col = ui.lerp_col((67, 60, 57), q[6], k)
+                pygame.draw.polygon(dst, col, ((x - dx, y - dy), (x + dx, y + dy),
+                                               (x - dy // 2, y + dx // 2)))
             else:
                 dst.fill(q[6], (x, y, q[7], q[7]))
         self.draw_weather(dst)
@@ -1339,6 +1386,9 @@ class Battle:
     def draw_blast(self, dst, b, ox, oy):
         k = b.t / b.dur
         x, y = int(b.x) + ox, int(b.y) + oy
+        if b.destruction is not None:
+            self.draw_destruction(dst, x, y, b)
+            return
         if b.sunburst:
             self.draw_sunburst(dst, x, y, b.r, b.t)
             return
@@ -1364,6 +1414,33 @@ class Battle:
         else:
             kk = (k - 0.55) / 0.45
             pygame.draw.circle(dst, ui.lerp_col(mid, cool, kk), (x, y), int(rr * (1 + 0.2 * kk)), max(1, int(7 * (1 - kk))))
+
+    def draw_destruction(self, dst, x, y, blast):
+        sky = self.bg.get_at((min(W - 1, max(0, x)), min(H - 1, max(HUD_H, y - 60))))[:3]
+        if blast.destruction == "rupture":
+            pulses = ((0, 0, 0.00, 1.55, 0.22), (0, -4, 0.16, 1.12, 0.27))
+            color = (243, 151, 80)
+        elif blast.destruction == "fountain":
+            pulses = ((0, -17, 0.04, 0.52, 0.84), (0, -39, 0.22, 0.65, 0.96))
+            color = (255, 208, 127)
+        else:
+            pulses = ((-15, 0, 0.0, 0.62, 0.65), (16, -13, 0.19, 0.54, 0.68),
+                      (-5, -27, 0.37, 0.7, 0.78))
+            color = (244, 130, 95)
+        for dx, dy, delay, width, height in pulses:
+            age = (blast.t - delay) / 0.62
+            if 0 <= age < 1:
+                radius = blast.r * (0.25 + age * 1.65)
+                w, h = max(2, int(radius * width)), max(2, int(radius * height))
+                tint = ui.lerp_col(color, sky, 0.65 * age + (0.24 if self.reduced_blasts else 0))
+                if age < 0.46:
+                    heat = 1 - age / 0.46
+                    core_w = max(2, int(w * (0.45 + 0.2 * heat)))
+                    core_h = max(2, int(h * (0.45 + 0.2 * heat)))
+                    hot = ui.lerp_col(tint, (253, 228, 176), heat * (0.36 if self.reduced_blasts else 0.83))
+                    pygame.draw.ellipse(dst, hot, (x + dx - core_w, y + dy - core_h, core_w * 2, core_h * 2))
+                pygame.draw.ellipse(dst, tint, (x + dx - w, y + dy - h, w * 2, h * 2),
+                                    max(1, int(3 * (1 - age))))
 
     def draw_sunburst(self, dst, x, y, radius, t):
         # A ground shock front, a rising column and a wind-sheared canopy. This only draws pixels

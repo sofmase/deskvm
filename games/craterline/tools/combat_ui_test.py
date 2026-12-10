@@ -138,6 +138,44 @@ class CombatFeedbackTest(unittest.TestCase):
         self.assertEqual(host.round_started, 1)
         self.assertEqual(host.match.players[2].money, 350)
 
+    def test_destruction_profiles_show_distinct_pulses_and_keep_the_battle_state(self):
+        b = self.battle
+        state = online.capture(b)
+        rng_state = b.prng.getstate()
+        for tank in b.tanks[:3]:
+            b.show_destruction(tank)
+        styles = {blast.destruction for blast in b.blasts}
+        self.assertEqual(styles, {"rupture", "fountain", "cookoff"})
+        self.assertTrue({0, 1, 2, 4}.issubset({particle[8] for particle in b.particles}))
+        samples = set()
+        for blast in b.blasts:
+            size = (220, 180)
+            frame = pygame.Surface(size)
+            blast.t = 0.32
+            b.draw_destruction(frame, size[0] // 2, 100, blast)
+            samples.add(pygame.image.tobytes(frame, "RGB"))
+        self.assertEqual(len(samples), 3)
+        self.assertEqual(online.capture(b), state)
+        self.assertEqual(b.prng.getstate(), rng_state)
+
+    def test_online_result_shows_missing_wreck_effect_once_and_snapshots_remain_quiet(self):
+        b = self.battle
+        tank = b.tanks[1]
+        before = online.capture(b)
+        tank.alive, tank.wreck, tank.hp = False, True, 0
+        after = online.capture(b)
+
+        online.apply_state(b, before)
+        online.apply_state(b, after, show_destruction=True)
+        online.apply_state(b, after, show_destruction=True)
+        self.assertEqual(len(b.blasts), 1)
+
+        b.blasts.clear()
+        online.apply_state(b, before)
+        online.apply_state(b, after)
+        online.apply_state(b, after, show_destruction=True)
+        self.assertEqual(b.blasts, [])
+
 
 if __name__ == "__main__":
     unittest.main()
