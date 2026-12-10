@@ -441,8 +441,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   `cloudflare.config.ts` and `npm run deploy` use `cf` 1.1.0 for production, while `wrangler dev`
   uses `wrangler.toml` locally. The installed global `cf` 0.15 expects build output v0 and
   current Wrangler emits v1. Verified the repo's deploy dry run, HTTPS health, 8/8 local
-  and 7/7 live protocol checks (short idle timeout tested locally), and two live games
-  with 75 matching turns, including a player leaving. The Mac app is not rebuilt in this check.
+  and 7/7 live protocol checks (short idle timeout tested locally). Four live game scenarios
+  matched on 326 turns, including leaving, reconnecting after a cut, and rejoining a saved seat.
+  `v0.1.1-dev.10` packages commit `93e9ea3`: 21 Rust tests passed, `tools/package-dmg.sh`
+  verified the development build locally, and the bundled game contains the production URL.
+  The production matches were headless Mac tests. The packaged game's guest UI was not exercised.
 - **Status menu redesign + Debian auto-download**: the status item is one native menu, no
   popover. Order: Quick Launch (Firefox/Terminal/Craterline, plus a progress row while it
   works), then per VM (running first) a header `vm · Apps mode|Desktop|Stopped|Suspended`,
