@@ -279,6 +279,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Firefox scroll performance comparison**: reproduced the Apps Mode
+  slowdown in an isolated Debian VM. Fast display quality brought the two modes close
+  at the same window size. Improving the Sharp capture path remains open.
+- `done (2026-12-10)` **Craterline recording-based sound**: package stereo recordings for
+  cannon fire, impacts, explosions, debris and the energy beam.
 - `done (2026-12-10)` **Desktop guest audio and Craterline refresh**: route Linux
   playback to macOS, fix Start Battle during name entry, and refresh battlefield art.
 - `done (2026-12-10)` **Craterline arsenal and ranges**: four new weapons, shared starting
@@ -413,6 +418,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Craterline sampled combat effects** (`913f95a`): the owner reported that the same
+  audio fixture sounded similar directly on the Mac and through Debian. Added six edited
+  CC0 recordings, credited in the game package, and set the game mixer to 48 kHz stereo.
+  Built and verified the compact arm64 DMG, launched its game in an isolated Debian VM,
+  matched all six installed files by SHA-256 and loaded and played each event with SDL's
+  dummy output. The four-round self-test and missing-file fallback passed. The updated
+  recordings still need the owner's listening feedback.
+- **Firefox scrolling**: a local text-and-graphics page in Debian 13 used the same
+  1332×871-point Firefox window on the same 2-vCPU guest in both modes. At 2× scale,
+  Firefox's timed `requestAnimationFrame` scroll ran at about 10 updates/s in Apps Mode
+  and 13–15 in Desktop. Apps Mode transferred 116–126 MB/s over the measurement interval.
+  At 1× scale the same-size window reached about 33 updates/s in both modes. These are
+  browser callback rates for this test page. The owner's display settings were kept.
 - **Audio after a pause**: the owner's installed build produced an opening click and then
   went quiet. A 760 Hz diagnostic still reached the guest's playback monitor. Keep the
   Mac hardware queue fed while the guest is silent and refill a small PCM buffer before
