@@ -1,11 +1,11 @@
 //! DeskVM's macOS status item: one menu (filled by `AppsMenu::fill_quick`) with Quick Launch,
-//! every VM's programs and each VM's controls. While Quick Launch downloads or boots Debian the
-//! item's title shows how far it got, and a small window under the icon says what it is doing
-//! and for how long, so a click from the menu bar never goes silent.
+//! every VM's programs and each VM's controls. Keep the icon square so it takes the same space
+//! throughout Quick Launch. The menu and a small progress window show the current step.
 
 use super::*;
 use objc2_app_kit::{NSBackingStoreType, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle,
-    NSStatusBar, NSStatusItem, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSScreen, NSSquareStatusItemLength, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask};
 
 const HUD_W: f64 = 320.0;
@@ -30,11 +30,11 @@ struct Linger {
 
 struct ItemIvars {
     item: Retained<NSStatusItem>,
-    title: RefCell<String>,
     hud: OnceCell<Hud>,
     started: Cell<Option<Instant>>,
     names: RefCell<String>,
     linger: RefCell<Option<Linger>>,
+    menu_opens: Cell<u64>,
 }
 
 thread_local! {
@@ -71,16 +71,18 @@ define_class!(
 
 impl StatusItem {
     fn new(mtm: MainThreadMarker, menus: &AppsMenu) -> Retained<Self> {
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
-        item.setAutosaveName(Some(&ns("DeskVM.QuickAccess")));
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
+        // Give the compact item a fresh slot instead of restoring the old variable-width placement.
+        item.setAutosaveName(Some(&ns("DeskVM.StatusMenu")));
         if let Some(button) = item.button(mtm) {
             if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &ns("macwindow.on.rectangle"), Some(&ns("DeskVM")),
             ) {
                 icon.setTemplate(true);
                 button.setImage(Some(&icon));
-                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             } else {
+                item.setLength(NSVariableStatusItemLength);
                 button.setTitle(&ns("DeskVM"));
             }
             button.setToolTip(Some(&ns("DeskVM")));
@@ -91,8 +93,8 @@ impl StatusItem {
         menus.fill_quick(&menu);
         item.setMenu(Some(&menu));
         let this = Self::alloc(mtm).set_ivars(ItemIvars {
-            item, title: RefCell::new(String::new()), hud: OnceCell::new(), started: Cell::new(None),
-            names: RefCell::new(String::new()), linger: RefCell::new(None),
+            item, hud: OnceCell::new(), started: Cell::new(None),
+            names: RefCell::new(String::new()), linger: RefCell::new(None), menu_opens: Cell::new(0),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -141,16 +143,37 @@ impl StatusItem {
         })
     }
 
-    /// Under the status item, kept on its screen.
-    fn place_hud(&self, panel: &NSPanel) {
-        let Some(win) = self.ivars().item.button(self.mtm()).and_then(|b| b.window()) else { return };
-        let icon = win.frame();
-        let mut x = icon.origin.x + icon.size.width / 2.0 - HUD_W / 2.0;
-        if let Some(screen) = win.screen() {
-            let vf = screen.visibleFrame();
-            x = x.min(vf.origin.x + vf.size.width - HUD_W - 8.0).max(vf.origin.x + 8.0);
+    fn icon_anchor(&self) -> Option<(NSRect, Retained<NSScreen>)> {
+        let item = &self.ivars().item;
+        if !item.isVisible() {
+            return None;
         }
-        panel.setFrameOrigin(NSPoint::new(x, icon.origin.y - HUD_H - 6.0));
+        let window = item.button(self.mtm())?.window()?;
+        let frame = window.frame();
+        let screen = window.screen()?;
+        let bounds = screen.frame();
+        let top = bounds.origin.y + bounds.size.height;
+        // The button can have a window even while macOS parks it off screen.
+        (frame.origin.x >= bounds.origin.x
+            && frame.origin.x + frame.size.width <= bounds.origin.x + bounds.size.width
+            && frame.origin.y >= top - 2.0 * frame.size.height
+            && frame.origin.y < top).then_some((frame, screen))
+    }
+
+    /// Under the status item, or beside the menu bar when macOS hides the icon.
+    fn place_hud(&self, panel: &NSPanel) {
+        let (x, top) = if let Some((icon, screen)) = self.icon_anchor() {
+            let vf = screen.visibleFrame();
+            let x = (icon.origin.x + icon.size.width / 2.0 - HUD_W / 2.0)
+                .min(vf.origin.x + vf.size.width - HUD_W - 8.0).max(vf.origin.x + 8.0);
+            (x, icon.origin.y)
+        } else if let Some(screen) = NSScreen::mainScreen(self.mtm()) {
+            let vf = screen.visibleFrame();
+            (vf.origin.x + vf.size.width - HUD_W - 8.0, vf.origin.y + vf.size.height)
+        } else {
+            return;
+        };
+        panel.setFrameOrigin(NSPoint::new(x, top - HUD_H - 6.0));
     }
 
     fn hide_hud(&self) {
@@ -222,24 +245,6 @@ impl StatusItem {
             hud.panel.orderFrontRegardless();
         }
     }
-
-    /// Show Quick Launch progress next to the icon; nothing otherwise.
-    fn update(&self) {
-        self.update_hud();
-        let title = quick_progress().map(|p| format!(" {}", short_progress(&p))).unwrap_or_default();
-        if *self.ivars().title.borrow() == title {
-            return;
-        }
-        if let Some(button) = self.ivars().item.button(self.mtm()) {
-            button.setTitle(&ns(&title));
-        }
-        *self.ivars().title.borrow_mut() = title;
-    }
-}
-
-/// The menu-bar form of a progress line: "downloading Debian: 37% of 1.2 GB" → "37%".
-fn short_progress(p: &str) -> String {
-    p.split_whitespace().find(|w| w.ends_with('%')).map(str::to_owned).unwrap_or_else(|| "…".into())
 }
 
 pub(super) fn install(mtm: MainThreadMarker, menus: &AppsMenu) {
@@ -280,9 +285,46 @@ pub(crate) fn hide_progress() {
 pub(super) fn refresh() {
     ITEM.with(|cell| {
         if let Some(item) = cell.get() {
-            item.update();
+            item.update_hud();
         }
     });
+}
+
+pub(super) fn record_open() {
+    ITEM.with(|cell| {
+        if let Some(status) = cell.get() {
+            let count = &status.ivars().menu_opens;
+            count.set(count.get() + 1);
+        }
+    });
+}
+
+/// Describe the registered item's AppKit window for the control socket.
+pub(super) fn diagnostics() -> String {
+    ITEM.with(|cell| {
+        let Some(status) = cell.get() else { return "no status item\n".into() };
+        let mtm = status.mtm();
+        let item = &status.ivars().item;
+        let mut s = format!("visible={} length={} menu_bar_visible={} opens={} on_screen={}\n",
+                            item.isVisible(), item.length(), NSMenu::menuBarVisible(mtm),
+                            status.ivars().menu_opens.get(), status.icon_anchor().is_some());
+        if let Some(button) = item.button(mtm) {
+            s.push_str(&format!("button frame={:?} image={:?} hidden={} enabled={}\n",
+                               button.frame(), button.image().map(|i| i.size()),
+                               button.isHiddenOrHasHiddenAncestor(), button.isEnabled()));
+            if let Some(window) = button.window() {
+                s.push_str(&format!("window frame={:?} visible={} occlusion={:?} number={}\n",
+                                   window.frame(), window.isVisible(), window.occlusionState(), window.windowNumber()));
+            } else {
+                s.push_str("no button window\n");
+            }
+        }
+        for screen in objc2_app_kit::NSScreen::screens(mtm).iter() {
+            s.push_str(&format!("screen={:?} visible={:?} safe_right={:?}\n",
+                                screen.frame(), screen.visibleFrame(), screen.auxiliaryTopRightArea()));
+        }
+        s
+    })
 }
 
 /// Open the status menu (after the caller returns: the menu runs its own tracking loop).

@@ -279,6 +279,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Missing macOS menu bar icon in Dev 10**: port the compact
+  post-launch status item. On the owner's Mac, enabling the ChatGPT menu-bar entry
+  was also required for macOS to place the DeskVM icon on screen. See Progress.
 - `proposed (2026-12-10)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
@@ -436,6 +439,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **MacBook Air menu bar diagnosis** (`deskvm-menu-bar-fix`, ported from `8636d19`): register
+  a square status item after AppKit finishes launching and keep Quick Launch progress in its
+  panel. On macOS 26.6.2, `panel inspect` showed the installed item's window at `(0,-5)`
+  after a Finder launch despite both DeskVM toggles being on. Cycling those entries and
+  enabling Codex Computer Use alone had no effect. Enabling ChatGPT in Menu Bar settings
+  moved the native window to `(1058,1073)` and it stayed there with Codex Computer Use off.
+  Verified native menu-open callbacks, the local arm64 DMG, and 21 Rust tests. The system
+  preference is machine-specific and the app never changes it.
 - **Craterline production relay** (`craterline-cloudflare-relay`): deployed Worker version
   `f6781c8c-104f-450f-a9a4-bd4c0254a9a4` with a SQLite-backed Durable Object per room.
   `cloudflare.config.ts` and `npm run deploy` use `cf` 1.1.0 for production, while `wrangler dev`

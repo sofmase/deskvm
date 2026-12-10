@@ -56,6 +56,10 @@ Click the **DeskVM icon on the right side of the macOS menu bar** for direct Fir
 Craterline shortcuts. Choose **VM Controls** in the same menu for the VM picker, power and display
 controls, and the **Open App** list for a running VM. **Open Library** opens the full VM settings.
 
+If the icon is missing on macOS Tahoe, check **System Settings → Menu Bar → Allow in the Menu Bar**.
+In a reported case, macOS also hid DeskVM when its launching app's entry was switched off.
+The shortcuts are also available from the DeskVM window menu.
+
 Choose **Firefox**, **Terminal**, or **Craterline** under **VMs → Quick Launch**. Each running VM also has its own
 **Open app** menu for its installed applications.
 DeskVM uses the selected Debian VM, finds an existing one, or creates a 2-CPU, 3-GB VM with a
