@@ -1,8 +1,18 @@
-"""Synthesised sound effects (numpy) with a mute toggle."""
+"""Recorded combat effects and synthesized cues with a mute toggle."""
+from pathlib import Path
+
 import numpy as np
 import pygame
 
 SR = 22050
+SFX_DIR = Path(__file__).with_name("sfx")
+RECORDINGS = {
+    "fire": ("cannon", "cannon-alt"),
+    "boom_s": ("impact",),
+    "boom_l": ("explosion",),
+    "beam": ("beam",),
+    "dirt": ("debris",),
+}
 
 
 def _t(sec):
@@ -84,6 +94,7 @@ class Sound:
         self.muted = False
         self.volume = volume
         self.sounds = {}
+        self.next_variant = {}
 
     def _initialize(self):
         if self.attempted:
@@ -91,18 +102,27 @@ class Sound:
         self.attempted = True
         try:
             if not pygame.mixer.get_init():
-                pygame.mixer.init(SR, -16, 2, 512)
+                pygame.mixer.init(48000, -16, 2, 1024)
             freq, _fmt, ch = pygame.mixer.get_init()
             pygame.mixer.set_num_channels(16)
             rng = np.random.default_rng(7)
             for name, wave in _build(rng).items():
+                samples = []
+                for clip in RECORDINGS.get(name, ()):
+                    try:
+                        samples.append(pygame.mixer.Sound(str(SFX_DIR / f"{clip}.wav")))
+                    except (OSError, pygame.error) as exc:
+                        print(f"craterline: cannot load {clip}: {exc}")
+                if samples:
+                    self.sounds[name] = tuple(samples)
+                    continue
                 if freq != SR:
-                    idx = (np.arange(int(wave.size * freq / SR)) * SR / freq).astype(int)
-                    wave = wave[np.clip(idx, 0, wave.size - 1)]
+                    idx = np.arange(int(wave.size * freq / SR)) * SR / freq
+                    wave = np.interp(idx, np.arange(wave.size), wave)
                 pcm = (np.clip(wave, -1, 1) * 22000).astype(np.int16)
                 if ch > 1:
                     pcm = np.repeat(pcm[:, None], ch, axis=1)
-                self.sounds[name] = pygame.sndarray.make_sound(pcm)
+                self.sounds[name] = (pygame.sndarray.make_sound(pcm),)
             self.ok = True
         except (pygame.error, ValueError) as exc:
             self.sounds.clear()
@@ -114,8 +134,11 @@ class Sound:
         self._initialize()
         if not self.ok:
             return
-        snd = self.sounds.get(name)
-        if snd:
+        samples = self.sounds.get(name)
+        if samples:
+            i = self.next_variant.get(name, 0)
+            snd = samples[i]
+            self.next_variant[name] = (i + 1) % len(samples)
             snd.set_volume(max(0.0, min(1.0, vol * self.volume)))
             snd.play()
 
