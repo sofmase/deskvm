@@ -279,6 +279,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **Craterline maps and arsenal**: three new fields, three weapons, six
+  training courses, Sunburst effects, optional horizontal wrap and unlimited rounds.
 - `done (2026-12-10)` **Direct menu bar Quick Launch**: put Debian programs in the
   native status menu and center the icons beside the card labels in VM Controls.
 - `done (2026-12-10)` **Menu bar panel**: Quick Launch, VM list and controls, and
@@ -430,6 +432,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Craterline fields, weapons, and match rules** (`9130c9f`): add Glass Basin, Twin Summits and
+  Tidal Steps, Sunburst's crater, shockwaves and smoke, Pinwheel's impact fragments and Rampart
+  dirt cover. Add Wrap to local setup and compatible lobbies, and Endless and uncapped finite
+  round counts. Use the Scorched Earth 1.5 shareware executable's option strings and bundled
+  manual as research. Verified 15 focused tests, the four-round self-test on macOS and from the
+  installed Debian game, all six loopback multiplayer scenarios, a full 13-round match with
+  200 matching turn digests, and the local Endless transition into round 14. Built and verified
+  the development DMG and launched the bundled game as a Mac window from a fresh Debian VM.
 - **Direct status menu shortcuts** (`e1ff3d1`): the native `NSStatusItem` menu puts
   Firefox, Terminal and Craterline first, followed by VM Controls and Open Library.
   The status item keeps its menu bar position with an autosave name. Within VM Controls
