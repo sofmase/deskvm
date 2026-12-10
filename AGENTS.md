@@ -83,6 +83,8 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - **Debian Quick Launch starts from a base guest and provisions the selected app**
   (2026-12-10). Terminal needs only SSH. The full KDE Plasma desktop is available
   through the install action in Overview.
+- **Quick Launch Chrome uses a persistent, encrypted profile** and opens without a KDE
+  Wallet configuration dialog (2026-12-11).
 - **The status menu is the one place to open programs with minimum clicks**: Quick
   Launch plus every running VM's apps; no separate "VM Controls" popover that repeats it
   (2026-12-10).
@@ -374,6 +376,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
+  Chrome keyring and preserve the guest's standard Chrome profile.
 - `done (2026-12-11)` **Craterline online CPU opponents and drop-in play**.
 - `done (2026-12-11)` **Craterline Retina presentation**: use a high-DPI Cocoa renderer
   with nearest-neighbor sampling for the native macOS window. Map input through the
@@ -550,6 +554,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Chrome encrypted profile** (`a780e4b`): run Chrome with a dedicated Secret Service
+  and an encrypted keyring unlocked by the VM's host-side key over the read-only metadata
+  share. Verified Chrome's Mac window, a test secret encrypted on disk, and automatic
+  unlock after a VM restart. Verified that an APFS clone and a VM export/import preserve the
+  key with mode 0600. Existing Chrome profiles keep their original backend.
 - **Craterline online CPU opponents** (Dev 16): start with one CPU by default and configure
   the number in the lobby. Drop-in spectators replay the current shot and take over a live
   CPU tank at a turn boundary, or keep watching if all tanks have players. Existing players
