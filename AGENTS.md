@@ -279,6 +279,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-10)` **KDE Plasma for Debian Quick Apps**: offer an optional
+  Plasma Wayland session on an existing Debian VM while keeping the template compact.
+- `done (2026-12-10)` **Fast Apps Mode on Retina**: fill the Mac window with the
+  1× guest frame. The user reported that Konsole covered only a quarter of the window.
 - `done (2026-12-10)` **Firefox scroll performance comparison**: reproduced the Apps Mode
   slowdown in an isolated Debian VM. Fast display quality brought the two modes close
   at the same window size. Improving the Sharp capture path remains open.
@@ -418,6 +422,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-10
+- **Optional Plasma and Fast app rendering** (`36ba896`): the Debian Overview can install
+  a minimal Plasma Wayland session from the Debian repository and restart into it with the
+  existing greetd autologin and standalone KWin fallback. Keep the template unchanged.
+  Installed about 142 MB of packages that add 434 MB on the guest disk. Verified the Plasma
+  panel, System Settings, Wayland session and DeskVM display and Apps services after a
+  reboot of an existing Debian guest. Guard both the Debian Waybar systemd unit and the two
+  DeskVM launcher units, since systemd still starts a skipped unit's dependencies. Confirmed
+  Fast Quick Launch sends a 793×423 guest surface to the 793×423-point Mac window and that
+  Konsole's content fills it on a Retina Mac. All 21 Rust tests and compact arm64 DMG passed.
 - **Craterline sampled combat effects** (`913f95a`): the owner reported that the same
   audio fixture sounded similar directly on the Mac and through Debian. Added six edited
   CC0 recordings, credited in the game package, and set the game mixer to 48 kHz stereo.
