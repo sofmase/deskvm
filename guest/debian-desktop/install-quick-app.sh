@@ -6,12 +6,13 @@ desktop_user=${2:-}
 case "${1:-}" in
     desktop) packages= ;;
     firefox) packages='firefox-esr fonts-noto-color-emoji' ;;
-    # Chrome's first-run terms dialog uses Qt in DeskVM's Wayland session.
-    chrome) packages='google-chrome-stable qt6-wayland gnome-keyring' ;;
-    dolphin) packages='dolphin qt6-wayland kf6-breeze-icon-theme' ;;
+    chrome) packages='google-chrome-stable gnome-keyring' ;;
+    dolphin) packages='dolphin kf6-breeze-icon-theme' ;;
     craterline) packages='python3-pygame python3-numpy fonts-dejavu-core' ;;
     *) exit 2 ;;
 esac
+# kscreen-doctor uses the Qt Wayland plugin even when the selected app does not use Qt.
+packages="$packages qt6-wayland"
 
 install -d /var/lib/deskvm
 exec 9>/var/lib/deskvm/apt.lock

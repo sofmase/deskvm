@@ -7,13 +7,13 @@ const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quic
 const CHROME_LAUNCHER: &str = include_str!("../guest/debian-desktop/deskvm-chrome.sh");
 pub(crate) const CHROME_KEYRING_FILE: &str = "guest/chrome-keyring";
 
-pub(crate) const IMAGE: &str = "deskvm-debian13-base-arm64.qcow2";
+pub(crate) const IMAGE: &str = "deskvm-debian13-desktop-v2-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
-pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-2/deskvm-debian13-base-arm64.qcow2";
-pub(crate) const IMAGE_SHA256: &str = "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f";
-const IMAGE_SIZE: u64 = 408_223_744;
+pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-4/deskvm-debian13-desktop-v2-arm64.qcow2";
+pub(crate) const IMAGE_SHA256: &str = "2e2758ad55d98004c1afa05fd4fcd56676d689bbe1236f7277e9e0b6bcd7da0b";
+const IMAGE_SIZE: u64 = 895_942_656;
 // The base and standalone KWin session are lighter than the optional full Plasma desktop.
-pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (2, 3, 12);
+pub(crate) const QUICK_RESOURCES: (usize, u64, u64) = (4, 4, 12);
 
 /// greetd for DeskVM's Debian VMs: autologin into the session loop at boot; the stock text
 /// greeter stays the default session (greetd runs `default_session` as its greeter, so it
@@ -53,6 +53,7 @@ pub(crate) enum Plasma {
 
 pub(crate) const PLASMA_STATS: &str = r#"
 if grep -qx 'debian-13-base' /etc/deskvm-template 2>/dev/null; then echo debian_base=1; fi
+if [ -f /etc/deskvm-craterline-runtime ]; then echo craterline_runtime=1; fi
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 if locker=$(busctl --user --timeout=1 call org.freedesktop.DBus /org/freedesktop/DBus \
@@ -110,7 +111,13 @@ sudo -n cloud-init status --wait >/dev/null 2>&1 || true
 sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
 {QUICK_INSTALLER}
 DESKVM_QUICK_INSTALLER
-"#, app.id());
+# An older image can start KWin before Qt Wayland is installed. Fit the live display
+# as soon as the package is available, using the environment of the graphical session.
+if systemctl --user is-active --quiet deskvm-coherence.service; then
+    systemd-run --user --quiet --wait --pipe -p RuntimeMaxSec=5s /bin/sh -s -- --once <<'DESKVM_DISPLAY' || true
+{display}DESKVM_DISPLAY
+fi
+"#, app.id(), display = crate::DISPLAY_SCRIPT);
     crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
     match app {
         App::Chrome => prepare_chrome(cfg),

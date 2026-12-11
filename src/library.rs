@@ -58,6 +58,8 @@ struct Pane {
     vm: String,
     /// The width the pane was laid out for.
     width: f64,
+    /// The height of the rows, before expanding to fill the viewport.
+    content_height: f64,
     text: Option<Retained<NSTextView>>,
     /// Shape of list content; when it changes the pane is rebuilt.
     signature: String,
@@ -635,23 +637,29 @@ struct Form<'a> {
     view: Retained<FlippedView>,
     y: f64,
     width: f64,
+    compact: bool,
     mtm: MainThreadMarker,
 }
 
 impl<'a> Form<'a> {
     const X: f64 = 28.0;
 
+    fn row_height(&self) -> f64 {
+        if self.compact { 20.0 } else { 26.0 }
+    }
+
     fn section(&mut self, title: &str) {
-        self.y += if self.y > 20.0 { 22.0 } else { 6.0 };
+        let (gap, heading, inset) = if self.compact { (10.0, 20.0, 7.0) } else { (22.0, 24.0, 10.0) };
+        self.y += if self.y > 20.0 { gap } else { 6.0 };
         let l = label(title, 13.0, true, false, self.mtm);
         l.setFrame(rect(Self::X, self.y, self.width - 2.0 * Self::X, 18.0));
         self.view.addSubview(&l);
-        self.y += 24.0;
+        self.y += heading;
         let line = NSBox::initWithFrame(NSBox::alloc(self.mtm), rect(Self::X, self.y, self.width - 2.0 * Self::X, 1.0));
         line.setBoxType(NSBoxType::Separator);
         line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         self.view.addSubview(&line);
-        self.y += 10.0;
+        self.y += inset;
     }
 
     fn key(&mut self, text: &str) {
@@ -668,7 +676,7 @@ impl<'a> Form<'a> {
         v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         v.setSelectable(true);
         self.view.addSubview(&v);
-        self.y += 26.0;
+        self.y += self.row_height();
         v
     }
 
@@ -681,7 +689,7 @@ impl<'a> Form<'a> {
         c.setFrame(rect(Self::X + LABEL_W + 232.0, self.y + 2.0, self.width - LABEL_W - 260.0 - 2.0 * Self::X, 16.0));
         c.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         self.view.addSubview(&c);
-        self.y += 26.0;
+        self.y += self.row_height();
         (b, c)
     }
 
@@ -722,7 +730,7 @@ impl<'a> Form<'a> {
     }
 
     fn done(self) -> f64 {
-        self.y + 24.0
+        self.y + if self.compact { 12.0 } else { 24.0 }
     }
 }
 
@@ -1196,7 +1204,7 @@ impl Manager {
     fn fit_pane(&self) {
         let (Some(scroll), Some(pane)) = (self.ivars().pane_scroll.get(), self.ivars().pane_view.get()) else { return };
         let visible = scroll.contentSize();
-        let h = pane.frame().size.height.max(visible.height);
+        let h = self.ivars().pane.borrow().content_height.max(visible.height);
         pane.setFrame(rect(0.0, 0.0, visible.width, h));
         if let Some(t) = &self.ivars().pane.borrow().text {
             if let Some(sv) = t.enclosingScrollView() {
@@ -1237,9 +1245,10 @@ impl Manager {
             return;
         };
         let width = self.ivars().pane_scroll.get().unwrap().contentSize().width;
-        let mut f = Form { m: self, view: pane_view.clone(), y: 8.0, width, mtm };
+        let tab = self.ivars().tab.get();
+        let mut f = Form { m: self, view: pane_view.clone(), y: 8.0, width, compact: tab == 0, mtm };
         let mut pane = Pane::default();
-        match self.ivars().tab.get() {
+        match tab {
             0 => self.pane_overview(&mut f, &mut pane, &cfg),
             1 => self.pane_hardware(&mut f, &mut pane, &cfg),
             2 => self.pane_storage(&mut f, &mut pane, &cfg),
@@ -1253,6 +1262,7 @@ impl Manager {
         pane_view.setFrame(rect(0.0, 0.0, width, height));
         pane.vm = cfg.name.clone();
         pane.width = width;
+        pane.content_height = height;
         *self.ivars().pane.borrow_mut() = pane;
         if let Some((vm, pop, fields)) = keep.filter(|k| k.0 == cfg.name && self.ivars().tab.get() == 3) {
             let _ = vm;
@@ -1303,7 +1313,6 @@ impl Manager {
     fn pane_overview(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
         let up = self.is_up(&cfg.name);
         f.section("Machine");
-        p.labels.insert("state", f.text("State", ""));
         p.labels.insert("os", f.text("System", ""));
         p.labels.insert("uptime", f.text("Up for", ""));
         if up && crate::firstboot::state(&cfg.name).is_some() {
@@ -1333,10 +1342,19 @@ impl Manager {
         }
         f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
         if cfg.distro == "debian" {
-            f.section("Desktop");
-            p.labels.insert("plasma", f.text("KDE Plasma", ""));
-            let buttons = f.buttons(Form::X + LABEL_W, &[("Install KDE Plasma", sel!(installPlasma:), 0)]);
-            p.buttons.insert("install_plasma", buttons[0].clone());
+            let y = f.y;
+            let status = f.text("Desktop", "");
+            let button = make_button("Install KDE Plasma", sel!(installPlasma:), self, f.mtm);
+            let width = button.fittingSize().width + 8.0;
+            let x = f.width - Form::X - width;
+            let value_x = Form::X + LABEL_W;
+            status.setFrame(rect(value_x, y + 2.0, x - value_x - 12.0, 16.0));
+            button.setFrame(rect(x, y - 2.0, width, 28.0));
+            button.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&button);
+            p.labels.insert("plasma", status);
+            p.buttons.insert("install_plasma", button);
+            f.y = y + 26.0;
         }
         f.section("Usage");
         let (b, c) = f.meter("CPU");
@@ -1349,9 +1367,6 @@ impl Manager {
         p.bars.insert("disk", b);
         p.labels.insert("disk", c);
         p.labels.insert("host", f.text("On your Mac", ""));
-        if !up {
-            f.note("Start the VM to see live usage.");
-        }
         f.section("Connect");
         let access = if cfg.ssh_port > 0 { format!("127.0.0.1 port {}", cfg.ssh_port) } else { cfg.ip.clone() };
         f.text("SSH", &access);
@@ -1377,7 +1392,7 @@ impl Manager {
         note.setFrame(rect(Form::X + LABEL_W + cmd_width + 82.0, f.y + 3.0, 50.0, 16.0));
         f.view.addSubview(&note);
         p.labels.insert("ssh_note", note);
-        f.y += 34.0;
+        f.y += 30.0;
         let b = f.buttons(
             Form::X + LABEL_W,
             &[
@@ -2181,12 +2196,11 @@ impl Manager {
         let dash = "—";
         match self.ivars().tab.get() {
             0 => {
-                set("state", &capitalize(&self.state_text(&cfg.name)));
                 if cfg.distro == "debian" {
                     use debian::Plasma;
                     let state = g.as_ref().filter(|g| g.error.is_none()).map(|g| g.plasma);
                     set("plasma", match state {
-                        Some(Plasma::Available) => "Optional desktop with a panel, app menu and settings",
+                        Some(Plasma::Available) => "Optional KDE Plasma desktop",
                         Some(Plasma::Installing) => "Installing in the background…",
                         Some(Plasma::Restart) => "Installed · Restart the VM to use Plasma",
                         Some(Plasma::Running) => "KDE Plasma is running",
@@ -2927,7 +2941,7 @@ impl Manager {
         let a = NSAlert::new(mtm);
         a.setMessageText(&ns("New Linux VM"));
         a.setInformativeText(&ns(
-            "Debian includes a ready-to-use session for individual apps. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
+            "Debian starts with a lightweight desktop. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));
@@ -3474,6 +3488,16 @@ impl Manager {
                 );
                 if let Some(v) = w.contentView() {
                     dump_view(&v, 0, &mut out);
+                }
+                if vm.is_none() {
+                    let scroll = self.ivars().pane_scroll.get().unwrap();
+                    let pane = self.ivars().pane_view.get().unwrap();
+                    let visible = scroll.contentSize();
+                    let document = pane.frame().size;
+                    out += &format!(
+                        "pane viewport {:.0}x{:.0} document {:.0}x{:.0}\n",
+                        visible.width, visible.height, document.width, document.height,
+                    );
                 }
                 out
             }

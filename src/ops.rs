@@ -108,8 +108,14 @@ pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
         args.drain(i - 1..=i);
     }
     let cleaned: Vec<String> = args.iter().map(|arg| shell_arg(arg)).collect();
-    std::fs::write(&path, format!("#!/bin/sh\nclear\nexec ssh {}\n", cleaned.join(" "))).map_err(|e| e.to_string())?;
-    let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    // Terminal.app can export the macOS locale "UTF-8", which Linux does not recognize.
+    // Let the guest choose its locale in that case and keep forwarding other locales.
+    std::fs::write(&path, format!(
+        "#!/bin/sh\nif [ \"${{LC_CTYPE:-}}\" = UTF-8 ]; then unset LC_CTYPE; fi\nclear\nexec ssh {}\n",
+        cleaned.join(" ")
+    )).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
     run(Command::new("open").arg(&path)).map(|_| ())
 }
 
@@ -147,6 +153,7 @@ pub(crate) struct GuestInfo {
     pub(crate) debian_base: bool,
     pub(crate) screen_locked: bool,
     locker_owner: Option<String>,
+    pub(crate) craterline_runtime: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -234,6 +241,7 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "debian_base" => g.debian_base = v == "1",
             "screen_locked" => g.screen_locked = v == "1",
             "locker_owner" => g.locker_owner = Some(v.to_string()),
+            "craterline_runtime" => g.craterline_runtime = v == "1",
             "plasma" => {
                 use crate::debian::Plasma;
                 g.plasma = match v {
@@ -584,7 +592,7 @@ const ROSETTA_SELINUX_FIX: &str = r#"if [ -e /sys/fs/selinux/enforce ] && grep -
 fi
 "#;
 
-pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
+fn guest_settings_script(distro: &str) -> String {
     let script = format!(
         "if ! cmp -s /usr/local/sbin/deskvm-settings - <<'DESKVM_EOF'\n{s}DESKVM_EOF\nthen\n\
          sudo tee /usr/local/sbin/deskvm-settings >/dev/null <<'DESKVM_EOF'\n{s}DESKVM_EOF\n\
@@ -596,12 +604,57 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
         rosetta = ROSETTA_SELINUX_FIX,
     );
     let script = format!(
-        "{script}\n\
-         if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'\n{display}DESKVM_EOF\nthen\n\
-           sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'\n{display}DESKVM_EOF\nfi\n",
+        r#"{script}
+if [ -x /usr/local/bin/deskvm-display ] && ! cmp -s /usr/local/bin/deskvm-display - <<'DESKVM_EOF'
+{display}DESKVM_EOF
+then
+  sudo -n install -m 755 /dev/stdin /usr/local/bin/deskvm-display <<'DESKVM_EOF'
+{display}DESKVM_EOF
+  if systemctl --user is-active --quiet deskvm-coherence.service; then
+    systemd-run --user --quiet --collect -p RuntimeMaxSec=5s /usr/local/bin/deskvm-display --once || true
+  fi
+fi
+"#,
         display = crate::DISPLAY_SCRIPT,
     );
-    ssh_run(cfg, &script, Duration::from_secs(15)).map(|_| ())
+    if matches!(distro, "debian" | "fedora") {
+        // Let Plasma apply this at its next login, or immediately if the panel is already running.
+        let launchers = include_str!("../guest/plasma-default-launchers.js");
+        format!(r#"{script}
+pin_fix=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/deskvm-default-launchers-v2.js
+if ! cmp -s "$pin_fix" - <<'DESKVM_LAUNCHERS'
+{launchers}DESKVM_LAUNCHERS
+then
+  sudo -n install -D -m 644 /dev/stdin "$pin_fix" <<'DESKVM_LAUNCHERS' || exit $?
+{launchers}DESKVM_LAUNCHERS
+fi
+if busctl --user --timeout=3 status org.kde.plasmashell >/dev/null 2>&1; then
+  busctl --user --quiet --timeout=3 call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell \
+    evaluateScript s "$(cat "$pin_fix")" || true
+fi
+"#)
+    } else {
+        script
+    }
+}
+
+pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
+    ssh_run(cfg, &guest_settings_script(&cfg.distro), Duration::from_secs(15)).map(|_| ())
+}
+
+#[cfg(test)]
+mod guest_settings_tests {
+    #[test]
+    fn guest_settings_scripts_parse() {
+        for distro in ["debian", "fedora", "ubuntu"] {
+            let script = super::guest_settings_script(distro);
+            let output = std::process::Command::new("bash")
+                .args(["-n", "-c", &script])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{distro}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
 }
 
 /// One audio check per VM and running kernel. Recheck after a full VM stop.
@@ -820,10 +873,10 @@ pub(crate) fn start_monitor() {
                         }
                     }
                     certs::ensure(&cfg);
+                    if cfg.games && (cfg.distro != "debian" || info.craterline_runtime) {
+                        ensure_games(&cfg);
+                    }
                     if !info.debian_base {
-                        if cfg.games && cfg.distro != "debian" {
-                            ensure_games(&cfg);
-                        }
                         ensure_apps(&cfg);
                     }
                 }
