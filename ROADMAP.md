@@ -50,6 +50,8 @@ An existing harness can call a disposable Debian VM over stdio MCP or CLI for a 
 
 On an Apple M5 with 24 GiB RAM, all 20 cached single launches and all 20 cached pairs confirmed the first click on the painted project page. The single-VM median was 6.37 s and p95 was 6.82 s. For both VMs in a pair the median was 6.79 s and p95 was 7.04 s. With the desktop image already available, runtime installation took 3.30 s once and the first launch without a cached raw disk took 10.91 s. Each VM had 2 vCPUs, 2 GiB RAM, a fresh Firefox profile and a 467-byte project. Timings exclude image download and model inference. The managed browser still exceeds the proposed two-second warm median target.
 
+Retained workspaces are now available through the same MCP stdio adapter when a paired project is configured. Tools cover lifecycle, baseline forks, commands, files, Firefox input and observations, matching human decisions, and destination requests. Cancellation preserves the workspace and prevents an early canceled command from starting later. The MCP SDK tests exercised two chats, reverse-order handoffs, obsolete-answer rejection, multipart file cancellation, server restart, and owner-approved HTTPS. Personal input and unlocked-host resume remain acceptance checks.
+
 ### Holes to close before calling it a sandbox
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch
 your Mac":

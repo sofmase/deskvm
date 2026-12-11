@@ -153,6 +153,12 @@ enum Request {
         argv: Vec<String>,
         timeout: u32,
     },
+    Cancel {
+        session: String,
+        run: String,
+        version: i64,
+        operation: String,
+    },
     Ask {
         session: String,
         run: String,
@@ -757,6 +763,37 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             let s = b.db.authorized(client, &session, &run)?;
             execute(shared, b, s, &operation, version, job, false)
         }
+        Request::Cancel {
+            session,
+            run,
+            version,
+            operation,
+        } => {
+            name(&operation)?;
+            let s = b.db.authorized(client, &session, &run)?;
+            if s.phase != "ready"
+                || s.expires <= now()
+                || s.owner != "agent"
+                || s.version != version
+            {
+                return Err("Control changed or workspace is unavailable.".into());
+            }
+            let outcome = b.db.cancel(&s, &operation, version)?;
+            if outcome == "cancel_requested" && s.active.as_deref() == Some(&operation) {
+                let result = b
+                    .workers
+                    .get(&session)
+                    .ok_or("Workspace unavailable.")?
+                    .issue(&WorkerRequest::Cancel {
+                        operation: operation.clone(),
+                    });
+                if let Err(error) = result {
+                    lost(&mut b, &session, &error)?;
+                    return Err(error);
+                }
+            }
+            Ok(json!({"operation":operation,"outcome":outcome}))
+        }
         Request::Ask {
             session,
             run,
@@ -907,6 +944,11 @@ fn execute(
         return Ok(reply);
     }
     s.admit(actor, version)?;
+    if !human && b.db.canceled(&s.session, op, version)? {
+        return Ok(
+            json!({"operation":op,"outcome":"canceled","exit_code":null,"stdout":"","stderr":""}),
+        );
+    }
     let worker = b
         .workers
         .get(&s.session)

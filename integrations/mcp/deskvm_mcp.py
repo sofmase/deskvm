@@ -1,4 +1,4 @@
-"""Serve the DeskVM disposable command tool over MCP stdio on the Mac."""
+"""Serve DeskVM disposable and paired retained workspace tools over MCP stdio."""
 import argparse
 import asyncio
 import json
@@ -10,12 +10,24 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 
-def server(binary: Path, *, client_key: Path | None = None, conversation: str | None = None) -> FastMCP:
+def server(binary: Path, *, client_key: Path | None = None, conversation: str | None = None,
+           project: str | None = None) -> FastMCP:
     executable = binary.resolve(strict=True)
     if conversation is not None and client_key is None:
         raise ValueError("Conversation attribution requires a paired client key.")
     key = client_key.resolve(strict=True) if client_key is not None else None
     app = FastMCP("DeskVM")
+    if project is not None and (key is None or not project):
+        raise ValueError("Retained workspace tools require a paired key and project.")
+
+    def conversation_for(ctx):
+        meta = ctx.request_context.meta
+        fields = (meta.model_extra or {}) if meta is not None else {}
+        chat = fields.get("io.deskvm/conversation", conversation)
+        if chat is not None or "io.deskvm/conversation" in fields:
+            if not isinstance(chat, str) or not chat or len(chat.encode()) > 128 or any(ord(c) < 32 for c in chat):
+                raise ValueError("The conversation reference must contain 1–128 printable bytes.")
+        return chat
 
     @app.tool(structured_output=True)
     async def run_in_vm(argv: list[str], ctx: Context, timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
@@ -27,12 +39,8 @@ def server(binary: Path, *, client_key: Path | None = None, conversation: str | 
         scope = []
         if key is not None:
             scope.extend(["--client-key", str(key), "--call-id", str(ctx.request_id)])
-            meta = ctx.request_context.meta
-            fields = (meta.model_extra or {}) if meta is not None else {}
-            chat = fields.get("io.deskvm/conversation", conversation)
-            if chat is not None or "io.deskvm/conversation" in fields:
-                if not isinstance(chat, str):
-                    raise ValueError("The conversation reference must be a string.")
+            chat = conversation_for(ctx)
+            if chat is not None:
                 scope.extend(["--conversation", chat])
         proc = await asyncio.create_subprocess_exec(
             executable, "sandbox", "run", "--json", "--cancel-on-stdin-close",
@@ -73,6 +81,9 @@ def server(binary: Path, *, client_key: Path | None = None, conversation: str | 
                 result[stream + "_truncated"] = True
         return result
 
+    if project is not None:
+        from deskvm_workspaces import register
+        register(app, executable, key, project, conversation_for)
     return app
 
 
@@ -81,5 +92,6 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True, type=Path, help="Path to the trusted DeskVM executable.")
     parser.add_argument("--client-key", type=Path, help="Key file issued by the DeskVM owner.")
     parser.add_argument("--conversation", help="Optional reference for calls from this chat.")
+    parser.add_argument("--project", help="Enable retained tools for this paired project.")
     args = parser.parse_args()
-    server(args.binary, client_key=args.client_key, conversation=args.conversation).run(transport="stdio")
+    server(args.binary, client_key=args.client_key, conversation=args.conversation, project=args.project).run(transport="stdio")

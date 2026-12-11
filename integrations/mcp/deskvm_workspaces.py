@@ -1,0 +1,245 @@
+"""Retained workspace tools for a locally paired MCP harness."""
+import asyncio
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sys
+from typing import Annotated, Any, Literal
+
+import anyio
+from mcp import types
+from mcp.server.fastmcp import Context, FastMCP
+from pydantic import BaseModel, ConfigDict, Field
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from deskvm_files import ABORT, FILE
+
+
+class Workspace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    run: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
+class Lease(Workspace):
+    version: Annotated[int, Field(ge=1)]
+
+
+Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_for):
+    async def rpc(action, *, cancel_on_interrupt=False, **fields):
+        request = json.dumps(dict(action=action, **fields)).encode()
+        proc = await asyncio.create_subprocess_exec(
+            binary, "workspace", "call", key,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        read = asyncio.create_task(proc.communicate(request))
+        try:
+            stdout, stderr = await asyncio.shield(read)
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                if cancel_on_interrupt:
+                    try:
+                        await asyncio.wait_for(rpc("cancel", **{
+                            name: fields[name] for name in ("session", "run", "version", "operation")
+                        }), timeout=10)
+                    except (RuntimeError, TimeoutError):
+                        # Ownership changes and expiry already stop managed jobs.
+                        # A disconnected library leaves the journal for reconnection.
+                        pass
+                try:
+                    await asyncio.wait_for(asyncio.shield(read), timeout=10)
+                except TimeoutError:
+                    if proc.returncode is None:
+                        proc.kill()
+                    await read
+            raise
+        try:
+            envelope = json.loads(stdout)
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError("DeskVM is unavailable. Reconnect and check the operation before retrying.") from error
+        if not envelope.get("ok"):
+            raise RuntimeError(envelope.get("error", "Workspace request failed."))
+        return envelope["result"]
+
+    def conversation(ctx):
+        reference = conversation_for(ctx)
+        if reference is None:
+            raise ValueError("Retained tools require a configured conversation or io.deskvm/conversation metadata.")
+        return reference
+
+    async def checked(ctx, workspace, after=0):
+        result = await rpc("reconnect", session=workspace.session, run=workspace.run, after=after)
+        state = result["workspace"]
+        if state["project"] != project or state["conversation"] != conversation(ctx):
+            raise ValueError("This workspace belongs to another conversation or project.")
+        return result
+
+    async def execute(ctx, lease, operation, argv, timeout, network_grant=None):
+        state = (await checked(ctx, lease))["workspace"]
+        if timeout is None:
+            timeout = min(60, state["policy"]["max_command_seconds"])
+        return await rpc("exec", **lease.model_dump(), operation=operation, argv=argv,
+                         timeout=timeout, network_grant=network_grant, cancel_on_interrupt=True)
+
+    @app.tool(structured_output=True)
+    async def acquire_workspace(
+        request_id: Identifier, ctx: Context,
+        ttl_seconds: Annotated[int, Field(ge=10, le=86400)] = 1800,
+        profile: Literal["offline", "approved_https"] = "offline",
+        from_baseline_of: Lease | None = None,
+    ) -> dict[str, Any]:
+        """Acquire a VM for project files, later calls, or human help. Reuse request_id to reconnect. Poll workspace_status until ready. A fork starts from the approved project baseline."""
+        chat = conversation(ctx)
+        if from_baseline_of is not None:
+            await checked(ctx, from_baseline_of)
+        acquisition = hashlib.sha256(json.dumps([project, chat, request_id]).encode()).hexdigest()
+        return await rpc("acquire", project=project, conversation=chat, request_id=acquisition,
+                         profile=profile, ttl_seconds=ttl_seconds,
+                         from_baseline_of=from_baseline_of.model_dump() if from_baseline_of else None)
+
+    @app.tool(structured_output=True)
+    async def workspace_status(workspace: Workspace, ctx: Context,
+                               after: Annotated[int, Field(ge=0)] = 0) -> dict[str, Any]:
+        """Reconnect and read events after the saved cursor. Use workspace_decision to validate a handback against its request and current control version before resuming."""
+        return await checked(ctx, workspace, after)
+
+    @app.tool(structured_output=True)
+    async def workspace_decision(workspace: Workspace, request_id: Identifier, ctx: Context,
+                                 after: Annotated[int, Field(ge=0)] = 0) -> dict[str, Any]:
+        """Validate this human request's answer and return a current lease. Continue only for outcome ready. Use next_cursor to read more events. A superseded answer cannot resume the run."""
+        status = await checked(ctx, workspace, after)
+        state, events = status["workspace"], status["events"]
+        cursor = events[-1]["seq"] if events else after
+        for event in events:
+            if event["kind"] in ("returned", "declined") and event["data"]["request"] == request_id:
+                if (state["phase"] == "ready" and state["owner"] == "agent"
+                        and state["pending"] is None and event["data"].get("version") == state["version"]):
+                    return dict(outcome="ready", decision=event, next_cursor=event["seq"],
+                                lease={k: state[k] for k in ("session", "run", "version")})
+                return dict(outcome="superseded", next_cursor=cursor, workspace=state)
+        return dict(outcome="pending" if state["phase"] == "ready" else state["phase"],
+                    next_cursor=cursor, workspace=state)
+
+    @app.tool(structured_output=True)
+    async def execute_in_workspace(
+        lease: Lease, operation: Identifier, argv: list[str], ctx: Context,
+        timeout: Annotated[int, Field(ge=1, le=600)] | None = None,
+        network_grant: str | None = None,
+    ) -> dict[str, Any]:
+        """Run argv inside the retained guest. Reuse operation and identical arguments to recover its result. Use the current agent control version. Cancellation stops this command and keeps the workspace."""
+        result = await execute(ctx, lease, operation, argv, timeout, network_grant)
+        for stream in ("stdout", "stderr"):
+            if len(result.get(stream, "")) > 8192:
+                result[stream] = result[stream][:8192]
+                result[stream + "_truncated"] = True
+        return result
+
+    @app.tool(structured_output=True)
+    async def cancel_workspace_command(lease: Lease, operation: Identifier, ctx: Context) -> dict[str, Any]:
+        """Request cancellation of this command operation. A request arriving before execution prevents it from starting. Read status for completion and keep the VM for subsequent work."""
+        await checked(ctx, lease)
+        return await rpc("cancel", **lease.model_dump(), operation=operation)
+
+    @app.tool(structured_output=True)
+    async def read_workspace_file(lease: Lease, operation: Identifier, path: str, ctx: Context) -> dict[str, Any]:
+        """Read a regular file under /workspace as base64, up to 4 MiB. Use a new operation for a fresh read or reuse it to recover the recorded result."""
+        result = await execute(ctx, lease, operation, ["python3", "-I", "-c", FILE, "read", path], None)
+        if result.get("outcome") != "exited" or result.get("exit_code") != 0:
+            return result
+        encoded = result["stdout"].strip()
+        data = base64.b64decode(encoded, validate=True)
+        return dict(operation=operation, path=path, content_base64=encoded, bytes=len(data))
+
+    @app.tool(structured_output=True)
+    async def write_workspace_file(lease: Lease, operation: Identifier, path: str,
+                                   content_base64: str, ctx: Context) -> dict[str, Any]:
+        """Atomically write up to 4 MiB under /workspace. Reuse operation and identical bytes to recover a lost response. After cancellation, restart with a new operation ID. Current ownership and write policy apply."""
+        if len(content_base64) > 4 * ((4 * 1024 * 1024 + 2) // 3):
+            raise ValueError("File exceeds the 4 MiB upload limit.")
+        data = base64.b64decode(content_base64, validate=True)
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("File exceeds the 4 MiB upload limit.")
+        staging = hashlib.sha256(operation.encode()).hexdigest()
+        chunk_size = 72 * 1024
+        try:
+            for offset in range(0, max(1, len(data)), chunk_size):
+                chunk = data[offset:offset + chunk_size]
+                child = hashlib.sha256(f"{operation}:{offset}".encode()).hexdigest()
+                result = await execute(ctx, lease, child, [
+                    "python3", "-I", "-c", FILE, "write", path, staging, str(offset),
+                    base64.b64encode(chunk).decode(), "yes" if offset + len(chunk) == len(data) else "no",
+                ], None)
+                if result.get("outcome") != "exited" or result.get("exit_code") != 0:
+                    return dict(result, upload_operation=operation,
+                                restart_with_new_operation=result.get("outcome") == "canceled")
+        except anyio.get_cancelled_exc_class():
+            with anyio.CancelScope(shield=True):
+                cleanup = hashlib.sha256(f"{operation}:abort".encode()).hexdigest()
+                try:
+                    await asyncio.wait_for(execute(ctx, lease, cleanup,
+                        ["python3", "-I", "-c", ABORT, path, staging], None), timeout=10)
+                except (RuntimeError, ValueError, TimeoutError):
+                    # A takeover or unavailable library can deny cleanup. Guest files
+                    # remain subject to the workspace's reviewed export and lifetime.
+                    pass
+            raise
+        return dict(operation=operation, path=path, bytes=len(data))
+
+    @app.tool(structured_output=True)
+    async def ask_workspace_human(lease: Lease, operation: Identifier, question: str, ctx: Context) -> dict[str, Any]:
+        """Ask a person to act in this VM. Present activity_url in the originating chat, yield this run, and use workspace_decision to validate its matching answer before continuing."""
+        await checked(ctx, lease)
+        return await rpc("ask", **lease.model_dump(), operation=operation, question=question)
+
+    @app.tool(structured_output=True)
+    async def workspace_activity_link(workspace: Workspace, ctx: Context) -> dict[str, Any]:
+        """Get an Open in DeskVM link for this run. The receiving Mac checks current access."""
+        await checked(ctx, workspace)
+        return await rpc("activity_link", **workspace.model_dump())
+
+    @app.tool(structured_output=False)
+    async def observe_workspace_window(lease: Lease, ctx: Context) -> types.CallToolResult:
+        """Observe this workspace's managed Firefox window. Input coordinates use its logical dimensions. Observation pauses during human control."""
+        await checked(ctx, lease)
+        result = await rpc("window_observe", **lease.model_dump(), image=True)
+        pixels = result.pop("png")
+        return types.CallToolResult(structuredContent=result, content=[
+            types.TextContent(type="text", text=json.dumps(result)),
+            types.ImageContent(type="image", mimeType="image/png", data=pixels),
+        ])
+
+    @app.tool(structured_output=True)
+    async def click_workspace_window(lease: Lease, operation: Identifier, window: int,
+                                     x: float, y: float, ctx: Context) -> dict[str, Any]:
+        """Click the observed Firefox window at logical coordinates from its upper-left corner. Reuse the operation only for the identical click."""
+        await checked(ctx, lease)
+        return await rpc("window_input", **lease.model_dump(), operation=operation, window=window,
+                         event=dict(type="click", x=x, y=y))
+
+    @app.tool(structured_output=True)
+    async def key_workspace_window(lease: Lease, operation: Identifier, window: int,
+                                   code: int, pressed: bool, ctx: Context) -> dict[str, Any]:
+        """Press or release a Linux evdev key in the observed Firefox window. Send both events with distinct operation IDs."""
+        await checked(ctx, lease)
+        return await rpc("window_input", **lease.model_dump(), operation=operation, window=window,
+                         event=dict(type="key", code=code, pressed=pressed))
+
+    @app.tool(structured_output=True)
+    async def request_workspace_https(lease: Lease, request_id: Identifier, operation: Identifier,
+                                      host: str, ctx: Context,
+                                      seconds: Annotated[int, Field(ge=1, le=300)] = 120) -> dict[str, Any]:
+        """Ask the Mac owner for one HTTPS GET allowed by the paired profile. After approval use the matching operation and grant in execute_in_workspace with deskvm-get."""
+        await checked(ctx, lease)
+        return await rpc("request_network", **lease.model_dump(), request_id=request_id,
+                         operation=operation, host=host, seconds=seconds)
+
+    @app.tool(structured_output=True)
+    async def release_workspace(lease: Lease, ctx: Context) -> dict[str, Any]:
+        """End this run and delete its guest disk. Export required results through owner review before release. Current agent ownership is required."""
+        await checked(ctx, lease)
+        return await rpc("release", **lease.model_dump())

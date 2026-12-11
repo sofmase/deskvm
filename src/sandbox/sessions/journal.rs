@@ -133,6 +133,7 @@ impl Journal {
            active TEXT,pending TEXT,question TEXT,detail TEXT,UNIQUE(client,request_id));
         CREATE TABLE IF NOT EXISTS ops(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,hash TEXT NOT NULL,
             status TEXT NOT NULL,reply TEXT,PRIMARY KEY(session,id));
+        CREATE TABLE IF NOT EXISTS cancellations(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(session,id));
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL,payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS client_baselines(client TEXT PRIMARY KEY REFERENCES clients(id),baseline TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS forks(child TEXT PRIMARY KEY REFERENCES sessions(id), parent TEXT NOT NULL REFERENCES sessions(id));
@@ -377,6 +378,70 @@ impl Journal {
             return Err("Workspace operation journal limit reached.".into());
         }
         Ok(())
+    }
+    pub(super) fn canceled(&self, session: &str, operation: &str, version: i64) -> Result<bool> {
+        let saved: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT version FROM cancellations WHERE session=? AND id=?",
+                params![session, operation],
+                |row| row.get(0),
+            )
+            .optional()
+            .msg()?;
+        if saved.is_some_and(|saved| saved != version) {
+            return Err("Operation ID was canceled under an earlier control version.".into());
+        }
+        Ok(saved.is_some())
+    }
+    pub(super) fn cancel(
+        &mut self,
+        s: &Session,
+        operation: &str,
+        version: i64,
+    ) -> Result<&'static str> {
+        let status: Option<String> = self
+            .0
+            .query_row(
+                "SELECT status FROM ops WHERE session=? AND id=?",
+                params![s.session, operation],
+                |row| row.get(0),
+            )
+            .optional()
+            .msg()?;
+        if status.as_deref().is_some_and(|status| status != "pending") {
+            return Ok("finished");
+        }
+        if !self.canceled(&s.session, operation, version)? {
+            let tx = self.0.transaction().msg()?;
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM cancellations WHERE session=?",
+                    [&s.session],
+                    |row| row.get(0),
+                )
+                .msg()?;
+            if count >= 1024 {
+                return Err("Workspace cancellation journal limit reached.".into());
+            }
+            tx.execute(
+                "INSERT INTO cancellations VALUES(?,?,?)",
+                params![s.session, operation, version],
+            )
+            .msg()?;
+            event(
+                &tx,
+                &s.session,
+                "cancellation_requested",
+                &json!({"operation":operation,"version":version}),
+            )?;
+            tx.commit().msg()?;
+        }
+        Ok(if s.active.as_deref() == Some(operation) {
+            "cancel_requested"
+        } else {
+            "canceled_before_start"
+        })
     }
     pub(super) fn begin(&mut self, id: &str, op: &str, hash: &str) -> Result<()> {
         let tx = self.0.transaction().msg()?;
@@ -631,6 +696,63 @@ mod tests {
             });
             fs::remove_dir_all(path).unwrap();
         }
+    }
+
+    #[test]
+    fn cancellation_survives_reopen_and_preserves_other_operations() {
+        let path = std::env::temp_dir().join(unique().unwrap());
+        fs::create_dir(&path).unwrap();
+        let mut db = Journal::open(&path).unwrap();
+        db.pair(
+            "c",
+            "Client",
+            "repo",
+            &"a".repeat(64),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        let (workspace, _) = db
+            .acquire("c", "request", "chat", "repo", 600, None, "offline")
+            .unwrap();
+        db.ready(&workspace.session).unwrap();
+        // Exercise migration from an existing library without the new table.
+        db.0.execute("DROP TABLE cancellations", []).unwrap();
+        drop(db);
+        let mut db = Journal::open(&path).unwrap();
+        let s = db.get(&workspace.session).unwrap();
+        assert_eq!(
+            db.cancel(&s, "future", s.version).unwrap(),
+            "canceled_before_start"
+        );
+        db.begin(&s.session, "active", "hash").unwrap();
+        let active = db.get(&s.session).unwrap();
+        assert_eq!(
+            db.cancel(&active, "future", s.version).unwrap(),
+            "canceled_before_start"
+        );
+        assert_eq!(
+            db.get(&s.session).unwrap().active.as_deref(),
+            Some("active")
+        );
+        assert_eq!(
+            db.cancel(&active, "active", s.version).unwrap(),
+            "cancel_requested"
+        );
+        db.finish(&s.session, "active", json!({"outcome":"canceled"}), false)
+            .unwrap();
+        assert_eq!(
+            db.cancel(&db.get(&s.session).unwrap(), "active", s.version)
+                .unwrap(),
+            "finished"
+        );
+        drop(db);
+        let db = Journal::open(&path).unwrap();
+        assert!(db.canceled(&s.session, "future", s.version).unwrap());
+        assert!(db.canceled(&s.session, "future", s.version + 1).is_err());
+        assert!(!db.canceled(&s.session, "different", s.version).unwrap());
+        drop(db);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

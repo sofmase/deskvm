@@ -286,6 +286,25 @@ Use `/workspace` for project files. Shell commands and file operations run insid
 
 A one-shot disk expires when its command exits. Acquire a retained workspace before issuing the first command that produces state you need to revisit.
 
+### Retained workspaces over MCP
+
+Add `--project` to the MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The source checkout supplies these files in `integrations/`. A downloaded adapter bundle places all three together.
+
+```sh
+python integrations/mcp/deskvm_mcp.py \
+  --binary /absolute/path/to/deskvm \
+  --client-key /absolute/path/to/paired.key \
+  --project demo --conversation chat-42
+```
+
+The owner pairs that project and policy before the harness starts. A server used by several chats can supply `io.deskvm/conversation` in each MCP call's metadata. The adapter checks that every workspace reference belongs to the configured project and requesting chat. Model-facing tools carry workspace references and operations. The trusted server configuration holds the key path and project.
+
+Call `acquire_workspace` with a stable request ID, then poll `workspace_status` until its phase is `ready`. Store the returned `session`, `run` and `version`. `execute_in_workspace`, file tools, browser tools and `ask_workspace_human` accept these fields as a `lease`. Reuse an operation ID with identical arguments to recover a recorded result. `cancel_workspace_command` requests cancellation of that command while retaining the guest. MCP cancellation notifications also cancel an active retained command. A cancellation that arrives before execution prevents that operation ID from starting later.
+
+Present the `activity_url` from `ask_workspace_human` in the originating chat and yield that run. Poll `workspace_decision` for its request ID, saving `next_cursor`. Continue only when the outcome is `ready`, using the returned lease and decision. The adapter checks the answer's control version against the current workspace. A superseded answer supplies no lease. Re-observe the window before the next input.
+
+Use `read_workspace_file` and `write_workspace_file` for base64 transfers up to 4 MiB under `/workspace`. Writes publish atomically. After cancellation, restart an upload with a new operation ID. The adapter attempts to remove its staging file under the current lease. If a takeover or library failure prevents cleanup, the remaining guest file can be reviewed before export or removed when the workspace ends. A lost response can be recovered using the original operation and bytes. An MCP process restart preserves retained sessions owned by the running library. Check their status and recorded result before retrying work. `release_workspace` ends the run and deletes its disk after required results have been reviewed and exported.
+
 A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
 
 
