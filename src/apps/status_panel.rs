@@ -241,10 +241,11 @@ impl StatusItem {
             };
             let gone = !MANAGER.with(|m| m.get().is_some_and(|m| m.is_up(&l.vm)));
             let arrived = window_count(&l.vm) > l.windows;
+            let active = app.isActive() || mac_apps::active_vm().as_ref() == Some(&l.vm);
             let done = match l.ready {
                 // Shown for 10 s, or until the user brings DeskVM forward some other way.
-                Some(t) => t.elapsed() > Duration::from_secs(10) || app.isActive(),
-                None if arrived && !app.isActive() => {
+                Some(t) => t.elapsed() > Duration::from_secs(10) || active,
+                None if arrived && !active => {
                     l.ready = Some(Instant::now());
                     false
                 }

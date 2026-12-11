@@ -18,6 +18,7 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 
 mod status_panel;
+pub(crate) mod mac_apps;
 
 pub(crate) const PORT: u32 = 7100;
 const VERSION: u32 = 2;
@@ -183,7 +184,7 @@ fn stat(i: usize, v: u64) {
 
 /// Take and reset the statistics: (received, shown, bytes, write µs, skipped).
 pub(crate) fn take_stats() -> [u64; 5] {
-    std::array::from_fn(|i| STATS[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+    mac_apps::stats(std::array::from_fn(|i| STATS[i].swap(0, std::sync::atomic::Ordering::Relaxed)))
 }
 
 /// The surfaces of one window on the reader thread: two, used in turn, so the layer always gets
@@ -208,11 +209,11 @@ unsafe fn copy_rects(from: &IOSurfaceRef, to: &IOSurfaceRef, rects: &[(usize, us
     }
 }
 
-fn reader(conn: u64, mut stream: std::fs::File) {
+fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Router>) {
     let mut pixels: HashMap<u32, Pixels> = HashMap::new();
     let mut head = [0u8; 8];
     let mut body = Vec::new();
-    let mut version = 1;
+    let mut version = if router.is_some() { 1 } else { VERSION };
     loop {
         if stream.read_exact(&mut head).is_err() {
             break;
@@ -225,6 +226,11 @@ fn reader(conn: u64, mut stream: std::fs::File) {
         body.resize(len - 4, 0);
         if stream.read_exact(&mut body).is_err() {
             break;
+        }
+        // Both compositor versions share the window prefix. Version 1 omits
+        // parent and position, which decode as zero in the presenter.
+        if router.as_mut().is_some_and(|r| r.route(kind, &head, &body)) {
+            continue;
         }
         let mut r = In(&body);
         let msg = match kind {
@@ -322,7 +328,13 @@ fn reader(conn: u64, mut stream: std::fs::File) {
         };
         DispatchQueue::main().exec_async(move || on_main(conn, msg));
     }
-    DispatchQueue::main().exec_async(move || on_main(conn, Msg::Gone));
+    let presenter = router.is_none();
+    DispatchQueue::main().exec_async(move || {
+        on_main(conn, Msg::Gone);
+        if presenter {
+            exit(0);
+        }
+    });
 }
 
 fn writer(mut stream: std::fs::File, rx: mpsc::Receiver<Vec<u8>>) {
@@ -338,7 +350,7 @@ fn writer(mut stream: std::fs::File, rx: mpsc::Receiver<Vec<u8>>) {
 struct Conn {
     vm: String,
     tx: mpsc::Sender<Vec<u8>>,
-    _socket: Retained<VZVirtioSocketConnection>,
+    _socket: Option<Retained<VZVirtioSocketConnection>>,
     windows: BTreeMap<u32, Retained<AppView>>,
     /// The guest's protocol version (from its Hello): 1 = own compositor, 2 = KDE windows.
     version: u32,
@@ -366,6 +378,7 @@ fn on_main(conn: u64, msg: Msg) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if let Msg::Gone = msg {
+            mac_apps::disconnect(conn);
             LATEST.lock().unwrap().retain(|k, _| k.0 != conn);
             if let Some(c) = s.conns.remove(&conn) {
                 if s.by_vm.get(&c.vm) == Some(&conn) {
@@ -380,6 +393,7 @@ fn on_main(conn: u64, msg: Msg) {
         match msg {
             Msg::Hello(version) => {
                 c.version = version;
+                refresh_installed(&c.vm);
                 if version >= 2 {
                     let on = vm_apps_mode(&c.vm);
                     let _ = c.tx.send(Out::new(SET_MODE).u32(on as u32).done());
@@ -517,6 +531,7 @@ fn cursor_image(w: u32, h: u32, hot: (i32, i32), bgra: &[u8], scale: u32) -> Ret
 
 /// Test hook: the VM's current guest cursor as a PNG at `path`, with its size and hot spot.
 pub(crate) fn cursor_snap(vm: &str, path: &std::path::Path) -> String {
+    if let Some(s) = mac_apps::cursor(vm, path) { return s; }
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     let Some(c) = CURSORS.with(|m| m.borrow().get(vm).cloned()) else {
         return format!("{vm}: no guest cursor yet\n");
@@ -568,6 +583,7 @@ pub(crate) fn vm_stopped(name: &str) {
         let mut s = s.borrow_mut();
         s.listeners.remove(name);
         if let Some(id) = s.by_vm.remove(name) {
+            mac_apps::disconnect(id);
             if let Some(c) = s.conns.remove(&id) {
                 closing.extend(c.windows.into_values());
             }
@@ -606,7 +622,8 @@ pub(crate) fn list(name: &str) -> String {
         let Some(c) = s.by_vm.get(name).and_then(|id| s.conns.get(id)) else {
             return format!("{name}: not connected\n");
         };
-        let mut out = format!("{name}: connected, {} window(s)\n", c.windows.len());
+        let (count, rows) = mac_apps::rows(name);
+        let mut out = format!("{name}: connected, {} window(s)\n{rows}", c.windows.len() + count);
         for (id, v) in &c.windows {
             let w = v.window();
             let f = w.contentRectForFrameRect(w.frame());
@@ -630,8 +647,11 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
     if fd < 0 {
         return false;
     }
-    let (r, w) = unsafe { (libc::dup(fd), libc::dup(fd)) };
+    let (r, w) = unsafe { (libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0), libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0)) };
     if r < 0 || w < 0 {
+        for fd in [r, w].into_iter().filter(|f| *f >= 0) {
+            unsafe { libc::close(fd); }
+        }
         return false;
     }
     let (rf, wf) = unsafe { (std::fs::File::from_raw_fd(r), std::fs::File::from_raw_fd(w)) };
@@ -639,6 +659,7 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
     let scale = NSScreen_main_scale();
     let _ = tx.send(Out::new(HOST_HELLO).u32(VERSION).u32(scale).done());
     let mut old = Vec::new();
+    let mut router = mac_apps::Router::new(&vm, scale, tx.clone());
     let id = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.next += 1;
@@ -646,16 +667,18 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
         CURSORS.with(|m| m.borrow_mut().remove(&vm));
         // A new connection replaces the VM's old one (the guest restarted its compositor).
         if let Some(prev) = s.by_vm.insert(vm.clone(), id) {
+            mac_apps::disconnect(prev);
             if let Some(c) = s.conns.remove(&prev) {
                 old.extend(c.windows.into_values());
             }
         }
-        s.conns.insert(id, Conn { vm, tx, _socket: socket, windows: BTreeMap::new(), version: 1, scale });
+        s.conns.insert(id, Conn { vm, tx, _socket: Some(socket), windows: BTreeMap::new(), version: 1, scale });
         id
     });
     old.into_iter().for_each(dispose);
     std::thread::spawn(move || writer(wf, rx));
-    std::thread::spawn(move || reader(id, rf));
+    router.connect(id);
+    std::thread::spawn(move || reader(id, rf, Some(router)));
     true
 }
 
@@ -746,7 +769,8 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
-            clipboard::tick();
+            if !mac_apps::is_presenter() { clipboard::tick(); }
+            mac_apps::remember(self.ivars().id);
             self.mods_reset();
             self.send(Out::new(FOCUS).u32(self.ivars().id).u32(1));
         }
@@ -792,6 +816,9 @@ define_class!(
                 && self.window().firstResponder().is_some_and(|r| Retained::as_ptr(&r) as *const u8 == me);
             // ⌘` cycles Mac windows.
             if !key || e.keyCode() == 0x32 {
+                return objc2::runtime::Bool::NO;
+            }
+            if mac_apps::native_shortcut(e) {
                 return objc2::runtime::Bool::NO;
             }
             self.key(e, true);
@@ -1156,7 +1183,7 @@ impl AppView {
     fn key(&self, e: &NSEvent, down: bool) {
         self.sync_mods(e.modifierFlags());
         if down && e.modifierFlags().contains(NSEventModifierFlags::Command) {
-            clipboard::tick(); // ⌘V right after copying on the Mac pastes the new text
+            if !mac_apps::is_presenter() { clipboard::tick(); }
         }
         let Some(code) = evdev_key(e.keyCode()) else { return };
         if down {
@@ -1295,14 +1322,16 @@ static LOADING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(H
 const LIST_APPS: &str = r#"for f in /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop \
   /var/lib/flatpak/exports/share/applications/*.desktop "$HOME"/.local/share/applications/*.desktop; do
   [ -f "$f" ] || continue
-  awk -F= '
+  awk -F= -v desktop="$(basename "$f")" '
     /^\[/ { main = ($0 == "[Desktop Entry]"); next }
     !main { next }
     $1 == "Name" && name == "" { name = substr($0, 6) }
     $1 == "Exec" && cmd == "" { cmd = substr($0, 6) }
+    $1 == "Icon" { icon = substr($0, 6) }
+    $1 == "StartupWMClass" { class = substr($0, 16) }
     $1 == "Type" { type = $2 }
     ($1 == "NoDisplay" || $1 == "Hidden" || $1 == "Terminal") && $2 == "true" { hide = 1 }
-    END { if (type == "Application" && !hide && name != "" && cmd != "") print name "\t" cmd }' "$f"
+    END { if (type == "Application" && !hide && name != "" && cmd != "") print name "\t" cmd "\t" desktop "\t" icon "\t" class }' "$f"
 done
 "#;
 
@@ -1320,7 +1349,7 @@ fn parse_installed(text: &str) -> Vec<(String, String)> {
     let mut apps: Vec<(String, String)> = text
         .lines()
         .filter_map(|l| l.split_once('\t'))
-        .map(|(n, e)| (n.trim().to_string(), strip_field_codes(e)))
+        .map(|(n, e)| (n.trim().to_string(), strip_field_codes(e.split('\t').next().unwrap_or(e))))
         .filter(|(n, e)| !n.is_empty() && !e.is_empty() && seen.insert(n.to_lowercase()))
         .collect();
     apps.sort_by_key(|(n, _)| n.to_lowercase());
@@ -1337,6 +1366,7 @@ fn refresh_installed(name: &str) {
     std::thread::spawn(move || {
         if let Ok(cfg) = Config::load(&name) {
             if let Ok(out) = ops::ssh_run(&cfg, LIST_APPS, Duration::from_secs(15)) {
+                mac_apps::catalog(&name, &out);
                 INSTALLED.lock().unwrap().insert(name.clone(), (Instant::now(), parse_installed(&out)));
             }
         }
@@ -1361,7 +1391,7 @@ pub(crate) fn test_pointer(name: &str, id: u32, x: f64, y: f64) -> String {
     STATE.with(|s| {
         let s = s.borrow();
         let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
-        if !c.windows.contains_key(&id) {
+        if !c.windows.contains_key(&id) && !mac_apps::has(name, id) {
             return format!("{name}: no app window {id}\n");
         }
         let _ = c.tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
@@ -1375,7 +1405,7 @@ pub(crate) fn test_input(name: &str, id: u32, x: f64, y: f64, code: u32) -> Stri
     STATE.with(|s| {
         let s = s.borrow();
         let Some(c) = s.by_vm.get(name).and_then(|i| s.conns.get(i)) else { return format!("{name}: not connected\n") };
-        if !c.windows.contains_key(&id) {
+        if !c.windows.contains_key(&id) && !mac_apps::has(name, id) {
             return format!("{name}: no app window {id}\n");
         }
         let _ = c.tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
@@ -1402,6 +1432,7 @@ pub(crate) fn test_keys(name: &str, id: u32, codes: &[u32]) -> String {
 
 /// Test hook: resize app window `id` to w × h points of content, as dragging its edge would.
 pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
+    if let Some(out) = mac_apps::resize(name, id, w, h) { return out; }
     let v = STATE.with(|s| {
         let s = s.borrow();
         s.by_vm.get(name).and_then(|i| s.conns.get(i)).and_then(|c| c.windows.get(&id).cloned())
@@ -1413,6 +1444,7 @@ pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
 
 /// Test hook: app window `id`'s picture as a PNG at `path`.
 pub(crate) fn test_png(name: &str, id: u32, path: &std::path::Path) -> String {
+    if let Some(out) = mac_apps::png(name, id, path) { return out; }
     let v = STATE.with(|s| {
         let s = s.borrow();
         s.by_vm.get(name).and_then(|i| s.conns.get(i)).and_then(|c| c.windows.get(&id).cloned())
@@ -1435,6 +1467,7 @@ pub(crate) fn test_close(name: &str, id: u32) -> String {
 
 /// Bring the VM's newest app window forward and give it focus (the progress window's Show).
 fn front_newest(name: &str, mtm: MainThreadMarker) {
+    if mac_apps::front(name, None) { return; }
     let view = STATE.with(|s| {
         let s = s.borrow();
         let c = s.by_vm.get(name).and_then(|id| s.conns.get(id))?;
@@ -1451,7 +1484,7 @@ fn front_newest(name: &str, mtm: MainThreadMarker) {
 }
 
 fn window_count(name: &str) -> usize {
-    STATE.with(|s| {
+    mac_apps::count(name) + STATE.with(|s| {
         let s = s.borrow();
         s.by_vm.get(name).and_then(|id| s.conns.get(id)).map(|c| c.windows.len()).unwrap_or(0)
     })
@@ -1459,6 +1492,7 @@ fn window_count(name: &str) -> usize {
 
 /// The VM whose app window is the key window, if any.
 fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
+    if let Some(vm) = mac_apps::active_vm() { return Some(vm); }
     let key = NSApplication::sharedApplication(mtm).keyWindow()?;
     STATE.with(|s| {
         s.borrow().conns.values().find_map(|c| {
@@ -1469,6 +1503,8 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 
 #[derive(Clone)]
 enum Action {
+    MacApp(String, String),
+    IdleSuspend(String),
     Launch(String, String),
     /// From the status menu: open a VM's program as its own Mac window (Apps mode).
     OpenApp(String, String, String),
@@ -1550,10 +1586,13 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
         NSApplication::sharedApplication(mtm).activate();
     }
     match action {
+        Action::MacApp(vm, id) => mac_apps::add(&vm, &id),
+        Action::IdleSuspend(vm) => mac_apps::idle_toggle(&vm),
         Action::Launch(vm, cmd) => {
-            launch(&vm, &cmd);
+            if !mac_apps::focus_command(&vm, &cmd) { launch(&vm, &cmd); }
         }
         Action::OpenApp(vm, name, cmd) => {
+            if mac_apps::focus_command(&vm, &cmd) { return; }
             recent::add(&vm, &name, &cmd);
             set_mode_inner(&vm, true, mtm, false);
             launch(&vm, &cmd);
@@ -1869,6 +1908,7 @@ impl AppsMenu {
                 let resume = state == "suspended";
                 let start = self.item(menu, if resume { "Resume" } else { "Start" }, Some(Action::Start(vm.clone())));
                 symbol(&start, "play.fill");
+                mac_apps::menu(self, menu, vm, false);
                 let controls = self.item(menu, "Controls", None);
                 controls.setEnabled(true);
                 symbol(&controls, "gearshape");
@@ -1913,6 +1953,7 @@ impl AppsMenu {
                 }
                 more.setSubmenu(Some(&sub));
             }
+            mac_apps::menu(self, menu, vm, up);
             let controls = self.item(menu, "Controls", None);
             controls.setEnabled(true);
             symbol(&controls, "gearshape");
@@ -2088,6 +2129,7 @@ pub(crate) fn set_mode(vm: &str, apps_mode: bool, mtm: MainThreadMarker) {
 
 pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
     if let Some(command) = app.command() {
+        if mac_apps::front(vm, Some(app.id())) { hide_quick_progress(); return; }
         set_mode_inner(vm, true, mtm, false);
         launch(vm, command);
         status_panel::expect_window(vm, app.name());

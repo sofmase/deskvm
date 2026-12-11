@@ -14,6 +14,8 @@ Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of i
 
 Quick Launch also offers Linux apps such as Firefox. Open a full desktop when you want one. Personal VMs support snapshots, disk clones and per-VM networking. [Personal VM guide](docs/GUIDE.md#debian-quick-launch)
 
+In this checkout, **Quick Launch → [your VM] → Mac Apps** lets you save a Linux app as a Mac shortcut. Firefox in your work VM and Firefox in your personal VM get separate Dock icons and ⌘Tab entries. Opening either shortcut starts or resumes the right VM. [Mac app shortcuts](docs/MAC-APPS.md)
+
 ## Give an agent a VM
 
 Choose **VMs → Install Terminal Command**. In a build with agent workspaces, try one command from your Mac.

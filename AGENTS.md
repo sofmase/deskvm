@@ -71,7 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · Public README and portable agent skill · 2026-12-11 · coordinate both active DeskVM chats before building.
+- Codex · main · Combined personal Mac apps, Library, README and skill installer · 2026-12-12 · Public promotion pending.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 - Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Native Recover/Save acceptance, clone/mount interruption and actual incomplete-restore-source checks remain open; no public release or owner installation.
@@ -84,6 +84,10 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 ### Owner decisions
 - **One native library for personal VMs and agent workspaces** (2026-12-11). The owner asked to merge Activity into the main UI, with clear attribution and a better daily workflow.
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
+- **Personal Mac apps** (2026-12-11). The owner approved 2A, 3A and 3B. Give personal
+  Apps Mode windows a distinct Dock and switcher identity per machine and app, with
+  badged icons, opt-in Applications shortcuts, custom names and optional idle suspension.
+  Keep agent workspace control separate.
 - **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
   x11 and don't want x11").
 - **Scope is Apps mode working perfectly**; new distros or features need his go ("apps mode
@@ -206,6 +210,12 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Scoped formatting** uses rustfmt on the files being changed. Running it across this legacy tree produces unrelated formatting churn.
 
 - A VZ restore failure can leave a damaged backend. Release the failed VM and its view on the main queue. Calling stop on a failed restore produced a macOS virtualization service crash on this test host.
+
+- Keep Mac app identity tied to the machine identifier, never to the editable VM name.
+  An app may be unhidden well before AppKit makes its window key. Match private IPC replies
+  by request ID across animation delays. A modal alert inside a launch timer can block the
+  next machine. Use a sheet for asynchronous launcher errors. Minimal Debian may have
+  librsvg without the GdkPixbuf SVG loader.
 
 - **Omarchy in Apple Virtualization**: the stock Try Omarchy factory boots but its
   kmscon wizard can stay black on VZ. The Desktop pilot verifies the exact ARM64
@@ -407,7 +417,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Library and workspaces
-- `in progress (2026-12-11)` Portable DeskVM skill, CLI installation, and public project introduction.
+- `done locally (2026-12-12)` Portable DeskVM skill, CLI installation, and public project introduction. Publication is pending.
 - `done locally (2026-12-11)` Direct workspace switching and handoff-first detail in the main Library.
 - `done locally (2026-12-11)` Attributed task reports, freshness, owner review notices and native attention inbox.
 - `done locally (2026-12-11)` **Integrated workspaces**: attention-first list, per-run details, separate connection setup and history, scoped deep links and personal VM navigation.
@@ -470,6 +480,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-11)` **Compare workspace copies in Activity**: compare compatible human-controlled copies, inspect separate patches and prior harness outcomes, preserve successful captures and reject stale results. Native dialogs, capture races and owner-API export passed; save-chooser acceptance/cancellation remains an unlocked-host check. Native creation/adoption and shared resource queues are implemented separately; durable owner reviews now support consecutive comparison; resumable offline parking is implemented separately.
 - `done (2026-12-11)` **Connect a harness from Activity**: native Git-root and file review, policy limits, private key creation, chat-bound adapter settings, connection recovery and scoped revocation. The native fixture exercised real MCP and Deep Agents defaults under short limits. Actual chooser navigation remains an acceptance check.
 - `done (2026-12-11)` **MCP upload cancellation during takeover**: real MCP cancellation stops a delayed chunk; the native broker rejects delayed cleanup after human takeover, preserves human edits, and still rejects the obsolete lease after handback. A fresh upload and VM teardown succeed.
+- `done locally (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
@@ -653,6 +664,21 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, combined Mac apps and agent workspaces** (Codex). Merged personal app identities and persistent shortcuts from `ec504b7` with the Library and portable skill at `5ea9da4`. The integration fixture passed 71 Rust tests and native handoff. The included CLI passed the four-target installer matrix, an interrupted install and retry, preservation of offline local edits and repeat installation into an isolated account.
+
+### 2026-12-12
+- **Personal Mac apps** (Codex, `739b44a`). Added per-machine Mac presenters, optional
+  Dock and Spotlight launchers, badged icons, custom names, Mac shortcuts and idle suspend.
+  Tested on Apple silicon in a scratch library. The standalone suite passed 27 tests.
+  An isolated integration with `5ea9da4` passed 71 tests, concurrent personal VMs, the
+  Activity and browser handoff suites and the two-chat attention suite. Observed macOS
+  Cmd-Tab between two guest apps and to Safari. Verified Firefox, Dolphin, Chrome, foot,
+  Thunar, a canceled GTK save dialog, repeated opens, restart, suspended launch, renamed
+  machine, desktop round trip, presenter recovery and actual ten-minute idle suspend.
+  Spotlight's importer recognized the generated bundle. Physical Dock pinning, a live
+  Spotlight search, full Mac reboot and legacy v1 guest behavior remain unverified.
+  Local ad-hoc builds only. Keep the unpublished workspace branch out of public artifacts.
 
 ### 2026-12-11
 
