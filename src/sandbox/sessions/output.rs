@@ -147,7 +147,12 @@ fn chunk(bytes: &[u8], offset: &mut usize, terminal: bool) -> Result<String> {
 }
 
 fn authorize(s: &Session, version: i64) -> Result<()> {
-    if s.phase != "ready" || s.expires <= now() || s.owner != "agent" || s.version != version {
+    if s.phase != "ready"
+        || s.expires <= now()
+        || s.deadlines.closed()
+        || s.owner != "agent"
+        || s.version != version
+    {
         return Err("Control changed or workspace is unavailable.".into());
     }
     Ok(())

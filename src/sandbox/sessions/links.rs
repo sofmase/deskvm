@@ -21,7 +21,18 @@ pub(crate) fn parse(url: &str) -> Result<(&str, &str)> {
 
 pub(super) fn url(session: &Session) -> Result<String> {
     if session.expires <= now()
-        || !matches!(session.phase.as_str(), "queued" | "preparing" | "ready" | "parking" | "parked" | "resume_queued" | "restoring" | "recovery_pending")
+        || session.deadlines.closed()
+        || !matches!(
+            session.phase.as_str(),
+            "queued"
+                | "preparing"
+                | "ready"
+                | "parking"
+                | "parked"
+                | "resume_queued"
+                | "restoring"
+                | "recovery_pending"
+        )
     {
         return Err(UNAVAILABLE.into());
     }

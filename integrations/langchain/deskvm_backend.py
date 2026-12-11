@@ -23,6 +23,16 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from deskvm_files import FILE as _FILE
 
 
+class RunStopped(RuntimeError):
+    """The person retained the workspace. There is no lease to hand back."""
+
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.reason = workspace["run_stopped"]
+        self.request = workspace.get("stopped_request")
+        super().__init__(f"Agent access ended ({self.reason}). The remaining workspace is private.")
+
+
 class WorkspacePending(RuntimeError):
     """A retained workspace is not ready; reconnect without launching a replacement."""
     def __init__(self, workspace):
@@ -69,9 +79,10 @@ class Client:
             raise RuntimeError("This acceptance was superseded. Reconnect and check current control; it does not grant control again.")
         return DeskVMSandbox(self, result["workspace"])
 
-    def acquire(self, request_id, ttl_seconds=None, startup_timeout=120, *, from_baseline_of=None, profile="offline"):
+    def acquire(self, request_id, ttl_seconds=None, startup_timeout=120, *, from_baseline_of=None, profile="offline", run_seconds=None):
         workspace = self.call("acquire", project=self.project, conversation=self.conversation,
                               request_id=request_id, profile=profile, ttl_seconds=ttl_seconds,
+                              **({"run_seconds": run_seconds} if run_seconds is not None else {}),
                               from_baseline_of=from_baseline_of)
         backend = DeskVMSandbox(self, workspace)
         deadline = time.monotonic() + startup_timeout
@@ -80,6 +91,8 @@ class Client:
             workspace = backend.status()["workspace"]
         if workspace["phase"] in ("queued", "preparing"):
             raise WorkspacePending(workspace)
+        if workspace["phase"] == "retained":
+            raise RunStopped(workspace)
         if workspace["phase"] != "ready" or workspace["owner"] != "agent":
             raise RuntimeError(workspace["detail"] or f"Workspace is {workspace['phase']}, controlled by {workspace['owner']}.")
         return backend
@@ -122,6 +135,8 @@ class DeskVMSandbox(BaseSandbox):
     def __init__(self, client, workspace):
         if workspace["project"] != client.project or workspace["conversation"] != client.conversation:
             raise ValueError("This workspace belongs to another conversation or project.")
+        if workspace.get("phase") == "retained":
+            raise RunStopped(workspace)
         self.client = client
         self._scope = {k: workspace[k] for k in ("session", "run")}
         self.profile = workspace.get("profile","offline")
@@ -308,6 +323,8 @@ class DeskVMSandbox(BaseSandbox):
         while True:
             update = self.status(after=after)
             state = update["workspace"]
+            if state["phase"] == "retained":
+                raise RunStopped(state)
             if state["phase"] in ("parking", "parked", "resume_queued", "restoring", "recovery_pending"):
                 raise WorkspacePending(state)
             if state["phase"] != "ready":
@@ -327,10 +344,11 @@ class DeskVMSandbox(BaseSandbox):
 
     def human_help_tool(self):
         @tool(return_direct=True)
-        def ask_human(question: str) -> dict:
-            """Ask the person to act in this VM. Yield until the harness receives the decision."""
+        def ask_human(question: str, help_seconds: int | None = None) -> dict:
+            """Ask the person to act in this VM. Optional help_seconds ends agent access on timeout. Yield until the harness receives the decision."""
             return self.client.call("ask", **self._scope, version=self._version,
-                                    operation=operation_id(), question=question)
+                                    operation=operation_id(), question=question,
+                                    **({"help_seconds": help_seconds} if help_seconds is not None else {}))
         return ask_human
 
     def _run(self, argv, timeout=None):

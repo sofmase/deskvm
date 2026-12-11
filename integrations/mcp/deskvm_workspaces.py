@@ -88,6 +88,8 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
 
     async def execute(ctx, lease, operation, argv, timeout, network_grant=None, stream=False):
         state = (await checked(ctx, lease))["workspace"]
+        if state["phase"] == "retained":
+            raise RuntimeError(state["detail"])
         if timeout is None:
             timeout = min(60, state["policy"]["max_command_seconds"])
         fields = lease.model_dump()
@@ -112,14 +114,16 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         ttl_seconds: Annotated[int, Field(ge=10, le=86400)] | None = None,
         profile: Literal["offline", "approved_https"] = "offline",
         from_baseline_of: Lease | None = None,
+        run_seconds: Annotated[int, Field(ge=1, le=86400)] | None = None,
     ) -> dict[str, Any]:
-        """Acquire a VM for project files, later calls, or human help. Reuse request_id to reconnect. Keep the returned IDs and poll workspace_status through queued/preparing until ready. Waiting counts toward the deadline; release explicitly to cancel. A fork starts from the approved project baseline."""
+        """Acquire a VM for project files, later calls, or human help. Reuse request_id to reconnect. Keep the returned IDs and poll workspace_status through queued/preparing until ready. ttl_seconds bounds VM lifetime. Set run_seconds to stop agent access earlier and leave time for owner review. Waiting consumes both budgets. Release explicitly to delete the VM. A fork starts from the approved project baseline."""
         chat = conversation(ctx)
         if from_baseline_of is not None:
             await checked(ctx, from_baseline_of)
         acquisition = hashlib.sha256(json.dumps([project, chat, request_id]).encode()).hexdigest()
         return await rpc("acquire", project=project, conversation=chat, request_id=acquisition,
                          profile=profile, ttl_seconds=ttl_seconds,
+                         **({"run_seconds": run_seconds} if run_seconds is not None else {}),
                          from_baseline_of=from_baseline_of.model_dump() if from_baseline_of else None)
 
     @app.tool(structured_output=True)
@@ -143,7 +147,7 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
     @app.tool(structured_output=True)
     async def workspace_status(workspace: Workspace, ctx: Context,
                                after: Annotated[int, Field(ge=0)] = 0) -> dict[str, Any]:
-        """Reconnect and read events after the saved cursor. Parking/resume phases do not permit commands. After resume reaches ready, use its current agent lease. Use workspace_decision to validate a human handback against its request and current control version."""
+        """Reconnect and read events after the saved cursor. Phase retained means agent access ended permanently. Report run_stopped and do not request another lease. Parking/resume phases do not permit commands. After resume reaches ready, use its current agent lease. Use workspace_decision to validate a human handback against its request and current control version."""
         return await checked(ctx, workspace, after)
 
     @app.tool(structured_output=True)
@@ -165,6 +169,9 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         status = await checked(ctx, workspace, after)
         state, events = status["workspace"], status["events"]
         cursor = events[-1]["seq"] if events else after
+        if state["phase"] == "retained":
+            reason = state["run_stopped"] if state["stopped_request"] == request_id else "superseded"
+            return dict(outcome=reason, next_cursor=cursor, workspace=state)
         for event in events:
             if event["kind"] in ("returned", "declined") and event["data"]["request"] == request_id:
                 if (state["phase"] == "ready" and state["owner"] == "agent"
@@ -251,10 +258,12 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         return dict(operation=operation, path=path, bytes=len(data))
 
     @app.tool(structured_output=True)
-    async def ask_workspace_human(lease: Lease, operation: Identifier, question: str, ctx: Context) -> dict[str, Any]:
-        """Ask a person to act in this VM. Present activity_url in the originating chat, yield this run, and use workspace_decision to validate its matching answer before continuing."""
+    async def ask_workspace_human(lease: Lease, operation: Identifier, question: str, ctx: Context,
+                                  help_seconds: Annotated[int, Field(ge=1, le=86400)] | None = None) -> dict[str, Any]:
+        """Ask a person to act in this VM. Optional help_seconds stops the run if unanswered, leaving the owner access until deletion. Present activity_url in the originating chat, yield this run, and use workspace_decision to validate its matching answer before continuing."""
         await checked(ctx, lease)
-        return await rpc("ask", **lease.model_dump(), operation=operation, question=question)
+        return await rpc("ask", **lease.model_dump(), operation=operation, question=question,
+                         **({"help_seconds": help_seconds} if help_seconds is not None else {}))
 
     @app.tool(structured_output=True)
     async def workspace_activity_link(workspace: Workspace, ctx: Context) -> dict[str, Any]:

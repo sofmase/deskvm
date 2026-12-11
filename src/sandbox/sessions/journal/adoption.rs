@@ -71,8 +71,9 @@ impl Journal {
                 Ok(s)
             })
             .transpose()?;
-        let expires = parent.as_ref().map_or(now() + i64::from(ttl), |p| {
-            (now() + i64::from(ttl)).min(p.expires)
+        let started = now();
+        let expires = parent.as_ref().map_or(started + i64::from(ttl), |p| {
+            (started + i64::from(ttl)).min(p.expires)
         });
         let profile = parent.as_ref().map_or("offline", |p| p.profile.as_str());
         let ids = names.iter().map(|_| unique()).collect::<Result<Vec<_>>>()?;
@@ -89,6 +90,15 @@ impl Journal {
         for (id, label) in ids.iter().zip(names) {
             tx.execute("INSERT INTO sessions(id,run,client,request_id,conversation,project,ttl,expires,owner,phase,detail) VALUES(?,?,?,?, '',?,?,?,'human','queued','Waiting for agent VM capacity.')",
                 params![id,unique()?,client,format!("native-{id}"),project,ttl,expires]).msg()?;
+            deadlines::create(
+                &tx,
+                id,
+                started,
+                expires,
+                policy.max_ttl_seconds,
+                None,
+                parent.as_ref(),
+            )?;
             tx.execute(
                 "INSERT INTO human_origins(session,label,creation) VALUES(?,?,?)",
                 params![id, label, key],
@@ -128,6 +138,9 @@ impl Journal {
         seconds: u32,
     ) -> Result<Value> {
         s.admit("human", version)?;
+        if s.deadlines.closed() {
+            return Err("A retained workspace cannot be offered.".into());
+        }
         name(chat)?;
         if s.origin.as_ref().is_none_or(|h| h.adopted) {
             return Err("Only an unadopted human copy can be offered.".into());
@@ -147,7 +160,9 @@ impl Journal {
             return Err("The selected harness connection was revoked.".into());
         }
         let id = unique()?;
-        let expires = (now() + i64::from(seconds)).min(s.expires);
+        let expires = (now() + i64::from(seconds))
+            .min(s.expires)
+            .min(s.deadlines.run_expires);
         let tx = self.0.transaction().msg()?;
         tx.execute(
             "UPDATE adoption_offers SET state='replaced' WHERE session=? AND state='offered'",
@@ -193,6 +208,9 @@ impl Journal {
             return Ok(None);
         }
         let s = self.get(&session)?;
+        if s.deadlines.closed() {
+            return Err("This run has stopped. Reconnect for the outcome.".into());
+        }
         let ready = accepted == Some(s.version)
             && s.phase == "ready"
             && s.owner == "agent"
@@ -213,6 +231,9 @@ impl Journal {
         let (session, version) = saved.ok_or("Offer expired, canceled or unavailable.")?;
         let s = self.get(&session)?;
         s.admit("human", version)?;
+        if s.deadlines.closed() {
+            return Err("The agent run has stopped.".into());
+        }
         if s.origin.as_ref().is_none_or(|h| h.adopted) {
             return Err("Copy already adopted.".into());
         }

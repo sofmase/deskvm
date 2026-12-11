@@ -242,7 +242,7 @@ A shared MCP server accepts a per-request conversation reference in `_meta["io.d
 
 ### Keep a workspace for an external harness
 
-Open **Activity → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
+Open **Agent workspaces → Connections → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
 
 After **Grant access**, Activity shows the private key path and adapter settings. Launch Python with `-B`, the displayed `mcp_script` path and `mcp_args`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
 
@@ -284,7 +284,7 @@ python -B /Applications/deskvm.app/Contents/Resources/integrations/mcp/deskvm_mc
 
 The owner pairs that project and policy before the harness starts. A server used by several chats can supply `io.deskvm/conversation` in each MCP call's metadata. The adapter checks that every workspace reference belongs to the configured project and requesting chat. Model-facing tools carry workspace references and operations. The trusted server configuration holds the key path and project.
 
-Call `acquire_workspace` with a stable request ID, then poll `workspace_status` until its phase is `ready`. Store the returned `session`, `run` and `version`. `execute_in_workspace`, file tools, browser tools and `ask_workspace_human` accept these fields as a `lease`. Reuse an operation ID with identical arguments to recover a recorded result. `cancel_workspace_command` requests cancellation of that command while retaining the guest. MCP cancellation notifications also cancel an active retained command. A cancellation that arrives before execution prevents that operation ID from starting later.
+Call `acquire_workspace` with a stable request ID and store `session` and `run`. Poll `workspace_status` through `queued` and `preparing`. Use the current `version` only when the phase is `ready` and the owner is `agent`. `execute_in_workspace`, file tools, browser tools and `ask_workspace_human` accept these fields as a `lease`. Reuse an operation ID with identical arguments to recover a recorded result. `cancel_workspace_command` requests cancellation of that command while retaining the guest. MCP cancellation notifications also cancel an active retained command. A cancellation that arrives before execution prevents that operation ID from starting later.
 
 Use `report_workspace_task` when the harness can describe the task. The Library shows the agent, chat, VM, latest report and host-observed command separately. Reports can arrive while a guest command runs. Send a fresh revision at least once every two minutes while reporting live progress. After that interval DeskVM shows **Status unknown** and the last confirmed command result, when available. The Deep Agents adapter offers the same operation through `workspace.task_status_tool()`.
 
@@ -294,10 +294,34 @@ Present the `activity_url` from `ask_workspace_human` in the originating chat an
 
 Use `read_workspace_file` and `write_workspace_file` for base64 transfers up to 4 MiB under `/workspace`. Writes publish atomically. After cancellation, restart an upload with a new operation ID. The adapter attempts to remove its staging file under the current lease. If a takeover or library failure prevents cleanup, the remaining guest file can be reviewed before export or removed when the workspace ends. A lost response can be recovered using the original operation and bytes. An MCP process restart preserves retained sessions owned by the running library. Check their status and recorded result before retrying work. `release_workspace` ends access to the run and schedules its disk for deletion after required results have been reviewed and exported.
 
-A person opens **Agent workspaces** in the Library or chooses a request from the DeskVM menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends access and schedules disk deletion. When omitted, the VM lifetime is the smaller of 30 minutes and the paired limit. Omitted command timeouts also fit the paired limits (up to 60 seconds). Explicit values exceeding the grant are rejected. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
+A person opens **Agent workspaces** in the Library or chooses a request from the DeskVM menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends access and schedules disk deletion. When omitted, the VM lifetime is the smaller of 30 minutes and the paired limit. Omitted command timeouts also fit the paired limits (up to 60 seconds). Explicit values exceeding the grant are rejected. An app restart marks unfinished work as interrupted. A recorded command can be replayed while the run still permits access. A result with an unknown outcome requires inspection before retrying.
 
 
 **Ended access and cleanup are separate.** Session status includes `cleanup_pending`. After End, release, expiry or revocation, a surviving worker or filesystem error can delay disk deletion. Activity shows **VM retirement or disk cleanup pending** while the broker retries. A successful End does not promise immediate capacity release. Workers keep their VM/RAM reservations until they exit. An upgrade from a build without per-workspace locks can defer legacy cleanup until this library's entire agent VM pool is idle. Saved project results keep their separate owner-selected retention.
+
+### Leave time for a person to finish
+
+Suppose an agent has ten minutes to prepare a change. You want the rest of the hour to try it in Firefox and save a patch. Pass these arguments to `acquire_workspace` on a connection that permits an hour.
+
+```json
+{"request_id":"receipt-preview","run_seconds":600,"ttl_seconds":3600}
+```
+
+The same options work on Deep Agents `Client.acquire`. The clocks start when the Library accepts the request, including time in the queue. Read the returned Unix timestamps. **Agent workspaces → Live** shows the corresponding local times and warns during the last minute.
+
+| Deadline | What happens |
+| --- | --- |
+| `run_expires` | The harness loses control. DeskVM stops the managed agent command and closes its grants. You can still use a ready VM until deletion. |
+| `help_expires` | Set `help_seconds` on `ask_workspace_human` to limit one question. If the question remains open at that time, the whole run stops, even if you have taken control. Returning a decision in time clears this deadline. |
+| `expires` | Access ends and DeskVM retires the VM and its working disk. Exported files and independently saved reviews keep their own lifetimes. |
+
+By default the VM lasts 30 minutes or the connection limit, whichever is shorter. The run lasts until deletion and a question lasts until the run ends unless you set shorter times. Set `ttl_seconds` to 10–86,400 seconds within the grant and `run_seconds` to 1 through that lifetime. A help window can be 1–86,400 seconds and always ends by the run deadline. A fork inherits the parent’s current time limits as upper bounds.
+
+**As the owner**, take control and wait for the current command to settle. **Extend…** adds up to 15 minutes to the open question, otherwise to the run. The confirmation shows any resulting change to deletion. The original connection and parent limits still apply. Existing network approvals keep their original deadlines. **Keep workspace…** ends harness access permanently and leaves you in the same VM. You can extend a private workspace’s deletion time if the grant permits. Running apps and guest background processes can continue. Revoking the connection still ends the VM.
+
+**As the harness**, treat `phase: retained` as final. Report `run_stopped` and stop polling. A matching `workspace_decision` can return `kept`, `help_expired` or `run_expired` without a lease. Deep Agents raises `RunStopped` when awaiting the decision or reacquiring the workspace. Earlier leases, links, streams and retries cannot restore access. If the run expires before a VM has ever become ready, DeskVM cancels startup. Only the owner can resume a parked workspace after the run stops.
+
+**To keep a patch**, select **Review patch…** and choose a new file in the Save panel before deletion, or keep a reviewed result separately. DeskVM verifies the staged bytes and checks access again before publishing the file. If control changes while saving, review again while the VM is available. There is no grace period past deletion or revocation. The original project stays untouched.
 
 ### Follow a long command
 
@@ -332,7 +356,7 @@ Each page reads up to 8 KiB of source bytes per channel, preserving split UTF-8 
 In the local development preview, **Park workspace** saves an idle offline VM and
 releases its capacity after the worker exits. **Resume workspace** joins the shared
 FIFO queue and reconnects the same files, processes and Firefox state under a fresh
-control version. The original deletion deadline and pending human question remain.
+control version. Time keeps running while parked. An open question survives until its deadline.
 **Cancel resume** retains the unconsumed save after retiring any restore attempt.
 
 MCP provides `park_workspace`, `resume_workspace` and `cancel_workspace_resume`.

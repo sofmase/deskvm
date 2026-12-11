@@ -117,7 +117,7 @@ fn current(tx: &Connection, s: &Session, actor: &str, version: i64) -> Result<()
     if s.version != version
         || s.expires <= now()
         || s.owner == "taking"
-        || (actor != "owner" && s.owner != "agent")
+        || (actor != "owner" && (s.owner != "agent" || s.deadlines.closed()))
     {
         return Err(
             "Control changed or the workspace expired; reconnect before changing its lifecycle."
@@ -147,7 +147,10 @@ fn begin(
             |r| r.get(0),
         )
         .msg()?;
-    if count >= 512 {
+    // One automatic cancellation can be needed even after the caller has
+    // exhausted its request quota. It must never block expiry of other VMs.
+    let cutoff = matches!(action, Action::CancelResume) && actor == "owner" && s.deadlines.closed();
+    if count >= 512 && !cutoff {
         return Err("This workspace has reached its lifecycle request limit.".into());
     }
     tx.execute(

@@ -1,5 +1,7 @@
 use super::*;
 mod adoption;
+mod deadlines;
+pub(crate) use deadlines::Deadlines;
 mod task;
 pub(crate) use task::{AttentionItem, AttentionKind, TaskReport, TaskState};
 mod results;
@@ -36,6 +38,8 @@ pub(crate) struct Session {
     pub owner: String,
     pub version: i64,
     pub expires: i64,
+    #[serde(flatten)]
+    pub deadlines: Deadlines,
     pub pending: Option<String>,
     pub question: Option<String>,
     pub active: Option<String>,
@@ -68,8 +72,10 @@ const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.labe
         'review_revision',tr.last_review_ref,'pending_review',json(CASE WHEN tr.review_ack=0 AND tr.review_revision IS NOT NULL THEN json_object('revision',tr.review_revision,'summary',tr.review_summary) END))
      FROM task_reports tr WHERE tr.session=s.id),
     (SELECT json_object('operation',last.operation,'outcome',last.outcome,'exit_code',last.exit_code)
-     FROM last_workspace_command last WHERE last.session=s.id)
-    FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+     FROM last_workspace_command last WHERE last.session=s.id),
+    min(s.expires,coalesce(d.run_until,s.expires)), d.help_until, coalesce(d.ceiling,s.expires),
+    coalesce(d.run_ceiling,s.expires), d.reason, d.request
+    FROM sessions s LEFT JOIN workspace_deadlines d ON d.session=s.id JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     let mut task: Option<TaskReport> = r.get::<_, Option<String>>(25)?
         .map(|v| serde_json::from_str(&v)).transpose()
@@ -78,7 +84,21 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         report.fresh = matches!(r.get::<_,String>(6)?.as_str(),"queued"|"preparing"|"ready"|"parking"|"parked"|"resume_queued"|"restoring"|"recovery_pending")
             && r.get::<_,i64>(9)? > now() && (0..task::FRESH_SECONDS).contains(&now().saturating_sub(report.reported_at));
     }
+    let deadlines = Deadlines {
+        run_expires: r.get(27)?,
+        help_expires: r.get(28)?,
+        extend_until: r.get(29)?,
+        run_ceiling: r.get(30)?,
+        run_stopped: r.get(31)?,
+        stopped_request: r.get(32)?,
+    };
+    if let Some(t) = task.as_mut()
+        && deadlines.closed()
+    {
+        t.fresh = false;
+    }
     Ok(Session {
+        deadlines,
         task,
         last_command: r.get::<_,Option<String>>(26)?.map(|v| serde_json::from_str(&v)).transpose()
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(26,rusqlite::types::Type::Text,Box::new(e)))?,
@@ -156,6 +176,9 @@ impl Session {
         if self.phase != "ready" || now() >= self.expires {
             return Err("Workspace is not ready or has expired.".into());
         }
+        if actor == "agent" && self.deadlines.closed() {
+            return Err("The agent run has stopped.".into());
+        }
         if self.owner != actor || self.version != version {
             return Err("Control changed; reconnect to the workspace.".into());
         }
@@ -180,6 +203,8 @@ fn end_session(tx: &Connection, id: &str, phase: &str) -> Result<()> {
     tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
         .msg()?;
     tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
+    tx.execute("DELETE FROM workspace_deadlines WHERE session=?", [id])
+        .msg()?;
     tx.execute("DELETE FROM grants WHERE session=?", [id])
         .msg()?;
     tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
@@ -241,6 +266,7 @@ impl Journal {
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);
         CREATE INDEX IF NOT EXISTS terminal_events ON events(seq DESC) WHERE kind IN ('ended','expired','finalized');
         COMMIT;").msg()?;
+        deadlines::schema(&db)?;
         lifecycle::schema(&db)?;
         recovery::schema(&db)?;
         task::schema(&db)?;
@@ -360,6 +386,7 @@ impl Journal {
         tx.commit().msg()?;
         Ok(ids)
     }
+    #[cfg(test)]
     pub(super) fn acquire(
         &mut self,
         client: &str,
@@ -370,6 +397,30 @@ impl Journal {
         parent: Option<&Session>,
         profile: &str,
         fingerprint: Option<&str>,
+    ) -> Result<(Session, bool)> {
+        self.acquire_timed(
+            client,
+            key,
+            conversation,
+            project,
+            ttl,
+            parent,
+            profile,
+            fingerprint,
+            None,
+        )
+    }
+    pub(super) fn acquire_timed(
+        &mut self,
+        client: &str,
+        key: &str,
+        conversation: &str,
+        project: &str,
+        ttl: u32,
+        parent: Option<&Session>,
+        profile: &str,
+        fingerprint: Option<&str>,
+        run_seconds: Option<u32>,
     ) -> Result<(Session, bool)> {
         let tx = self.0.transaction().msg()?;
         let permitted: bool = tx
@@ -428,10 +479,13 @@ impl Journal {
         }
         let id = unique()?;
         let run = unique()?;
-        let deadline = now() + i64::from(ttl);
+        let started = now();
+        let deadline = started + i64::from(ttl);
         let expires = parent.map_or(deadline, |p| deadline.min(p.expires));
         tx.execute("INSERT INTO sessions (id,run,client,request_id,conversation,project,ttl,expires,phase,detail) VALUES(?,?,?,?,?,?,?,?,'queued','Waiting for agent VM capacity.')",
             params![id,run,client,key,conversation,project,ttl,expires]).msg()?;
+        let maximum:u32=tx.query_row("SELECT coalesce((SELECT json_extract(config,'$.max_ttl_seconds') FROM policies WHERE client=?),86400)",[client],|r|r.get(0)).msg()?;
+        deadlines::create(&tx, &id, started, expires, maximum, run_seconds, parent)?;
         if let Some(p) = parent {
             tx.execute("INSERT INTO forks VALUES(?,?)", params![id, p.session])
                 .msg()?;
@@ -479,6 +533,13 @@ impl Journal {
             .ok_or_else(|| "Unknown workspace.".into())
     }
     pub(super) fn authorized(&self, client: &str, id: &str, run: &str) -> Result<Session> {
+        let s = self.bound(client, id, run)?;
+        if s.deadlines.closed() && !matches!(s.phase.as_str(), "ended" | "expired" | "finalized") {
+            return Err("The run has stopped. Reconnect for the outcome. The workspace is private to its owner.".into());
+        }
+        Ok(s)
+    }
+    pub(super) fn bound(&self, client: &str, id: &str, run: &str) -> Result<Session> {
         self.0
             .query_row(
                 &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.client=? AND NOT EXISTS(SELECT 1 FROM human_origins h WHERE h.session=s.id AND h.adopted=0)"),
@@ -495,7 +556,9 @@ impl Journal {
             &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('queued','preparing','ready','parking','parked','resume_queued','restoring','recovery_pending') AND c.key_digest!=('revoked-'||c.id)"),
             params![session, run, now()], row,
         ).optional().msg()?;
-        result.ok_or_else(|| links::UNAVAILABLE.into())
+        result
+            .filter(|s| !s.deadlines.closed())
+            .ok_or_else(|| links::UNAVAILABLE.into())
     }
     pub(super) fn queued(&self) -> Result<Vec<Session>> {
         let mut query = self.0.prepare(&format!("{SELECT} WHERE s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() AND c.key_digest!=('revoked-'||c.id) ORDER BY (SELECT seq FROM workspace_queue WHERE session=s.id) LIMIT 32")).msg()?;
@@ -709,15 +772,25 @@ impl Journal {
         version: i64,
         op: &str,
         question: &str,
+        help_seconds: Option<u32>,
     ) -> Result<Value> {
-        let hash = digest(&serde_json::to_vec(&("ask", version, question)).unwrap());
+        let hash = if let Some(limit) = help_seconds {
+            if !(1..=86400).contains(&limit) {
+                return Err("Choose 1–86400 seconds for human help.".into());
+            }
+            digest(&serde_json::to_vec(&("ask", version, question, limit)).unwrap())
+        } else {
+            digest(&serde_json::to_vec(&("ask", version, question)).unwrap())
+        };
         if let Some(reply) = self.replay(s, op, &hash)? {
             return Ok(reply);
         }
         s.admit("agent", version)?;
         let tx = self.0.transaction().msg()?;
         Self::check_quota(&tx, &s.session)?;
-        let reply = json!({"request":op,"owner":"waiting","version":version+1});
+        let until = deadlines::ask(&tx, s, help_seconds)?;
+        let reply =
+            json!({"request":op,"owner":"waiting","version":version+1,"help_expires":until});
         tx.execute(
             "INSERT INTO ops VALUES(?,?,?,'completed',?)",
             params![s.session, op, hash, reply.to_string()],
@@ -755,6 +828,11 @@ impl Journal {
         if s.version != version || s.phase != "ready" || s.expires <= now() || s.active.is_some() {
             return Err("Workspace is busy, expired, or control has changed.".into());
         }
+        if s.deadlines.closed() {
+            return Err(
+                "The run ended. This workspace can no longer be returned to the harness.".into(),
+            );
+        }
         if target == "agent" && s.origin.as_ref().is_some_and(|h| !h.adopted) {
             return Err(
                 "This human-created copy requires an explicit offer and harness acceptance.".into(),
@@ -764,6 +842,7 @@ impl Journal {
             return Err("Keep the decision under 2048 bytes.".into());
         }
         let tx = self.0.transaction().msg()?;
+        deadlines::require_live(&tx, s)?;
         match (s.owner.as_str(), target) {
             ("agent" | "waiting", "human") => {
                 tx.execute(
@@ -779,6 +858,11 @@ impl Journal {
                 )?;
             }
             ("human", "agent") | ("waiting", "decline") => {
+                tx.execute(
+                    "UPDATE workspace_deadlines SET help_until=NULL WHERE session=?",
+                    [&s.session],
+                )
+                .msg()?;
                 tx.execute("UPDATE sessions SET owner='agent',version=version+1,pending=NULL,question=NULL WHERE id=?",[&s.session]).msg()?;
                 event(
                     &tx,

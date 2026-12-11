@@ -37,7 +37,9 @@ impl Journal {
         let body: String = self
             .0
             .query_row(
-                "SELECT body FROM captured_reviews WHERE session=?",
+                "SELECT r.body FROM captured_reviews r JOIN sessions s ON s.id=r.session
+                 JOIN clients c ON c.id=s.client WHERE r.session=? AND s.expires>unixepoch()
+                 AND c.key_digest!=('revoked-'||c.id)",
                 [session],
                 |r| r.get(0),
             )

@@ -27,7 +27,7 @@ deskvm sandbox run -- uname -sm
 
 This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. The **dev.25** DMG includes personal Mac apps. For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
 
-For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. Review its patch before exporting. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
+For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
 ## Install the agent skill
 

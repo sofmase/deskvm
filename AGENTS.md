@@ -71,7 +71,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · Separate run and help deadlines, owner retention controls and expiry acceptance · 2026-12-12.
 - Codex · main · Combined personal Mac apps, Library, README and skill installer · 2026-12-12 · Public promotion pending.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
@@ -166,6 +165,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- **Workspace time limits.** The run and any earlier help deadline keep ticking through queueing and parking. Recheck the clock inside the control transaction before clearing a pending question. A parked checkpoint binds controller and question, so record the private stop separately until restore consumes that binding. Use the new version for owner input. A stopped run can only report its final outcome to the harness. A late agent command, Return, Extend or accepted offer cannot reopen it. Check both expiry and revocation after staging live exports. Saved results have a separate lifetime.
 
 - **Interrupted-file recovery never boots the old disk:** its EFI/root identifiers can duplicate the clean template. Boot and verify the clean root before USB hotplug; do not substitute device ordering. Recovery preparation descendants intentionally inherit source/capacity exclusions until bootstrap finishes. On cancellation kill the owned process group, then reacquire a fresh source lock before publishing or deleting scratch. `cp -c` may fall back to copying; use `clonefile` for a strict CoW requirement. Persist directory parents before ledger reservations and handle orphan reservations whose parents are absent.
 
@@ -421,7 +422,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
-- `in progress (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.
+- `done locally (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.
 - `done locally (2026-12-12)` Interrupted restore, clone cleanup, mount interruption and unsupported recovery volumes.
 - `done locally (2026-12-12)` Live and recovered patch Save and Cancel in the integrated Library.
 - `done locally (2026-12-12)` Personal VM recovery dialog, matched-copy preservation and explicit boot after failure.
@@ -481,7 +482,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `in progress (2026-12-11)` **Recover saved files from Interrupted workspaces**: local implementation and bounded verification complete: clean boot then USB hotplug of a strict CoW clone, Ready-disk receipts, owner-only patch export, retirement guards and preparation watchdog. Original hashes, unknown outcomes, repeated Resume source, rejection paths and access-ending races verified. Native Recover/Save, actual incomplete restore, FAT rejection and mount failure passed. The clone restart states were reconstructed; see docs/WORKSPACE-FILE-RECOVERY.md.
 - `done (2026-12-11)` **Bounded guest-root network/file evidence**: unrestricted root probes pass for ordinary Offline, prepared Offline and narrow approved HTTPS. The identical static routes first reach real Mac loopback-alias/LAN TCP and acknowledged UDP canaries in a connected fixture VM. Workspace roots cannot; grants reject forged/wrong-host/sibling tickets while an independent approved request succeeds. Proxy truncation/unavailability fail closed. Host paths/environment/shared devices remain absent. The fixture propagates setup/proxy errors and confirms retirement. Clipboard/export/stale-control and the native walkthrough remain separate acceptance work. See `docs/WORKSPACE-ROOT-BOUNDARY.md`.
 - `done (2026-12-11)` **Bounded direct Linux boot experiment**: a separate prototype using the same prepared disk/kernel/initrd completed 122 launches with single p50/p95 1.47/1.65 s and both-copy p50/p95 1.62/1.69 s, versus prepared EFI 1.97/2.05 s and 2.05/2.12 s. Repeated relocated same-VM restore, old EFI saves and narrow security probes passed. Trusted fixture parsing is not production provenance; no product binary changed. See `docs/DIRECT-BOOT-EXPERIMENT.md`.
-- `in progress (2026-12-11)` **Phase 3 acceptance and completion gaps**: finish the clipboard, export and stale-control boundary checks and complete the physical native pairing/handoff/export walkthrough. Finish interrupted-workspace file recovery acceptance, separate run/workspace retention and permitted extension, and Stage 3 reusable templates/richer profiles. Preserve original scope; see `docs/PHASE-3-COMPLETION.md`.
+- `in progress (2026-12-11)` **Phase 3 acceptance and completion gaps**: finish the clipboard, export and stale-control boundary checks and complete the physical native pairing/handoff/export walkthrough. Finish interrupted-workspace file recovery acceptance and Stage 3 reusable templates and richer profiles. Run and help deadlines and bounded extension passed locally. Preserve original scope; see `docs/PHASE-3-COMPLETION.md`.
 - `optional experiment` **Further startup acceleration**: the production prepared command OS remains opt-in at 1.99 s single / 2.02 s both-copy median in its verified comparison. The direct-boot prototype is recorded separately. One-second commands, two-second Firefox and independent memory forks remain aspirational or inconclusive, not Stage 1/2 exit conditions. Any production direct-boot integration needs its own provenance and compatibility gates.
 - `done (2026-12-11)` **Prepared-image boot delay and generated SSH correction**: a bounded mount-event burst removes the verified PID1 wait without bypassing security ordering. The SSH generator and generated sockets are masked for new clones. Runtime boot/reload checks, nine cache faults, old-build upgrade, personal/browser/workspace/MCP regressions and 59 Rust tests passed. Existing parked configuration is preserved. See `docs/PREPARED-BOOT.md`.
 - `done (2026-12-11)` **Opt-in prepared command OS**: sanitized pinned-image construction under ordinary capacity, nonce-bound clean shutdown, atomic bounded cache publication, independent clones and strict per-launch policy/import readiness. Cache corruption, concurrent and interrupted construction, expiry, read-only policy and cache-independent Park/Resume passed. Personal suspend/resume and ordinary Firefox handoff remain intact. See `docs/PREPARED-COMMAND-OS.md`; default behavior is unchanged.
@@ -677,6 +678,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, owner review after agent access ends** (Codex, follows `5a2a00b`). Added separate run and help deadlines across CLI, MCP and Deep Agents, bounded owner Extend and Keep, private continuation, imminent warnings, export verification and current skill guidance. The integrated handoff keeps the question beside Return. All 79 release Rust tests and eight isolated VM scenarios passed. Real help timers covered MCP and Deep Agents. Simulated clock changes covered queued expiration, cancellation, the private review window and restart. Inspected native screenshots during and after takeover. The current policy gives no grace past hard deletion. Background guest apps may continue until deletion. No public promotion or installation.
 
 - **2026-12-12, Dev 25 integration** (Codex). Brought public main `33f8310` and the cold Dock launch fix into the local preview after `eeeb463`. Resolved only project-note overlaps. All 74 release-mode Rust tests passed on the merge. The public tag covers personal Mac apps. The combined build remains local.
 

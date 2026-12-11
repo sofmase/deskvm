@@ -22,7 +22,11 @@ pub(super) fn reap(b: &mut Broker) {
 }
 
 pub(super) fn admit(shared: &Shared, b: &mut Broker) -> Result<()> {
+    enforce_runs(b)?;
     for s in b.db.queued()? {
+        if s.deadlines.closed() && !s.retained() {
+            continue;
+        }
         let slot = match Slot::reserve(&vms_root().join(".sandboxes"), s.policy.memory_gib, true) {
             Ok(Some(slot)) => slot,
             Ok(None) => {
@@ -125,6 +129,8 @@ pub(super) fn admit(shared: &Shared, b: &mut Broker) -> Result<()> {
             };
             if let Err(error) = ready {
                 let _ = lost(&mut b, &s.session, &error);
+            } else if let Err(error) = enforce_runs(&mut b) {
+                eprintln!("Run cutoff after readiness: {error}");
             }
         });
     }

@@ -220,17 +220,36 @@ pub(crate) fn build(baseline: Option<&str>, hex: &str) -> Result<Review, String>
 
 // A new named patch becomes visible only after all bytes have reached the filesystem.
 // Never overwrite a pre-existing destination, including one created during export.
-pub(crate) struct StagedPatch(PathBuf);
+pub(crate) struct StagedPatch {
+    path: PathBuf,
+    // Detect replacement or mutation between verification and publication.
+    verified: Option<(u64, u64, u64, i64, i64)>,
+}
+
+fn file_identity(meta: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
 
 impl Drop for StagedPatch {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.path);
     }
 }
 
 impl StagedPatch {
     pub(crate) fn commit(&self, path: &Path) -> Result<(), String> {
-        fs::hard_link(&self.0, path).map_err(|e| e.to_string())
+        let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || self.verified != Some(file_identity(&meta)) {
+            return Err("The staged patch changed before it could be saved.".into());
+        }
+        fs::hard_link(&self.path, path).map_err(|e| e.to_string())
     }
 }
 
@@ -247,12 +266,33 @@ pub(crate) fn stage(path: &Path, data: &[u8]) -> Result<StagedPatch, String> {
         .create_new(true)
         .write(true)
         .mode(0o600)
+        .read(true)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
-    let staged = StagedPatch(tmp);
+    let mut staged = StagedPatch {
+        path: tmp,
+        verified: None,
+    };
     file.write_all(data)
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())?;
+    // Verify the exact bytes before reacquiring the broker lock. A slow
+    // destination should not delay a deadline, handoff or revocation.
+    use std::io::{Read, Seek};
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    file.rewind().map_err(|e| e.to_string())?;
+    let mut buffer = [0u8; 16384];
+    for chunk in data.chunks(buffer.len()) {
+        let part = &mut buffer[..chunk.len()];
+        file.read_exact(part).map_err(|e| e.to_string())?;
+        if part != chunk {
+            return Err("The staged patch could not be verified.".into());
+        }
+    }
+    if meta.len() != data.len() as u64 {
+        return Err("The staged patch has an unexpected size.".into());
+    }
+    staged.verified = Some(file_identity(&meta));
     Ok(staged)
 }
 
@@ -271,6 +311,10 @@ mod tests {
         let path = dir.join("selected.patch");
         drop(stage(&path, b"unapproved").unwrap());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let damaged = stage(&path, b"original").unwrap();
+        fs::write(&damaged.path, b"short").unwrap();
+        assert!(damaged.commit(&path).is_err());
+        assert!(!path.exists());
         let first = stage(&path, b"first").unwrap();
         let second = stage(&path, b"second").unwrap();
         first.commit(&path).unwrap();

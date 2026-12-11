@@ -154,7 +154,17 @@ impl Manager {
         } else {
             Some(serde_json::json!([]))
         };
+        // The warning can become visible while all journal rows are unchanged.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let warning_boundaries: Vec<_> = sessions
+            .iter()
+            .map(|s| (s.expires <= now + 60, s.deadlines.cutoff() <= now + 60))
+            .collect();
         let signature = serde_json::to_string(&(
+            &warning_boundaries,
             &sessions,
             &calls,
             &panel.page,
@@ -334,9 +344,21 @@ impl Manager {
             }
             let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };
             let files = if s.policy.read_only { "Read-only files" } else { "Writable copy" };
-            let until = if workspace_finished(&s) { String::new() } else { format!("  ·  Deletes {}", ops::when(s.expires as u64)) };
-            text(&format!("{network}  ·  {files}{until}"), 12.0, false, true, 29.0, y, w-58.0);
-            y += 29.0;
+            text(&format!("{network}  ·  {files}"), 12.0, false, true, 29.0, y, w-58.0);
+            y += 25.0;
+            if !workspace_finished(&s) {
+                let warning = if s.expires <= now + 60 {
+                    Some("Deletes within a minute. Save your work now.")
+                } else if !s.retained() && s.deadlines.cutoff() <= now + 60 {
+                    Some("Agent access ends within a minute.")
+                } else {
+                    None
+                };
+                if let Some(warning) = warning {
+                    text(warning, 13.0, true, false, 29.0, y, w - 58.0);
+                    y += 24.0;
+                }
+            }
             if s.cleanup_pending {
                 text(
                     "VM retirement or disk cleanup pending",
@@ -354,6 +376,7 @@ impl Manager {
                 "parking" | "parked" | "resume_queued" | "restoring" | "recovery_pending"
             ) {
                 let controller = match s.owner.as_str() {
+                    _ if s.retained() => "Restores for you only",
                     "human" => "You retain control",
                     "waiting" => "Your answer is still pending",
                     _ => "The agent retains control",
@@ -450,7 +473,7 @@ impl Manager {
             }
             if let Some(detail) = s
                 .question
-                .as_ref()
+                .as_ref().filter(|_| !s.retained())
                 .or(s.detail.as_ref())
                 .or(s.active.as_ref())
                 && !prompt.as_ref().is_some_and(|p| p.question && p.message == detail)
@@ -463,7 +486,7 @@ impl Manager {
                 panel.content.addSubview(&field);
                 y += height + 9.0;
             }
-            if s.question.is_some()
+            if s.question.is_some() && !s.retained()
                 && let Some(detail) = &s.detail
             {
                 let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
@@ -610,10 +633,10 @@ impl Manager {
                     if global_view && show_more && s.baseline.is_some() {
                         button("Compare copies…", "compare", 141.0, s.active.is_none());
                     }
-                    if show_more && s.baseline.is_some() {
+                    if show_more && s.baseline.is_some() && !s.retained() {
                         button("Try on a copy…", "fork_copy", 128.0, s.active.is_none());
                     }
-                    if s.origin.as_ref().is_some_and(|h| !h.adopted) {
+                    if !s.retained() && s.origin.as_ref().is_some_and(|h| !h.adopted) {
                         button("Offer to harness…", "offer", 145.0, s.active.is_none());
                         if s.origin
                             .as_ref()
@@ -622,7 +645,7 @@ impl Manager {
                         {
                             button("Cancel offer", "cancel_offer", 108.0, true);
                         }
-                    } else {
+                    } else if !s.retained() {
                         button("Return to agent…", "return", 143.0, s.active.is_none());
                     }
                 } else {
@@ -643,7 +666,10 @@ impl Manager {
                         s.park_supported && s.active.is_none() && s.owner != "taking",
                     );
                 }
-                if show_more { button("End run…", "end", 92.0, true); }
+                if show_more {
+                    if s.retained() { button("Delete workspace…", "delete_private", 160.0, true); }
+                    else { button("End run…", "end", 92.0, true); }
+                }
                 y += 34.0;
                 if show_more && s.profile == "offline"
                     && let Some(error) = &s.park_unavailable
@@ -672,6 +698,9 @@ impl Manager {
             if matches!(s.phase.as_str(),"ready"|"parked"|"parking"|"resume_queued"|"restoring"|"recovery_pending"|"lost") {
                 self.workspace_button(panel,if show_more {"Fewer actions"} else {"More actions…"},"more_actions",&s.session,s.version,24.0,y,120.0);
                 y+=34.0;
+            }
+            if !workspace_finished(&s) {
+                y = self.workspace_times(panel, &s, w, y + 12.0);
             }
             y += 12.0;
         }
@@ -706,6 +735,86 @@ impl Manager {
             }
         }
         panel.content.scrollPoint(origin);
+    }
+
+    fn workspace_times(
+        &self,
+        panel: &mut ActivityWindow,
+        s: &sessions::Session,
+        w: f64,
+        mut y: f64,
+    ) -> f64 {
+        self.workspace_rule(panel, w, y);
+        y += 16.0;
+        let dates = objc2_foundation::NSDateFormatter::new();
+        dates.setDateFormat(Some(&ns("dd MMM, HH:mm:ss")));
+        let clock = |t: i64| {
+            dates
+                .stringFromDate(&objc2_foundation::NSDate::dateWithTimeIntervalSince1970(
+                    t as f64,
+                ))
+                .to_string()
+        };
+        let d = &s.deadlines;
+        let mut times = Vec::new();
+        if s.retained() {
+            let reason = match d.run_stopped.as_deref() {
+                Some("help_expired") => "Help timed out. Only you can use this workspace.",
+                Some("kept") => "You ended agent access.",
+                _ => "Run time ended. Only you can use this workspace.",
+            };
+            self.workspace_label(panel, reason, 13.0, true, false, 29.0, y, w - 58.0, 22.0);
+            y += 23.0;
+        } else if s.origin.as_ref().is_none_or(|h| h.adopted) {
+            if let Some(help) = d.help_expires.filter(|h| *h != d.run_expires) {
+                times.push(format!("Answer by {}", clock(help)));
+            }
+            if d.run_expires != s.expires {
+                times.push(format!("Run ends {}", clock(d.run_expires)));
+            }
+        }
+        let combined = d.run_expires == s.expires
+            && !s.retained()
+            && s.origin.as_ref().is_none_or(|h| h.adopted);
+        let label = if combined {
+            "Run ends and VM is deleted at"
+        } else {
+            "Deletion"
+        };
+        times.push(format!("{label} {}", clock(s.expires)));
+        let field = NSTextField::wrappingLabelWithString(&ns(&times.join("   ·   ")), self.mtm());
+        field.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        let width = w - 58.0;
+        let height = field
+            .cell()
+            .map(|cell| {
+                cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0))
+                    .height
+                    .ceil()
+            })
+            .unwrap_or(22.0)
+            .max(20.0);
+        field.setFrame(rect(29.0, y, width, height));
+        field.setToolTip(Some(&ns(&format!(
+            "Workspace deletion at {}",
+            result_time(&serde_json::json!(s.expires))
+        ))));
+        panel.content.addSubview(&field);
+        y += height + 6.0;
+        let mut x = 24.0;
+        for (allowed, title, key, width) in [
+            (s.can_extend(), "Extend…", "extend", 100.0),
+            (s.can_keep(), "Keep workspace…", "keep", 155.0),
+        ] {
+            if allowed {
+                self.workspace_button(panel, title, key, &s.session, s.version, x, y, width);
+                x += width + 6.0;
+            }
+        }
+        if x > 24.0 {
+            y += 34.0;
+        }
+        y
     }
 
     fn render_disposable_calls(
@@ -988,6 +1097,65 @@ impl Manager {
                     request_id: format!("human-{action}-{id:016x}"),
                 }
             }
+            "extend" => {
+                let Some(s) = sessions::library_session(&session)
+                    .ok()
+                    .filter(|s| s.version == version && s.can_extend())
+                else {
+                    return;
+                };
+                let d = &s.deadlines;
+                let (kind, current, limit) = if s.retained() {
+                    ("Workspace deletion", s.expires, d.extend_until)
+                } else if let Some(help) = d.help_expires {
+                    ("Help deadline", help, d.run_ceiling)
+                } else {
+                    ("Run deadline", d.run_expires, d.run_ceiling)
+                };
+                let seconds = (limit - current).min(900) as u32;
+                let next = current + i64::from(seconds);
+                let clock = |t: i64| result_time(&serde_json::json!(t));
+                let run = if s.retained() {
+                    "Agent access stays closed.".to_owned()
+                } else {
+                    format!("Run ends {}.", clock(d.run_expires.max(next)))
+                };
+                let message = format!(
+                    "{kind} moves to {}. {run} Workspace deletes {}. The original limit is {}. Network grants keep their original deadlines.",
+                    clock(next),
+                    clock(s.expires.max(next)),
+                    clock(limit)
+                );
+                if !self.confirm("Extend time?", &message, "Extend", false) {
+                    return;
+                }
+                OwnerCommand::Extend {
+                    session,
+                    version,
+                    seconds,
+                }
+            }
+            "keep" => {
+                let Some(s) = sessions::library_session(&session)
+                    .ok()
+                    .filter(|s| s.version == version && s.can_keep())
+                else {
+                    return;
+                };
+                let message = format!(
+                    "End this agent’s access permanently. You keep the same VM, including its running apps, until {}. Reopen it in Agent workspaces. Save a patch before deletion. Revoking the connection still ends the workspace.",
+                    result_time(&serde_json::json!(s.expires))
+                );
+                if !self.confirm(
+                    "Keep this workspace for yourself?",
+                    &message,
+                    "Keep workspace",
+                    false,
+                ) {
+                    return;
+                }
+                OwnerCommand::Keep { session, version }
+            }
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {
                 let title = if action == "return" {
@@ -1013,11 +1181,12 @@ impl Manager {
                     }
                 }
             }
-            "end" => {
+            "end" | "delete_private" => {
+                let private = action == "delete_private";
                 if !self.confirm(
-                    "End this workspace?",
-                    "DeskVM will stop this run and delete its working disk, saved VM state and restore attempts.",
-                    "End run",
+                    if private { "Delete this private workspace?" } else { "End this workspace?" },
+                    "DeskVM will stop the VM and delete its working disk, saved VM state and restore attempts.",
+                    if private { "Delete workspace" } else { "End run" },
                     true,
                 ) {
                     return;

@@ -62,6 +62,8 @@ The local comparison UI now reviews two existing independent copies against thei
 
 **Follow a running command.** Retained MCP, Deep Agents and the structured CLI can stream separate stdout and stderr pages. Resume from a saved cursor after a client disconnect, or cancel the operation while keeping the VM available. A human takeover closes the old stream. [Usage and limits](docs/GUIDE.md#follow-a-long-command)
 
+**Time for owner review.** Harnesses can set an earlier run or help deadline and leave a ready VM for its owner. A person can extend time within the original grant or keep the VM privately. Deletion still closes access and retires storage. [Deadlines and examples](docs/GUIDE.md#leave-time-for-a-person-to-finish) · [VM checks](tools/test_workspace_deadlines.py)
+
 ### Holes to close before calling it a sandbox
 
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch

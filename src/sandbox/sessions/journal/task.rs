@@ -60,6 +60,8 @@ pub(crate) enum AttentionKind {
     Network,
     Review,
     Interrupted,
+    RunDeadline,
+    Deletion,
 }
 
 impl AttentionItem {
@@ -69,6 +71,8 @@ impl AttentionItem {
             AttentionKind::Network => "Network approval",
             AttentionKind::Review => "Result ready for review",
             AttentionKind::Interrupted => "Workspace interrupted",
+            AttentionKind::RunDeadline => "Agent access ends within a minute",
+            AttentionKind::Deletion => "Workspace deletes within a minute",
         };
         format!(
             "{reason} · VM {}",
@@ -147,6 +151,7 @@ impl Journal {
         review: Option<i64>,
     ) -> Result<TaskReport> {
         if s.expires <= now()
+            || s.deadlines.closed()
             || !matches!(
                 s.phase.as_str(),
                 "queued" | "preparing" | "ready" | "parked"
@@ -240,14 +245,19 @@ impl Journal {
 
     pub(in crate::sandbox::sessions) fn attention_items(&self) -> Result<Vec<AttentionItem>> {
         let mut q=self.0.prepare("WITH live AS (
-            SELECT s.id,s.run,s.phase,s.owner,s.pending,s.version FROM sessions s JOIN clients c ON c.id=s.client
+            SELECT s.id,s.run,s.phase,s.owner,s.pending,s.version,s.expires,d.reason,
+                   coalesce(d.help_until,d.run_until,s.expires) AS cutoff
+            FROM sessions s JOIN clients c ON c.id=s.client LEFT JOIN workspace_deadlines d ON d.session=s.id
             WHERE s.expires>unixepoch() AND s.phase NOT IN ('ended','expired','finalized') AND c.key_digest!=('revoked-'||c.id))
-            SELECT id,run,0,pending FROM live WHERE owner='waiting' AND pending IS NOT NULL AND phase!='lost'
+            SELECT id,run,0,pending FROM live WHERE owner='waiting' AND pending IS NOT NULL AND phase!='lost' AND reason IS NULL AND cutoff>unixepoch()
             UNION ALL SELECT s.id,s.run,1,g.id FROM live s JOIN grants g ON g.session=s.id
             WHERE s.phase='ready' AND g.version=s.version AND g.state='requested' AND g.expires>unixepoch()
             UNION ALL SELECT s.id,s.run,2,CAST(t.review_revision AS TEXT) FROM live s JOIN task_reports t ON t.session=s.id
             WHERE t.review_revision IS NOT NULL AND t.review_ack=0 AND s.phase!='lost'
             UNION ALL SELECT id,run,3,CAST(version AS TEXT) FROM live WHERE phase='lost'
+            UNION ALL SELECT id,run,4,CAST(cutoff AS TEXT) FROM live WHERE reason IS NULL AND phase!='lost'
+              AND cutoff<expires AND cutoff>unixepoch() AND cutoff<=unixepoch()+60 AND expires>unixepoch()+60
+            UNION ALL SELECT id,run,5,CAST(expires AS TEXT) FROM live WHERE expires<=unixepoch()+60
             ORDER BY 3,1").msg()?;
         q.query_map([], |r| {
             Ok(AttentionItem {
@@ -257,7 +267,9 @@ impl Journal {
                     0 => AttentionKind::Help,
                     1 => AttentionKind::Network,
                     2 => AttentionKind::Review,
-                    _ => AttentionKind::Interrupted,
+                    3 => AttentionKind::Interrupted,
+                    4 => AttentionKind::RunDeadline,
+                    _ => AttentionKind::Deletion,
                 },
                 ticket: r.get(3)?,
             })
@@ -277,6 +289,8 @@ impl Journal {
             let kind = match item.kind {
                 AttentionKind::Help => "help",
                 AttentionKind::Review => "review",
+                AttentionKind::RunDeadline => "run_deadline",
+                AttentionKind::Deletion => "deletion",
                 _ => continue,
             };
             new |= tx.execute("INSERT INTO notified_workspace_requests VALUES(?,?,?)

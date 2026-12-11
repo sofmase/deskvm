@@ -155,6 +155,7 @@ enum Request {
         project: String,
         profile: String,
         ttl_seconds: Option<u32>,
+        run_seconds: Option<u32>,
         from_baseline_of: Option<ForkSource>,
     },
     Reconnect {
@@ -202,6 +203,7 @@ enum Request {
         version: i64,
         operation: String,
         question: String,
+        help_seconds: Option<u32>,
     },
     Release {
         session: String,
@@ -213,6 +215,15 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    Extend {
+        session: String,
+        version: i64,
+        seconds: u32,
+    },
+    Keep {
+        session: String,
+        version: i64,
+    },
     Attention,
     AcknowledgeReview { session: String, run: String, review_revision: i64 },
     Lifecycle {
@@ -638,6 +649,48 @@ fn cleanup(b: &Broker, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+// Close the tool run separately from deleting the VM. Re-check at every
+// broker entrance, including wake from sleep before the sweeper has run.
+fn enforce_runs(b: &mut Broker) -> Result<()> {
+    for id in b.db.due_runs()? {
+        let mut s = b.db.get(&id)?;
+        if s.expires <= now() {
+            continue;
+        }
+        if matches!(s.phase.as_str(), "queued" | "preparing") {
+            // No user-accessible state has ever been acknowledged.
+            terminate(b, &id, "expired")?;
+            continue;
+        }
+        if !s.retained() && matches!(s.phase.as_str(), "resume_queued" | "restoring") {
+            if b.db.cancel_resume(&id, &unique()?, "owner", s.version)? {
+                if let Some(worker) = b.workers.remove(&id) {
+                    worker.kill();
+                }
+            }
+            s = b.db.get(&id)?;
+        }
+        b.db.retain(&s, false)?;
+        if s.phase != "ready" {
+            continue;
+        }
+        fence_changed(b, &s)?;
+        if s.owner == "agent"
+            && let Some(operation) = s.active
+        {
+            let result = b
+                .workers
+                .get(&id)
+                .ok_or_else(|| "Missing worker at run cutoff.".to_owned())
+                .and_then(|worker| worker.issue(&WorkerRequest::Cancel { operation }));
+            if let Err(error) = result {
+                lost(b, &id, &error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn terminate(b: &mut Broker, id: &str, phase: &str) -> Result<()> {
     // Revoke access before terminating the VM. Retention also clears saved tool output.
     b.db.end(id, phase)?;
@@ -758,6 +811,9 @@ pub(crate) fn start() -> Result<()> {
                     }
                 }
             }
+            if let Err(e) = enforce_runs(&mut b) {
+                eprintln!("Workspace run cutoff: {e}");
+            }
             if let Err(e) = lifecycle::sweep(&sweeper, &mut b) {
                 eprintln!("Workspace recovery: {e}");
             }
@@ -811,6 +867,7 @@ fn serve(b: &Shared, mut stream: UnixStream) {
 fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
+    enforce_runs(&mut b)?;
     match req {
         Request::ReportTask {session, run, version, revision, state, summary, review_revision} => {
             let s=b.db.authorized(client,&session,&run)?;
@@ -896,6 +953,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             project,
             profile,
             ttl_seconds,
+            run_seconds,
             from_baseline_of,
         } => {
             for v in [&request_id, &conversation, &project] {
@@ -910,16 +968,23 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                     "Choose offline or approved_https and a lifetime of 10–86400 seconds.".into(),
                 );
             }
-            let fingerprint = digest(
-                &serde_json::to_vec(&(
-                    &conversation,
-                    &project,
-                    &profile,
-                    ttl_seconds,
-                    &from_baseline_of,
-                ))
-                .map_err(|e| e.to_string())?,
+            if run_seconds.is_some_and(|n| n == 0 || n > ttl_seconds) {
+                return Err("Choose a positive run duration within the workspace lifetime.".into());
+            }
+            // Keep the previous acquisition fingerprint for unchanged callers.
+            let args = (
+                &conversation,
+                &project,
+                &profile,
+                ttl_seconds,
+                &from_baseline_of,
             );
+            let encoded = match run_seconds {
+                Some(limit) => serde_json::to_vec(&(args, limit)),
+                None => serde_json::to_vec(&args),
+            }
+            .map_err(|e| e.to_string())?;
+            let fingerprint = digest(&encoded);
             if let Some(previous) = b.db.acquisition(client, &request_id, &fingerprint)? {
                 if previous.expires <= now()
                     && !matches!(previous.phase.as_str(), "ended" | "expired" | "finalized")
@@ -927,7 +992,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                     terminate(&mut b, &previous.session, "expired")?;
                 }
                 scheduler::admit(shared, &mut b)?;
-                return Ok(json!(b.db.get(&previous.session)?));
+                return Ok(b.db.get(&previous.session)?.agent_state());
             }
             let parent = if let Some(source) = from_baseline_of {
                 let parent = b.db.authorized(client, &source.session, &source.run)?;
@@ -951,7 +1016,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                     policy.memory_gib, limits.memory_gib
                 ));
             }
-            let (s, new) = b.db.acquire(
+            let (s, new) = b.db.acquire_timed(
                 client,
                 &request_id,
                 &conversation,
@@ -960,23 +1025,31 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                 parent.as_ref(),
                 &profile,
                 Some(&fingerprint),
+                run_seconds,
             )?;
             let _ = new;
             scheduler::admit(shared, &mut b)?;
-            Ok(json!(b.db.get(&s.session)?))
+            Ok(b.db.get(&s.session)?.agent_state())
         }
         Request::Reconnect {
             session,
             run,
             after,
         } => {
-            let mut s = b.db.authorized(client, &session, &run)?;
+            let mut s = b.db.bound(client, &session, &run)?;
             if s.expires <= now() && !matches!(s.phase.as_str(), "ended" | "expired" | "finalized")
             {
                 terminate(&mut b, &session, "expired")?;
                 s = b.db.get(&session)?;
             }
-            Ok(json!({"workspace":s,"events":b.db.events(&session,after)?}))
+            let events = if s.deadlines.closed()
+                && !matches!(s.phase.as_str(), "expired" | "ended" | "finalized")
+            {
+                b.db.stopped_events(&session, after)?
+            } else {
+                b.db.events(&session, after)?
+            };
+            Ok(json!({"workspace":s.agent_state(),"events":events}))
         }
         Request::RequestNetwork {
             session,
@@ -1054,13 +1127,14 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             version,
             operation,
             question,
+            help_seconds,
         } => {
             name(&operation)?;
             if question.trim().is_empty() || question.len() > 2048 {
                 return Err("Supply a question of at most 2048 bytes.".into());
             }
             let s = b.db.authorized(client, &session, &run)?;
-            let mut reply = b.db.ask(&s, version, &operation, &question)?;
+            let mut reply = b.db.ask(&s, version, &operation, &question, help_seconds)?;
             fence_changed(&mut b, &s)?;
             // Replayed decisions still navigate to the current authorized run.
             if let Ok(url) = links::url(&b.db.get(&s.session)?) {
@@ -1127,7 +1201,7 @@ fn observe_window(
         s.phase == "ready"
             && s.version == version
             && s.expires > now()
-            && (human || s.owner == "agent")
+            && (human || (s.owner == "agent" && !s.deadlines.closed()))
     };
     if !allowed(s) {
         return Err("Control changed or workspace is unavailable.".into());
@@ -1174,7 +1248,13 @@ fn input_window(
         return Err("Workspace access ended before the input result arrived.".into());
     }
     match result {
-        Ok(reply) => b.db.finish(&s.session, op, reply, human),
+        Ok(reply) => {
+            let reply = b.db.finish(&s.session, op, reply, human)?;
+            if !human && current.deadlines.closed() {
+                return Err("Run stopped during input.".into());
+            }
+            Ok(reply)
+        }
         Err(e) => {
             lost(&mut b, &s.session, &e)?;
             Err(format!("Input outcome unknown: {e}"))
@@ -1252,6 +1332,9 @@ fn finish_command(
         return Err("Workspace access ended before the result was delivered.".into());
     }
     match result.and_then(|reply| b.db.finish(session, op, reply, human)) {
+        Ok(_) if !human && current.deadlines.closed() => {
+            Err("Run stopped before command output could be delivered.".into())
+        }
         Ok(reply) => Ok(reply),
         Err(e) => {
             lost(b, session, &e)?;
@@ -1373,7 +1456,30 @@ pub(crate) fn captured_review_available(session: &str, version: i64, review: &Va
 }
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
+    enforce_runs(&mut b)?;
     match command {
+        OwnerCommand::Keep { session, version } => {
+            let s = b.db.get(&session)?;
+            if s.version != version {
+                return Err("Refresh before keeping this workspace.".into());
+            }
+            b.db.retain(&s, true)?;
+            fence_changed(&mut b, &s)?;
+            Ok(json!(b.db.get(&session)?))
+        }
+        OwnerCommand::Extend {
+            session,
+            version,
+            seconds,
+        } => {
+            let s = b.db.get(&session)?;
+            if s.version != version {
+                return Err("Refresh before extending this workspace.".into());
+            }
+            b.db.extend(&s, seconds)?;
+            fence_changed(&mut b, &s)?;
+            Ok(json!(b.db.get(&session)?))
+        }
         OwnerCommand::Lifecycle { session, version, request_id, operation } => {
             let s = b.db.get(&session)?;
             lifecycle::request(shared, b, s, operation, &request_id, version, "owner")

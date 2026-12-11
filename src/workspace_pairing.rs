@@ -324,7 +324,7 @@ impl Manager {
 
     fn review_pairing(&self, setup: PairingSetup, review: serde_json::Value) {
         let mut list = format!(
-            "Harness: {}\nProject: {}\nRepository: {}\nSource: {}\n\nOffline; no shared folders or clipboard.\n{}; {} CPUs; {} GiB RAM per VM.\nCommand limit: {} seconds. VM lifetime ceiling: {} seconds.\nTools: {}.\n\nIncluded files ({} bytes):\n",
+            "Harness: {}\nProject: {}\nRepository: {}\nSource: {}\n\nOffline; no shared folders or clipboard.\n{}; {} CPUs; {} GiB RAM per VM.\nCommand limit: {} seconds. VM lifetime ceiling: {} seconds.\nThe agent can set an earlier run or help deadline. You choose where to save patches before deletion.\nTools: {}.\n\nIncluded files ({} bytes):\n",
             setup.label,
             setup.project,
             review["repository"].as_str().unwrap_or(""),

@@ -58,9 +58,18 @@ fn workspace_prompt(
     let review = s.task.as_ref().and_then(|t| t.pending_review.as_ref());
     let focused_review = review.is_some_and(|r| Some(r.revision) == preferred_review);
     if !focused_review
-        && s.owner == "waiting"
+        && matches!(s.owner.as_str(), "waiting" | "human")
+        && !s.retained()
         && let Some(question) = s.question.as_deref()
     {
+        if s.owner == "human" {
+            return Some(WorkspacePrompt {
+                heading: "Question from the agent",
+                message: question,
+                action: Some(("Return to agent…", "return")),
+                question: true,
+            });
+        }
         return Some(WorkspacePrompt {
             heading: "Your input is needed",
             message: question,
@@ -128,7 +137,7 @@ fn workspace_group(s: &sessions::Session) -> u8 {
     }
     if s.phase == "lost"
         || s.task.as_ref().is_some_and(|t| t.pending_review.is_some())
-        || s.owner == "waiting"
+        || (s.owner == "waiting" && !s.retained())
         || s.network
             .as_ref()
             .is_some_and(|g| g.state == "requested" && g.version == s.version)
@@ -145,6 +154,9 @@ fn workspace_group(s: &sessions::Session) -> u8 {
 }
 
 fn workspace_state(s: &sessions::Session) -> &'static str {
+    if s.retained() && s.phase == "ready" && s.owner == "human" {
+        return "Kept for you";
+    }
     if s.phase == "ready"
         && s.network
             .as_ref()
@@ -328,7 +340,13 @@ impl Manager {
             WorkspaceDestination::Inbox(item) => {
                 if !sessions::attention_items().is_ok_and(|items| items.contains(&item)) {
                     self.show_activity_for(Some("unavailable".into()));
-                } else if item.kind == sessions::AttentionKind::Interrupted {
+                } else if matches!(
+                    item.kind,
+                    sessions::AttentionKind::Interrupted
+                        | sessions::AttentionKind::RunDeadline
+                        | sessions::AttentionKind::Deletion
+                ) || sessions::library_session(&item.session).is_ok_and(|s| s.retained())
+                {
                     // Owner menu only. External chat links never grant recovery access.
                     self.show_activity();
                     self.navigate_workspaces(LibraryPage::Detail(item.session));
@@ -527,7 +545,7 @@ impl Manager {
                 y + 7.0,
                 action_width,
             );
-            button.setEnabled(key != "review" || s.active.is_none());
+            button.setEnabled(!matches!(key, "review" | "return") || s.active.is_none());
             button.setBezelColor(Some(&NSColor::controlAccentColor()));
         }
         if text_height > 0.0 {
@@ -737,6 +755,8 @@ impl Manager {
             };
             let detail = if s.phase == "lost" {
                 "Saved files may be recoverable."
+            } else if s.retained() {
+                "Agent access has ended."
             } else {
                 s.question.as_deref().or(s.active.as_deref()).unwrap_or("")
             };

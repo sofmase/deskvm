@@ -97,7 +97,9 @@ impl Journal {
         if count >= 256 {
             return Err("Network request history limit reached.".into());
         }
-        let expires = (now() + i64::from(seconds)).min(s.expires);
+        let expires = (now() + i64::from(seconds))
+            .min(s.expires)
+            .min(s.deadlines.cutoff());
         tx.execute(
             "INSERT INTO grants VALUES(?,?,?,?,?,?,?,'requested')",
             params![s.session, id, host, op, version, expires, seconds],
@@ -120,7 +122,12 @@ impl Journal {
         id: &str,
         decision: &str,
     ) -> Result<Value> {
-        if s.version != version || s.owner != "agent" || s.phase != "ready" || s.expires <= now() {
+        if s.deadlines.closed()
+            || s.version != version
+            || s.owner != "agent"
+            || s.phase != "ready"
+            || s.expires <= now()
+        {
             return Err("Network request expired or control changed.".into());
         }
         let tx = self
