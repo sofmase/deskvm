@@ -153,6 +153,8 @@ def check(lib):
             await harness.call("accept_workspace_offer",offer=chosen,chat="beta",denied=True)
             result=await harness.call("accept_workspace_offer",offer=chosen)
             assert result["outcome"]=="ready"
+            # Replaying without a state change must be byte-for-byte equivalent.
+            assert (await harness.call("accept_workspace_offer", offer=chosen)) == result
             adopted=result["workspace"]
             assert adopted["version"]==3 and adopted["origin"]["adopted"] and adopted["conversation"]=="alpha"
             rpc(None,"window_input",session=a["session"],version=1,operation="late-human",window=picture["window"],event=dict(type="key",code=35,pressed=True),denied=True)
@@ -163,7 +165,12 @@ def check(lib):
             assert read["stdout"]=="human-edit\nlater\n"
             await harness.call("workspace_status",workspace=scope(adopted),chat="beta",denied=True)
             await harness.command(adopted,"stale-human",["true"],chat="beta",denied=True)
-            assert (await harness.call("accept_workspace_offer",offer=chosen))==result
+            # Acceptance returns the current workspace. Only the last command
+            # changed. In particular, a retry cannot replace or renew the lease.
+            last = dict(operation="read-human", outcome="exited", exit_code=0)
+            expected = {**result, "workspace": {**adopted, "last_command": last}}
+            replay = await harness.call("accept_workspace_offer", offer=chosen)
+            assert replay == expected, (replay, expected)
             held=rpc(None,"take",session=adopted["session"],version=adopted["version"])
             replay=await harness.call("accept_workspace_offer",offer=chosen)
             assert replay["outcome"]=="superseded" and state(a)["version"]==held["version"]

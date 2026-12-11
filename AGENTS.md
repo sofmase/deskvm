@@ -166,6 +166,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **Adoption replay** returns the bound workspace’s current status. Test exact replay immediately. After a command, assert the last observed outcome changed while every field of the original lease stayed fixed.
+
 - **Workspace time limits.** The run and any earlier help deadline keep ticking through queueing and parking. Recheck the clock inside the control transaction before clearing a pending question. A parked checkpoint binds controller and question, so record the private stop separately until restore consumes that binding. Use the new version for owner input. A stopped run can only report its final outcome to the harness. A late agent command, Return, Extend or accepted offer cannot reopen it. Check both expiry and revocation after staging live exports. Saved results have a separate lifetime.
 
 - **Interrupted-file recovery never boots the old disk:** its EFI/root identifiers can duplicate the clean template. Boot and verify the clean root before USB hotplug; do not substitute device ordering. Recovery preparation descendants intentionally inherit source/capacity exclusions until bootstrap finishes. On cancellation kill the owned process group, then reacquire a fresh source lock before publishing or deleting scratch. `cp -c` may fall back to copying; use `clonefile` for a strict CoW requirement. Persist directory parents before ledger reservations and handle orphan reservations whose parents are absent.
@@ -678,6 +680,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, adoption replay and lifecycle checks** (Codex, app `75046db`). The old whole-response assertion ran after an agent command changed its observed result. Check the identical response before any command, then require exactly the observed read outcome to change while retaining the original session, control version, time limits and policy. All eight adoption groups passed in isolated VMs, including browser input, native grants, explicit chat binding, races and restart. All eight offline lifecycle groups passed on the same app.
 
 - **2026-12-12, owner review after agent access ends** (Codex, follows `5a2a00b`). Added separate run and help deadlines across CLI, MCP and Deep Agents, bounded owner Extend and Keep, private continuation, imminent warnings, export verification and current skill guidance. The integrated handoff keeps the question beside Return. All 79 release Rust tests and eight isolated VM scenarios passed. Real help timers covered MCP and Deep Agents. Simulated clock changes covered queued expiration, cancellation, the private review window and restart. Inspected native screenshots during and after takeover. The current policy gives no grace past hard deletion. Background guest apps may continue until deletion. No public promotion or installation.
 
