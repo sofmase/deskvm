@@ -12,4 +12,5 @@ dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG
 bridge=$!
 trap 'kill "$bridge" 2>/dev/null || true' EXIT
 mkdir -p "$HOME/firefox-profile"
-firefox-esr --no-remote --kiosk --profile "$HOME/firefox-profile" http://127.0.0.1:8173/
+LD_LIBRARY_PATH=/run/deskvm-browser-runtime/usr/lib/aarch64-linux-gnu \
+    /usr/lib/firefox-esr/firefox-esr --no-remote --kiosk --profile "$HOME/firefox-profile" http://127.0.0.1:8173/

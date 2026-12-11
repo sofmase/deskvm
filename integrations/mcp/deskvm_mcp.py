@@ -16,7 +16,7 @@ def server(binary: Path) -> FastMCP:
 
     @app.tool(structured_output=True)
     async def run_in_vm(argv: list[str], timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
-        """Run one program in a fresh offline Debian VM. Files expire when the call ends."""
+        """Run one self-contained command in a fresh offline Debian VM. Its workspace starts empty and expires on exit. Use a retained workspace for project files or follow-up work."""
         if not argv or not argv[0] or any("\0" in arg for arg in argv):
             raise ValueError("Pass the program and its arguments as separate strings.")
         if len("\0".join(argv).encode()) > 128 * 1024:

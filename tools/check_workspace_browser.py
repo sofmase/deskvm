@@ -7,7 +7,7 @@ import time
 from workspace_browser_fixture import button_visible
 
 
-def check(lib, until):
+def prepare_browser_project(lib):
     def cli(*args):
         result=lib.cli(*args)
         if result.returncode:
@@ -16,7 +16,9 @@ def check(lib, until):
 
     cache=lib.root/".cache"
     subprocess.run(["cp","-c",lib.args.desktop_template,cache/"deskvm-debian13-desktop-v2-arm64.qcow2"],check=True)
+    prepare_start=time.monotonic()
     cli("workspace","install-browser-runtime",lib.args.browser_pack)
+    prepare_seconds=time.monotonic()-prepare_start
     src=lib.root/"web-project"
     src.mkdir()
     page=src/"index.html"
@@ -33,6 +35,11 @@ def check(lib, until):
     policy=lib.root/"policy.json"
     policy.write_text(json.dumps({"browser":True}))
     cli("workspace","pair","Browser harness","web",key,baseline,policy)
+    return key, prepare_seconds
+
+
+def check(lib, until):
+    key, _ = prepare_browser_project(lib)
     request=dict(project="web",request_id="browser",conversation="web-chat",ttl_seconds=420,profile="offline")
     started=time.monotonic()
     sess=lib.rpc(key,"acquire",**request)
@@ -45,7 +52,7 @@ def check(lib, until):
         return lib.rpc(key_or_owner,"window_observe",version=version,**(scope if key_or_owner else target),**kw)
     def enter(key_or_owner,version,op,window,event,**kw):
         return lib.rpc(key_or_owner,"window_input",version=version,operation=op,window=window,event=event,**(scope if key_or_owner else target),**kw)
-    first=until(lambda:look(key,1,image=True),lambda w:"|0|" in w["title"] and button_visible(w["png"]),seconds=20)
+    first=until(lambda:look(key,1,image=True),lambda w:"|0|" in w["title"] and button_visible(w["png"], w["width"], w["height"]),seconds=20)
     assert base64.b64decode(first["png"],validate=True).startswith(b"\x89PNG\r\n\x1a\n")
     token=first["title"].split("|")[0]
     win=first["window"]
@@ -61,10 +68,10 @@ def check(lib, until):
     look(key,req["version"],denied=True)
     held=lib.rpc(None,"take",**target,version=req["version"])
     epoch=held["version"]
-    assert cli("activity",sess["session"]).strip()=="ok"
+    assert lib.cli("activity",sess["session"]).stdout.strip()=="ok"
     shot=lib.root/(".snap-workspace-"+sess["session"]+".png")
     def native_frame():
-        cli("snap")
+        lib.cli("snap").check_returncode()
         return shot.exists() and shot.stat().st_size>3000
     until(native_frame,bool,seconds=12)
     if lib.args.browser_png:

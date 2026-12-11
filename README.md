@@ -228,7 +228,7 @@ The Debian template downloads on first use. A command gets 60 seconds by default
 with an optional limit of 1–600 seconds and up to 16 MiB of output. DeskVM accepts
 two concurrent sandbox VMs per VM root. On completion it removes the disposable
 disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
-timeouts return 125. Use a retained workspace when the next tool call needs the same files.
+timeouts return 125. Choose a retained workspace whenever the command needs project files or a later tool call needs its changes. For example, `uname -sm` fits the disposable tool. Running a repository test once still needs an approved project baseline and the test dependencies.
 
 ### Use the disposable tool from an MCP harness
 
@@ -312,7 +312,7 @@ The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS 
 
 ### Share a local Firefox preview with the harness
 
-Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v1.tar`. DeskVM verifies the pack and pinned Debian desktop image. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Command-only and personal VMs use their usual startup paths.
+Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v2.tar`. DeskVM verifies the pack and the pinned Debian desktop image. It prepares the browser files once on the Mac. Each workspace attaches a read-only clone and starts a fresh profile. The prior v1 pack is also accepted. Installing v2 updates the window capture bridge for new graphical sessions. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Command-only and personal VMs use their usual startup paths.
 
 Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Workspace Activity**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in Activity to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
 

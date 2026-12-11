@@ -15,7 +15,7 @@ def make_run_in_vm(deskvm: Path):
     @tool
     def run_in_vm(argv: list[str], tool_call_id: Annotated[str, InjectedToolCallId],
                   timeout: int = 60) -> ToolMessage:
-        """Run one program with arguments in a fresh offline Linux VM. Its files expire on exit."""
+        """Run one self-contained command in a fresh offline Debian VM. Its workspace starts empty and expires on exit. Use a retained workspace for project files or follow-up work."""
         if not argv or not argv[0] or any("\0" in item for item in argv):
             raise ValueError("Pass the program and each argument as a separate string.")
         if not 1 <= timeout <= 600:

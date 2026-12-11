@@ -43,6 +43,7 @@ pub enum Ev {
     Damage { uuid: String, done: async_channel::Sender<()> },
     /// Screenshots do not work here; use the stream's pictures.
     HiresOff(u32),
+    RefreshStream(u32),
     GuestClipboard(String),
     /// The cursor image from a stream's metadata (pixels BGRA premultiplied; w = 0: hidden).
     Cursor { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
@@ -137,6 +138,10 @@ impl Info {
             &self.desktop_file
         }
     }
+    fn managed_browser(&self) -> bool {
+        self.normal && !self.minimized && self.x11 == 0
+            && matches!(self.app_id().to_ascii_lowercase().as_str(), "firefox" | "firefox-esr" | "org.mozilla.firefox")
+    }
     fn hints(&self) -> [i32; 4] {
         let f = |x: i32| if x <= 0 || x >= 32767 { 0 } else { x };
         [f(self.min[0]), f(self.min[1]), f(self.max[0]), f(self.max[1])]
@@ -215,6 +220,7 @@ struct Win {
     kicks: u8,
     /// When the stream last sent a picture.
     pic_at: Instant,
+    refresh_at: Option<Instant>,
 }
 
 struct Held {
@@ -475,7 +481,7 @@ impl App {
                 let w = self.by_uuid.get(&uuid).and_then(|id| self.wins.get(id));
                 match w {
                     Some(w) if w.announced && w.store.lock().unwrap().hires => {
-                        self.shot.request(shot::Req { id: w.id, uuid, store: w.store.clone(), done: Some(done) })
+                        self.shot.request(shot::Req { id: w.id, uuid, store: w.store.clone(), stream_generation: None, done: Some(done) })
                     }
                     _ => {
                         let _ = done.try_send(());
@@ -486,7 +492,15 @@ impl App {
                 if let Some(w) = self.wins.get_mut(&id) {
                     w.pic_at = Instant::now();
                     if w.announced {
-                        self.shot.request(shot::Req { id, uuid: w.info.uuid.clone(), store: w.store.clone(), done: None });
+                        self.shot.request(shot::Req { id, uuid: w.info.uuid.clone(), store: w.store.clone(), stream_generation: None, done: None });
+                    }
+                }
+            }
+            Ev::RefreshStream(id) => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    if w.announced && w.streaming && self.workspace.is_some() {
+                        w.kicks = 0;
+                        w.kick = Some((Instant::now(), 0));
                     }
                 }
             }
@@ -583,6 +597,16 @@ impl App {
             self.script_loaded = now;
             if let Err(e) = self.kwin.load_script() {
                 eprintln!("deskvm-coherence: {e}");
+            }
+        }
+        for w in self.wins.values_mut() {
+            if w.refresh_at.is_some_and(|time| time <= now) {
+                w.refresh_at = None;
+                if w.announced && w.streaming {
+                    let generation = w.store.lock().unwrap().frames_in;
+                    self.shot.request(shot::Req { id: w.id, uuid: w.info.uuid.clone(),
+                        store: w.store.clone(), stream_generation: Some(generation), done: None });
+                }
             }
         }
         let due: Vec<u32> = self.wins.values().filter(|w| w.size_check.is_some_and(|t| t <= now)).map(|w| w.id).collect();
@@ -1072,6 +1096,7 @@ impl App {
                 kick: None,
                 kicks: 0,
                 pic_at: Instant::now(),
+                refresh_at: None,
             },
         );
     }
@@ -1221,6 +1246,9 @@ impl App {
                 // Let a resize settle (apps resize in steps) before telling the host.
                 w.size_check = Some(Instant::now() + Duration::from_millis(150));
             }
+            if t_changed && self.workspace.is_some() && kind == 0 && parent == 0 && w.info.managed_browser() {
+                w.refresh_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+            }
             w.a_title = title;
             w.a_pos = pos;
             w.a_hints = hints;
@@ -1237,6 +1265,12 @@ impl App {
             eprintln!("deskvm-coherence: WindowNew {id} {}x{} {:?} app={} parent={parent} pos={pos:?} kind={kind}", i.client[2], i.client[3], i.title, i.app_id());
         }
         w.announced = true;
+        // A static Firefox document can update its title while the initial
+        // PipeWire picture is still black. Ask KWin for the current window
+        // without sending the page a mouse or keyboard event.
+        if self.workspace.is_some() && kind == 0 && parent == 0 && i.managed_browser() {
+            w.refresh_at = Some(Instant::now() + Duration::from_millis(300));
+        }
         w.a_title = i.title.clone();
         w.a_parent = parent;
         w.a_pos = pos;
@@ -1263,7 +1297,7 @@ impl App {
         }
         if hires {
             self.kwin.send(serde_json::json!({"op": "damage", "id": uuid.clone(), "on": true}));
-            self.shot.request(shot::Req { id, uuid: uuid.clone(), store, done: None });
+            self.shot.request(shot::Req { id, uuid: uuid.clone(), store, stream_generation: None, done: None });
         }
         // On 5.27 at 2x the stream still carries the cursor (pictures come from shot.rs).
         self.wl.send(wl::Cmd::Stream { id, uuid });

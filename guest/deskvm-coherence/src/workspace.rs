@@ -140,16 +140,7 @@ impl App {
             self.release_all();
             self.pointer = None;
         }
-        let target = self.wins.get(&lease.window).filter(|w| {
-            w.announced
-                && w.info.normal
-                && !w.info.minimized
-                && w.info.x11 == 0
-                && matches!(
-                    w.info.app_id().to_ascii_lowercase().as_str(),
-                    "firefox" | "firefox-esr" | "org.mozilla.firefox"
-                )
-        });
+        let target = self.wins.get(&lease.window).filter(|w| w.announced && w.info.managed_browser());
         let mut delivered = false;
         if let Some(w) = target {
             let c = w.info.client;

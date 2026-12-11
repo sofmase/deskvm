@@ -237,6 +237,20 @@ fn configuration(
             &*net as &VZNetworkDeviceConfiguration
         ]));
         if policy.browser {
+            let medium = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(
+                VZDiskImageStorageDeviceAttachment::alloc(),
+                &file_url(&dir.join("browser-runtime.iso")),
+                true,
+            )
+            .map_err(|e| format!("Browser runtime: {}", e.localizedDescription()))?;
+            let mut disks = conf.storageDevices().to_vec();
+            disks.push(Retained::into_super(
+                VZVirtioBlockDeviceConfiguration::initWithAttachment(
+                    VZVirtioBlockDeviceConfiguration::alloc(),
+                    &medium,
+                ),
+            ));
+            conf.setStorageDevices(&NSArray::from_retained_slice(&disks));
             let gpu = VZVirtioGraphicsDeviceConfiguration::new();
             let scanout =
                 VZVirtioGraphicsScanoutConfiguration::initWithWidthInPixels_heightInPixels(

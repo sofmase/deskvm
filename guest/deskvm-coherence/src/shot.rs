@@ -22,6 +22,8 @@ pub struct Req {
     pub id: u32,
     pub uuid: String,
     pub store: Arc<Mutex<Store>>,
+    /// For a managed stream, discard this capture if PipeWire supplied a newer frame.
+    pub stream_generation: Option<u64>,
     /// Answers the KWin script's `Damage` call once the picture is taken.
     pub done: Option<async_channel::Sender<()>>,
 }
@@ -63,7 +65,7 @@ fn run(rx: Receiver<Req>, ev: Sender<Ev>) {
         for mut r in std::iter::once(first).chain(rx.try_iter()) {
             let done = r.done.take();
             let i = *seen.entry(r.id).or_insert_with(|| {
-                todo.push((Req { id: r.id, uuid: String::new(), store: r.store.clone(), done: None }, Vec::new()));
+                todo.push((Req { id: r.id, uuid: String::new(), store: r.store.clone(), stream_generation: None, done: None }, Vec::new()));
                 todo.len() - 1
             });
             todo[i].1.extend(done);
@@ -82,12 +84,15 @@ fn run(rx: Receiver<Req>, ev: Sender<Ev>) {
             match res {
                 Ok((w, h, stride, data)) => {
                     let mut s = r.store.lock().unwrap();
-                    if s.hires {
+                    if s.hires || r.stream_generation == Some(s.frames_in) {
                         let crop = s.crop(w, h);
                         s.put(&data, stride, crop, true, false);
                         drop(s);
                         let _ = ev.send(Ev::Dirty(r.id));
                     }
+                }
+                Err(_) if r.stream_generation.is_some() => {
+                    let _ = ev.send(Ev::RefreshStream(r.id));
                 }
                 Err(e) if !["NoAuthorized", "UnknownMethod", "UnknownObject", "ServiceUnknown", "UnknownInterface"].iter().any(|k| e.contains(k)) => {
                     // The window went away meanwhile, or KWin was slow: the next change retries.

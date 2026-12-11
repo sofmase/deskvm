@@ -1,14 +1,17 @@
 #!/bin/sh
 set -eu
-work=/run/deskvm-browser
-mkdir -p "$work/source" "$work/files"
-mount -t iso9660 -o ro,nodev,nosuid,noexec /dev/vdb "$work/source"
-tar -xf "$work/source/browser.tar" -C "$work/files"
-umount "$work/source"
-export DEBIAN_FRONTEND=noninteractive
-dpkg -i "$work"/files/debs/*.deb >/var/log/deskvm-browser-install.log 2>&1
-install -m 0755 "$work/files/deskvm-coherence" /usr/local/bin/deskvm-coherence
-rm -rf "$work/files"
+runtime=/run/deskvm-browser-runtime
+mkdir -p "$runtime"
+mount -t udf -o ro,nodev,nosuid,uid=0,gid=0,dmode=0555,mode=0555 /dev/vdc "$runtime"
+test -x "$runtime/usr/lib/firefox-esr/firefox-esr"
+test -x "$runtime/deskvm-coherence"
+# Firefox expects its Debian layout, including relative resource links and system preferences.
+for path in /usr/lib/firefox-esr /usr/share/firefox-esr /etc/firefox-esr; do
+    mkdir -p "$path"
+    mount --bind "$runtime$path" "$path"
+done
+install -m 0644 "$runtime/usr/share/applications/firefox-esr.desktop" /usr/share/applications/
+install -m 0755 "$runtime/deskvm-coherence" /usr/local/bin/deskvm-coherence
 systemctl mask --now ssh.socket ssh.service
 systemctl --global mask deskvm-coherence.service
 systemctl daemon-reload

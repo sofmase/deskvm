@@ -56,12 +56,8 @@ pub(crate) fn create_pinned(
     create_selected(image, cache_root, disk, min_size, |_| {}, Some(sha256))
 }
 
-fn verify_input(input: &mut File, expected: Option<&str>) -> Result<(), String> {
+pub(crate) fn sha256(input: &mut impl io::Read) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    use std::io::{Read, Seek};
-    let Some(expected) = expected else {
-        return Ok(());
-    };
     let mut sha = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
@@ -71,7 +67,15 @@ fn verify_input(input: &mut File, expected: Option<&str>) -> Result<(), String> 
         }
         sha.update(&buf[..count]);
     }
-    let actual: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn verify_input(input: &mut File, expected: Option<&str>) -> Result<(), String> {
+    use std::io::Seek;
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let actual = sha256(input)?;
     if actual != expected {
         return Err("The cached sandbox image differs from its pinned checksum.".into());
     }

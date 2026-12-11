@@ -17,6 +17,8 @@ def until(read, predicate, seconds=45):
         if predicate(value):
             return value
         time.sleep(.08)
+    if isinstance(value, dict) and "png" in value:
+        value = {**value, "png": f"<{len(value['png'])} base64 characters>"}
     raise AssertionError(f"Timed out waiting for state. Last value: {value!r}")
 
 
@@ -188,6 +190,7 @@ if __name__ == "__main__":
     parser.add_argument("--template",type=Path,required=True)
     parser.add_argument("--browser-png",type=Path)
     parser.add_argument("--browser-only",action="store_true")
+    parser.add_argument("--browser-cache-only",action="store_true")
     parser.add_argument("--browser-pack",type=Path)
     parser.add_argument("--desktop-template",type=Path)
     parser.add_argument("--network-only",action="store_true")
@@ -201,6 +204,9 @@ if __name__ == "__main__":
             library.start()
             if options.browser_only:
                 from check_workspace_browser import check
+                check(library,until)
+            elif options.browser_cache_only:
+                from check_browser_volume import check
                 check(library,until)
             elif options.network_only:
                 from check_workspace_network import check
