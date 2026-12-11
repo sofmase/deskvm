@@ -157,6 +157,12 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- Check the running Dock tile after a full DeskVM exit. Directly spawning deskvm from
+  a pinned stub can leave the manager owning the guest tile and add a second tile for
+  the presenter. Start the exact host .app via Launch Services instead. After a cold
+  launch verify one guest tile, an independent manager and activation of the app
+  window by clicking the already-running tile. Spotlight metadata alone is insufficient.
+
 - Keep Mac app identity tied to the machine identifier, never to the editable VM name.
   An app may be unhidden well before AppKit makes its window key. Match private IPC replies
   by request ID across animation delays. A modal alert inside a launch timer can block the
@@ -591,6 +597,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-12
+- **Cold Dock launch** (Codex, `b9d45e1`). Tested Keep in Dock, relaunch, live
+  Spotlight search and Return using a temporary Firefox shortcut in Applications
+  and the combined build. Reproduced and fixed duplicate guest tiles and incorrect
+  focus after a full manager exit. Rechecked cold resume, native tile count and
+  repeated click focus. Standalone 28 and integrated 72 Rust tests passed. Raycast
+  Search Files opened the app. Its root search did not list the new shortcut.
+  Full host reboot remains untested.
 - **Personal Mac apps** (Codex, `739b44a`). Added per-machine Mac presenters, optional
   Dock and Spotlight launchers, badged icons, custom names, Mac shortcuts and idle suspend.
   Tested on Apple silicon in a scratch library. The standalone suite passed 27 tests.
