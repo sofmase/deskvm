@@ -1,0 +1,76 @@
+"""Exercise the public MCP client/server transport with a cached Debian fixture."""
+import argparse
+import asyncio
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from mcp.shared.message import SessionMessage
+
+
+async def check_cancel(settings, root):
+    # Use wire request IDs selected by this client to cancel the exact running tool.
+    async with stdio_client(settings) as (reader, writer):
+        async def send(method, params, request_id=None):
+            envelope = dict(jsonrpc="2.0", method=method, params=params)
+            if request_id is not None:
+                envelope["id"] = request_id
+            await writer.send(SessionMessage(types.JSONRPCMessage.model_validate(envelope)))
+        await send("initialize",dict(protocolVersion="2025-11-25",capabilities={},
+                                     clientInfo=dict(name="DeskVM cancellation check",version="1")),1)
+        assert (await reader.receive()).message.root.id == 1
+        await send("notifications/initialized",{})
+        await send("tools/call",dict(name="run_in_vm",arguments=dict(argv=["sleep","90"],timeout=110)),2)
+        async with asyncio.timeout(15):
+            while not list((root/".sandboxes").glob("run-*")):
+                await asyncio.sleep(.1)
+        await send("notifications/cancelled",dict(requestId=2, reason="User canceled the run"))
+        async with asyncio.timeout(15):
+            reply = (await reader.receive()).message.root
+            assert isinstance(reply, types.JSONRPCError) and reply.id == 2, reply
+            while list((root/".sandboxes").glob("run-*")):
+                await asyncio.sleep(.1)
+
+
+async def check(binary, template):
+    with tempfile.TemporaryDirectory(prefix="dvm-mcp-") as directory:
+        root = Path(directory)
+        cache = root / ".cache"
+        cache.mkdir()
+        subprocess.run(["cp", "-c", template, cache/"deskvm-debian13-base-arm64.qcow2"], check=True)
+        settings = StdioServerParameters(command=sys.executable, env={"DESKVM_ROOT":directory},
+                                         args=[str(Path(__file__).with_name("deskvm_mcp.py")), "--binary",str(binary)])
+        async with stdio_client(settings) as (reader, writer), ClientSession(reader, writer) as session:
+            await session.initialize()
+            discovery = await session.list_tools()
+            assert [t.name for t in discovery.tools] == ["run_in_vm"]
+            assert set(discovery.tools[0].inputSchema["properties"]) == {"argv", "timeout"}
+            async def call(argv, timeout=30):
+                tool = await session.call_tool("run_in_vm", {"argv":argv,"timeout":timeout})
+                assert not tool.isError,tool
+                return tool.structuredContent
+            first, second = await asyncio.gather(
+                call(["sh","-c","printf a > held; uname -sm; cat held"]),
+                call(["sh","-c","test ! -e held && echo second >&2; exit 125"]),
+            )
+            assert first["stdout"] == "Linux aarch64\na" and first["exit_code"] == 0, first
+            assert second["stderr"] == "second\n" and second["exit_code"] == 125, second
+            assert first["invocation_id"] != second["invocation_id"]
+            expired = await call(["sleep","20"], timeout=1)
+            assert expired["outcome"] == "runtime_error" and "deadline" in expired["error"]
+            invalid = await session.call_tool("run_in_vm", {"argv":[]})
+            assert invalid.isError
+            assert not list((root/".sandboxes").glob("run-*"))
+        await check_cancel(settings, root)
+        print("PASS: MCP discovery, two independent real Debian calls, exit 125 versus timeout, invalid input, cancel notification and disk cleanup.")
+
+
+if __name__ == "__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary",required=True,type=Path)
+    parser.add_argument("--template",required=True,type=Path)
+    args=parser.parse_args()
+    asyncio.run(check(args.binary.resolve(strict=True),args.template.resolve(strict=True)))

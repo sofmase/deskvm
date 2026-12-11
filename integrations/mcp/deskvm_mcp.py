@@ -1,0 +1,66 @@
+"""Serve the DeskVM disposable command tool over MCP stdio on the Mac."""
+import argparse
+import asyncio
+import json
+from pathlib import Path
+from typing import Annotated, Any
+
+import anyio
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+
+
+def server(binary: Path) -> FastMCP:
+    executable = binary.resolve(strict=True)
+    app = FastMCP("DeskVM")
+
+    @app.tool(structured_output=True)
+    async def run_in_vm(argv: list[str], timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
+        """Run one program in a fresh offline Debian VM. Files expire when the call ends."""
+        if not argv or not argv[0] or any("\0" in arg for arg in argv):
+            raise ValueError("Pass the program and its arguments as separate strings.")
+        if len("\0".join(argv).encode()) > 128 * 1024:
+            raise ValueError("Command arguments exceed 128 KiB.")
+        proc = await asyncio.create_subprocess_exec(
+            executable, "sandbox", "run", "--json", "--timeout", str(timeout), "--", *argv,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        read = asyncio.create_task(proc.communicate())
+        try:
+            stdout, stderr = await asyncio.shield(read)
+        finally:
+            # Let DeskVM stop Virtualization.framework and dispose of its guest disk.
+            if proc.returncode is None:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        proc.terminate()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(asyncio.shield(read), timeout=10)
+                    except TimeoutError:
+                        if proc.returncode is None:
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                        await read
+        try:
+            result = json.loads(stdout)
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError(stderr.decode(errors="replace")[-512:] or "DeskVM returned no result.") from error
+        for stream in ("stdout", "stderr"):
+            value = result.get(stream, "")
+            if len(value) > 8192:
+                result[stream] = value[:8192]
+                result[stream + "_truncated"] = True
+        return result
+
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path, help="Path to the trusted DeskVM executable.")
+    server(parser.parse_args().binary).run(transport="stdio")

@@ -215,6 +215,23 @@ two concurrent sandbox VMs per VM root. On completion it removes the disposable
 disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
 timeouts return 125. Use a retained workspace when the next tool call needs the same files.
 
+### Use the disposable tool from an MCP harness
+
+Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](integrations/mcp/deskvm_mcp.py) over stdio. Replace the three paths with the absolute paths on that Mac.
+
+```json
+{
+  "mcpServers": {
+    "deskvm": {
+      "command": "/path/to/venv/bin/python",
+      "args": ["/path/to/deskvm_mcp.py", "--binary", "/Applications/deskvm.app/Contents/MacOS/deskvm"]
+    }
+  }
+}
+```
+
+The server offers `run_in_vm(argv, timeout)` to the local process that launches it. This stdio setup needs no listener or pairing key. Guest VMs boot offline and have no shared Mac directories. The calling harness receives the output and may pass it to its model provider. Ask the harness “What does `uname -sm` print on ARM Linux?” It receives an invocation ID, stdout, stderr and a guest exit status or a runtime error. It can cancel an active call. Each output stream is capped at 8,192 characters in the MCP reply, with a truncation flag. Each call gets a fresh offline VM. For work that needs the same files or a human handoff across turns, choose a retained workspace before the first command.
+
 ### Keep a workspace for an external harness
 
 Open the DeskVM library on the Mac. Pair a trusted local harness with a project name. The command creates a new owner-readable key file. Keep its path in the harness configuration.
