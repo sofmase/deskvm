@@ -29,7 +29,13 @@ for unit in ('systemd-random-seed.service', 'systemd-machine-id-commit.service')
     run('systemctl', 'mask', '--runtime', '--now', unit)
 cloud_units = {p.name for pattern in ('cloud-*.service', 'cloud-init*.socket')
                for p in Path('/usr/lib/systemd/system').glob(pattern)}
+# systemd generates separate vsock/local SSH sockets even when ssh.service and
+# ssh.socket are masked. This offline command image exposes only its managed runner.
+generators = Path('/etc/systemd/system-generators')
+generators.mkdir(exist_ok=True)
+(generators / 'systemd-ssh-generator').symlink_to('/dev/null')
 for unit in sorted(cloud_units | {'ssh.service', 'ssh.socket', 'systemd-networkd.service',
+                                 'sshd-vsock.socket', 'sshd-unix-local.socket',
                                  'systemd-networkd.socket', 'systemd-networkd-wait-online.service',
                                  'systemd-resolved.service'}):
     run('systemctl', 'mask', '--now', unit)

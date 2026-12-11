@@ -96,11 +96,14 @@ took milliseconds. These small samples do not replace the larger benchmarks abov
 An opt-in pristine prepared command OS now moves static guest services out of each
 launch while retaining per-launch policy, project import, fresh identity and
 same-VM Park/Resume. Twenty alternating final-build trials per path measured a
-single-command median of 3.32 → 2.83 s and both independent command copies at
-3.47 → 2.96 s (prepared p95: 2.98 s single, 3.12 s pair). First preparation costs
-14.10 s versus 5.31 s, so the ordinary path remains the default. No running VM is
+single-command median of 3.31 → 1.99 s and both independent command copies at
+3.42 → 2.02 s (prepared p95: 2.04 s single, 2.12 s pair). This includes removal
+of a confirmed systemd mount-monitor delay. First preparation costs 13.29 s versus
+5.34 s, so the ordinary path remains the default. New prepared clones also suppress
+the generated SSH listeners that separate service masks did not cover. No running VM is
 prewarmed, and Firefox and independent memory forks are not accelerated by this
 change. See [prepared OS behavior and evidence](docs/PREPARED-COMMAND-OS.md) and
+[boot correction and upgrade scope](docs/PREPARED-BOOT.md), alongside
 [startup profiling](docs/STARTUP-PROFILING.md).
 
 ### Features, by value

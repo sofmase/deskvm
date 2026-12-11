@@ -15,11 +15,14 @@ pairs per path on an Apple M5 with 24 GiB RAM and macOS 26.6.2. Each guest had 2
 
 | Request through verified command output | Ordinary OS | Prepared OS |
 |---|---:|---:|
-| First launch, including cache preparation | 5.31 s | 14.10 s |
-| Subsequent single, median / p95 | 3.32 / 3.48 s | 2.83 / 2.98 s |
-| Both independent copies, median / p95 | 3.47 / 3.58 s | 2.96 / 3.12 s |
+| First launch, including cache preparation | 5.34 s | 13.29 s |
+| Subsequent single, median / p95 | 3.31 / 3.37 s | 1.99 / 2.04 s |
+| Both independent copies, median / p95 | 3.42 / 3.48 s | 2.02 / 2.12 s |
 
-The median improvement is approximately 15%. Pair trials keep both VMs alive until
+The median improvement over ordinary startup is approximately 40%. The earlier
+prepared preview measured 2.83 s for one cached command; the current image removes a
+confirmed mount-monitor delay and suppresses generated SSH listeners. See
+[the boot correction and upgrade boundaries](PREPARED-BOOT.md). Pair trials keep both VMs alive until
 both commands finish and verify distinct VZ identities. They acquire independent
 copies of the same baseline; they do not restore or branch a live memory image.
 Image download and model inference were excluded. This does not reach the one-second

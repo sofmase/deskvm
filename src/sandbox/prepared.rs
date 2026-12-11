@@ -43,6 +43,10 @@ const FILES: &[(&str, &str)] = &[
         "/etc/systemd/journald.conf.d/deskvm.conf",
         "[Journal]\nStorage=volatile\n",
     ),
+    (
+        "/etc/systemd/system.conf.d/50-deskvm-prepared.conf",
+        include_str!("../../guest/sandbox/prepared-system.conf"),
+    ),
 ];
 
 pub(super) fn enabled(policy: &WorkspacePolicy, outbound: bool) -> bool {
