@@ -880,6 +880,22 @@ impl Journal {
         tx.execute("UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail='Library restarted. Guest termination is unconfirmed; unfinished operations have unknown outcomes.' WHERE phase IN ('preparing','ready')",[]).msg()?;
         tx.commit().msg()
     }
+    pub(super) fn workspace_shortcuts(&self) -> Result<Vec<WorkspaceShortcut>> {
+        // Keep the switcher in a stable order while commands and control change.
+        // The menu needs identity only, even for a busy library with queued VMs.
+        let mut query = self.0.prepare_cached(
+            "SELECT s.id, s.run, coalesce(CASE WHEN h.adopted=0 THEN h.label END, nullif(s.conversation,''), s.project) AS title,
+                CASE WHEN h.adopted=0 THEN 'Your copy' ELSE c.label END AS origin
+             FROM sessions s JOIN clients c ON c.id=s.client LEFT JOIN human_origins h ON h.session=s.id
+             WHERE s.phase NOT IN ('ended','expired','finalized') AND s.expires>unixepoch()
+               AND c.key_digest!=('revoked-'||c.id)
+             ORDER BY title COLLATE NOCASE, origin COLLATE NOCASE, s.id"
+        ).msg()?;
+        query.query_map([], |row| Ok(WorkspaceShortcut {
+            session: row.get(0)?, run: row.get(1)?, title: row.get(2)?, origin: row.get(3)?,
+        })).msg()?.collect::<rusqlite::Result<_>>().msg()
+    }
+
     // Keep every open workspace reachable, even when many recent runs have ended.
     // History is intentionally limited; it must not crowd out interrupted disks.
     pub(super) fn library_activity(&self, history: bool) -> Result<Vec<Session>> {

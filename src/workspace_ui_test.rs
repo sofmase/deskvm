@@ -3,11 +3,17 @@ use objc2_app_kit::NSEventType;
 use objc2_foundation::NSObjectNSDelayedPerforming;
 use serde::Deserialize;
 
+thread_local! {
+    static HELD_SHORTCUT: RefCell<Option<Retained<NSButton>>> = const { RefCell::new(None) };
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkspaceUiTest {
     Inspect,
     CloseLibrary,
+    SwitchShortcut { session: String, run: String, #[serde(default)] hold: bool },
+    DeliverShortcut,
     Section { index: usize },
     PresentComparison {
         captured: serde_json::Value,
@@ -75,6 +81,14 @@ fn descendants(view: &NSView) -> Vec<Retained<NSView>> {
     views
 }
 impl Manager {
+    fn visible_shortcut_buttons(&self) -> Vec<Retained<NSButton>> {
+        if !self.window().isVisible() || self.ivars().sidebar.get().unwrap().isHidden() { return Vec::new(); }
+        let switcher = self.ivars().workspace_switcher.borrow();
+        let Some(s) = switcher.as_ref().filter(|s| !s.scroll.isHidden()) else { return Vec::new() };
+        s.list.subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).collect()
+    }
+
+
     fn workspace_ui_test(&self, json: &str) -> String {
         let result = serde_json::from_str::<WorkspaceUiTest>(json)
             .map_err(|e| e.to_string())
@@ -118,6 +132,22 @@ impl Manager {
                 self.workspace_tab(sel!(workspaceTab:), &tabs);
                 Ok(json!({"selected":index}))
             }
+            WorkspaceUiTest::SwitchShortcut { session, run, hold } => {
+                let id = format!("{session}/{run}");
+                let button = self.visible_shortcut_buttons().into_iter().find(|b| b.identifier().is_some_and(|i| i.to_string()==id))
+                    .ok_or("Workspace shortcut is unavailable.")?;
+                if hold {
+                    HELD_SHORTCUT.with(|s| *s.borrow_mut() = Some(button));
+                } else {
+                    unsafe { button.performClick(None) };
+                }
+                Ok(json!({"delivered":!hold}))
+            }
+            WorkspaceUiTest::DeliverShortcut => {
+                let button = HELD_SHORTCUT.with(|s| s.borrow_mut().take()).ok_or("No held shortcut.")?;
+                unsafe { button.performClick(None) };
+                Ok(json!({"delivered":true}))
+            }
             WorkspaceUiTest::Inspect => {
                 let mut actions = Vec::new();
                 let mut activity_text = Vec::new();
@@ -149,7 +179,12 @@ impl Manager {
                         }
                         if let Some(button) = view.downcast_ref::<NSButton>() {
                             if let Some(target) = panel.actions.get(button.tag() as usize) {
-                                actions.push(json!({"tag":button.tag(),"label":button.title().to_string(),
+                                let viewport = panel.scroll.contentView().bounds();
+                                let frame = button.frame();
+                                let in_view = frame.origin.x >= viewport.origin.x && frame.origin.y >= viewport.origin.y
+                                    && frame.origin.x + frame.size.width <= viewport.origin.x + viewport.size.width
+                                    && frame.origin.y + frame.size.height <= viewport.origin.y + viewport.size.height;
+                                actions.push(json!({"in_view":in_view,"tag":button.tag(),"label":button.title().to_string(),
                                     "enabled":button.isEnabled(),"session":target.0,"action":target.2,"version":target.1}));
                             }
                         }
@@ -189,7 +224,10 @@ impl Manager {
                             .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
                         json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
-                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text,"page":page,"selected_workspace":detail_id,"scoped":scoped,"more":more,"library_visible":self.window().isVisible(),"sidebar_visible":!self.ivars().sidebar.get().unwrap().isHidden()}))
+                let shortcuts = self.visible_shortcut_buttons().iter()
+                    .map(|b| json!({"id":b.identifier().map(|id|id.to_string()),"label":b.title().to_string()}))
+                    .collect::<Vec<_>>();
+                Ok(json!({"workspace_shortcuts":shortcuts,"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text,"page":page,"selected_workspace":detail_id,"scoped":scoped,"more":more,"library_visible":self.window().isVisible(),"sidebar_visible":!self.ivars().sidebar.get().unwrap().isHidden()}))
             }
             WorkspaceUiTest::CheckReset { session } => {
                 let all = self.ivars().workspace_browsers.borrow();

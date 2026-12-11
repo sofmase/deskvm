@@ -406,6 +406,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Library and workspaces
+- `done locally (2026-12-11)` Direct workspace switching and handoff-first detail in the main Library.
 - `done locally (2026-12-11)` Attributed task reports, freshness, owner review notices and native attention inbox.
 - `done locally (2026-12-11)` **Integrated workspaces**: attention-first list, per-run details, separate connection setup and history, scoped deep links and personal VM navigation.
 
@@ -652,6 +653,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+
+- **Switch workspaces in the Library sidebar** (Codex, local main). Switch directly between live runs by chat, harness and VM. Personal VMs retain their selection and tab. The detail view puts a pending question or review above VM status. A native click on an obsolete row cannot switch to another run or escape a scoped link. Verified with 66 Rust tests, native menu and sidebar interaction on two identically named real VMs, a 2,048-byte question at 920 × 560, scoped navigation, exact review acknowledgment and independent harness continuation. Captured the actual overview, review and handoff views. The separate launch build awaits coordination with the app-windows session.
 
 - **Harness task status and review requests** (Codex, local main). Retained MCP and Deep Agents report task state, freshness and independent review notices. The Library and menu bar distinguish stale status, confirmed command results and human decisions. An isolated native walkthrough verified Take control to review, Return, continued execution and an independent sibling. All 66 Rust tests and the workspace attention, saved-results, navigation and retained MCP suites passed. End and revocation redact private report text from saved results. Dock presentation under individual system settings remains unverified.
 

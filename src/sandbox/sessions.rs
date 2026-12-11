@@ -1235,6 +1235,19 @@ pub(crate) fn linked_activity(url: &str) -> Result<Session> {
 pub(crate) fn library_workspaces() -> Result<Vec<Session>> {
     SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.library_activity(false)
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceShortcut {
+    pub session: String,
+    pub run: String,
+    pub title: String,
+    pub origin: String,
+}
+
+pub(crate) fn workspace_shortcuts() -> Result<Vec<WorkspaceShortcut>> {
+    let service = SERVICE.get().ok_or("Workspace service unavailable.")?;
+    service.lock().unwrap().db.workspace_shortcuts()
+}
+
 pub(crate) fn library_session(id: &str) -> Result<Session> {
     SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.get(id)
 }

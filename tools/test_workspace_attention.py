@@ -25,12 +25,14 @@ async def check(lib):
         response=json.loads(lib.cli("workspace-ui",json.dumps(dict(action=action,**fields))).stdout)
         assert response["ok"],response
         return response["result"]
-    def panel(action, title=""):
+    def native(command):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(15)
             sock.connect(str(lib.root/".deskvm.sock"))
-            sock.sendall(f"panel {action} {title}\n".encode())
+            sock.sendall((command+"\n").encode())
             return sock.makefile("rb").read().decode().strip()
+    def panel(action, title=""):
+        return native(f"panel {action} {title}")
     def signals():
         raw=panel("inspect")
         counts=re.search(r"workspace_requests=(\d+) workspace_signals=(\d+)",raw)
@@ -70,6 +72,14 @@ async def check(lib):
         # Force only the QA clock field across the freshness boundary while the live row is visible.
         lib.cli("activity").check_returncode()
         until(ui,lambda v:has_text(v,"Private A progress"))
+        rail=until(ui,lambda v:len(v["workspace_shortcuts"])==2)["workspace_shortcuts"]
+        assert {r["id"] for r in rail}=={f"{s['session']}/{s['run']}" for s in (a,b)}
+        assert all(f"VM {r['id'][:8]}" in r["label"] and "Private harness name" in r["label"] for r in rail)
+        for target in (a,b):
+            ui("switch_shortcut",**scope(target))
+            until(ui,lambda v:v["selected_workspace"]==target["session"])
+        assert not has_text(ui(),"Private A progress")
+        click("back_live")
         with sqlite3.connect(lib.root/".workspaces/workspaces.sqlite") as db:
             db.execute("UPDATE task_reports SET reported_at=unixepoch()-125 WHERE session=?",(a["session"],))
         until(ui,lambda v:has_text(v,"Status unknown") and has_text(v,"Private A progress"))
@@ -91,8 +101,11 @@ async def check(lib):
         old_image=re.search(r"status_image=(\w+)",settled[2])[1]
         lib.cli("activity").check_returncode()
         until(ui,lambda v:has_text(v,"Review requested"))
+        ui("switch_shortcut",**scope(b),hold=True)
         assert panel("status",label("Result ready for review",a))=="ok"
+        ui("deliver_shortcut")
         first_review=until(ui,lambda v:v["scoped"] and has_text(v,"Private A review"))
+        assert first_review["workspace_shortcuts"] == []
         assert any(action["label"]=="Take control to review" for action in first_review["actions"])
         assert panel("hold-inbox-item",label("Result ready for review",a))=="ok"
         await report(a,5,"ready_for_review","Private replacement",5)
@@ -112,7 +125,10 @@ async def check(lib):
         await report(b,2,"disconnected","Transport closed")
         assert state(b)["task"]["state"]=="disconnected" and state(b)["phase"]=="ready"
         await report(b,3,"ready_for_review","Private B material",3)
-        ask=await harness.call("ask_workspace_human",lease=lease(a),operation="question-private",question="Private question for A")
+        assert native("resize 920 560")=="ok"
+        question=("Private question for A. "+"Please review the checkout details. "*60)[:2048]
+        assert len(question.encode())==2048
+        ask=await harness.call("ask_workspace_human",lease=lease(a),operation="question-private",question=question)
         assert (await report(a,6,"completed",denied=True)).isError
         a_wait=state(a)
         assert (await report(a_wait,6,"completed",denied=True)).isError
@@ -121,12 +137,17 @@ async def check(lib):
         assert panel("status",label("Result ready for review",a))=="ok"
         v=until(ui,lambda v:v["scoped"] and has_text(v,"Private replacement"))
         assert not v["sidebar_visible"] and not has_text(v,"Private B material")
+        assert has_text(v,"Review requested") and has_text(v,"Private question for A")
         click("ack_review")
         until(inbox,lambda entries:len(entries)==2)
         assert sorted((i["session"],i["kind"]) for i in inbox())==sorted([(a["session"],"help"),(b["session"],"review")])
         current=state(a)
         assert current["version"]==ask["version"] and current["expires"]==a["expires"] and current["owner"]=="waiting"
         assert not current["task"]["pending_review"]
+        help_view=until(ui,lambda v:has_text(v,"Your input is needed") and has_text(v,question))
+        assert any(action["action"]=="take" and action["in_view"] for action in help_view["actions"])
+        assert help_view["activity_text"].count(question)==1
+        print("PASS: direct switching between identically named VMs, retired sidebar click on a scoped view, and independent review and help actions",flush=True)
         assert panel("hold-inbox-item",label("Result ready for review",b))=="ok"
         lib.rpc(None,"end",session=b["session"],version=b["version"])
         assert panel("deliver-inbox-item")=="ok"

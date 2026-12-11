@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSSegmentedControl, NSSlider, NSTextView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectView, NSWorkspace,
 };
+use objc2_app_kit::NSUserInterfaceItemIdentification;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -70,6 +71,7 @@ pub(crate) struct ManagerIvars {
     activity_epoch: Cell<u64>,
     workspace_nav: RefCell<Option<Retained<NSButton>>>,
     personal_nav: RefCell<Option<Retained<NSButton>>>,
+    workspace_switcher: RefCell<Option<WorkspaceSwitcher>>,
     pairing: Cell<bool>,
     opened_workspace_link: Cell<bool>,
     deferred_workspace_link: RefCell<Option<WorkspaceDestination>>,
@@ -176,12 +178,19 @@ define_class!(
 
     impl Manager {
         #[unsafe(method(selectRow:))]
-        fn select_row(&self, sender: Option<&AnyObject>) {
-            let Some(tag) = tag_of(sender) else { return };
-            let name = self.ivars().names.borrow().get(tag).cloned();
-            if let Some(name) = name {
+        fn select_row(&self, sender: &NSButton) {
+            if self.ivars().sidebar.get().unwrap().isHidden() { return; }
+            let current = self.ivars().workspace_switcher.borrow().as_ref()
+                .is_some_and(|s| !s.personal.isHidden() && sender.isDescendantOf(&s.personal));
+            if current && let Some(name) = sender.identifier().map(|name| name.to_string())
+                && self.ivars().names.borrow().contains(&name) {
                 self.select(Some(name));
             }
+        }
+
+        #[unsafe(method(switchWorkspace:))]
+        fn switch_workspace_action(&self, sender: &NSButton) {
+            self.switch_to_workspace(sender);
         }
 
         #[unsafe(method(showPersonal:))]
@@ -790,6 +799,7 @@ impl Manager {
             activity_epoch: Cell::new(0),
             workspace_nav: RefCell::new(None),
             personal_nav: RefCell::new(None),
+            workspace_switcher: RefCell::new(None),
             pairing: Cell::new(false),
             opened_workspace_link: Cell::new(false),
             deferred_workspace_link: RefCell::new(None),
@@ -1073,6 +1083,9 @@ impl Manager {
         let mtm = self.mtm();
         let names = Self::all_names();
         let sidebar = self.ivars().sidebar.get().unwrap();
+        let mut previous_switcher = self.ivars().workspace_switcher.borrow_mut().take();
+        let focused_shortcut = self.window().firstResponder().and_then(|r| r.downcast::<NSButton>().ok())
+            .filter(|b| previous_switcher.as_ref().is_some_and(|s| b.isDescendantOf(&s.list)));
         for v in sidebar.subviews().to_vec() {
             v.removeFromSuperview();
         }
@@ -1105,6 +1118,16 @@ impl Manager {
         let list=flipped(mtm,rect(0.0,0.0,SIDEBAR_W-14.0,(names.len() as f64*ROW_H).max(1.0)));
         list_scroll.setDocumentView(Some(&list));
         sidebar.addSubview(&list_scroll);
+        let switcher = match previous_switcher.take() {
+            Some(mut switcher) => {
+                switcher.personal = list_scroll.clone();
+                switcher.scroll.setFrame(list_scroll.frame());
+                switcher
+            }
+            None => WorkspaceSwitcher::new(mtm, &list_scroll),
+        };
+        sidebar.addSubview(&switcher.scroll);
+        *self.ivars().workspace_switcher.borrow_mut() = Some(switcher);
         let mut rows = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let y = 0.0 + i as f64 * ROW_H;
@@ -1127,7 +1150,7 @@ impl Manager {
             // Clicking anywhere on the row selects it.
             let hit = make_button(name, sel!(selectRow:), self, mtm);
             hit.setTransparent(true);
-            hit.setTag(i as isize);
+            hit.setIdentifier(Some(&ns(name)));
             hit.setFrame(rect(8.0, y, SIDEBAR_W - 28.0, ROW_H - 4.0));
             list.addSubview(&hit);
             rows.push(Row { bg, dot, sub });
@@ -1148,6 +1171,10 @@ impl Manager {
         *self.ivars().names.borrow_mut() = names.clone();
         let keep = self.sel().filter(|s| names.contains(s));
         self.update_personal_selection(keep.or_else(|| names.first().cloned()));
+        if let Some(button) = focused_shortcut
+            && !sidebar.isHidden() && button.window().is_some() && self.workspace_selected() {
+            self.window().makeFirstResponder(Some(&*button));
+        }
     }
 
     fn select(&self, name: Option<String>) {
@@ -1197,6 +1224,7 @@ impl Manager {
         let names = self.ivars().names.borrow().clone();
         let sel = self.sel();
         let workspaces=self.workspace_selected();
+        self.refresh_workspace_switcher();
         if let Some(b)=self.ivars().workspace_nav.borrow().as_ref(){b.setBordered(workspaces); b.setState(if workspaces{1}else{0});}
         if let Some(b)=self.ivars().personal_nav.borrow().as_ref(){b.setBordered(!workspaces); b.setState(if workspaces{0}else{1});}
         for (name, row) in names.iter().zip(self.ivars().rows.borrow().iter()) {
@@ -2490,6 +2518,7 @@ impl Manager {
 
     /// Select `name` in the library and bring the library forward.
     pub(crate) fn show_vm(&self, name: &str) {
+        self.leave_workspace_page();
         *self.ivars().selected.borrow_mut() = Some(name.to_string());
         self.rebuild();
         self.show_library();

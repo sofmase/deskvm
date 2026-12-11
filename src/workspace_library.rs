@@ -8,9 +8,79 @@ enum LibraryPage {
     Detail(String),
 }
 
+struct WorkspaceSwitcher {
+    personal: Retained<NSScrollView>,
+    scroll: Retained<NSScrollView>,
+    list: Retained<FlippedView>,
+    entries: Vec<sessions::WorkspaceShortcut>,
+    selected: Option<String>,
+}
+
+impl WorkspaceSwitcher {
+    fn new(mtm: MainThreadMarker, personal: &Retained<NSScrollView>) -> Self {
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), personal.frame());
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        let list = flipped(mtm, rect(0.0, 0.0, SIDEBAR_W - 14.0, 1.0));
+        scroll.setDocumentView(Some(&list));
+        scroll.setHidden(true);
+        Self {
+            personal: personal.clone(),
+            scroll,
+            list,
+            entries: Vec::new(),
+            selected: None,
+        }
+    }
+}
+
 enum WorkspaceDestination {
     Link(String),
     Inbox(sessions::AttentionItem),
+}
+
+struct WorkspacePrompt<'a> {
+    heading: &'static str,
+    message: &'a str,
+    action: Option<(&'static str, &'static str)>,
+    question: bool,
+}
+
+fn workspace_prompt(
+    s: &sessions::Session,
+    preferred_review: Option<i64>,
+) -> Option<WorkspacePrompt<'_>> {
+    if s.phase != "ready" {
+        return None;
+    }
+    let review = s.task.as_ref().and_then(|t| t.pending_review.as_ref());
+    let focused_review = review.is_some_and(|r| Some(r.revision) == preferred_review);
+    if !focused_review
+        && s.owner == "waiting"
+        && let Some(question) = s.question.as_deref()
+    {
+        return Some(WorkspacePrompt {
+            heading: "Your input is needed",
+            message: question,
+            action: Some(("Take control", "take")),
+            question: true,
+        });
+    }
+    let review = review?;
+    let action = match s.owner.as_str() {
+        "agent" | "waiting" => Some(("Take control to review", "take")),
+        "human" if s.baseline.is_some() => Some(("Review patch…", "review")),
+        "human" if s.policy.browser => Some(("Open Firefox", "browser")),
+        _ => None,
+    };
+    Some(WorkspacePrompt {
+        heading: "Review requested",
+        message: &review.summary,
+        action,
+        question: false,
+    })
 }
 
 fn reported_task(s: &sessions::Session) -> Option<String> {
@@ -117,6 +187,128 @@ fn workspace_name(s: &sessions::Session) -> &str {
 }
 
 impl Manager {
+    fn refresh_workspace_switcher(&self) {
+        let activity = self.ivars().activity.borrow();
+        let active = activity
+            .as_ref()
+            .filter(|p| !p.scroll.isHidden() && p.link.is_none());
+        let mut slot = self.ivars().workspace_switcher.borrow_mut();
+        let Some(switcher) = slot.as_mut() else {
+            return;
+        };
+        switcher.personal.setHidden(active.is_some());
+        switcher.scroll.setHidden(active.is_none());
+        let Some(panel) = active.filter(|p| p.visible()) else {
+            return;
+        };
+        let selected = match &panel.page {
+            LibraryPage::Detail(id) => Some(id.clone()),
+            _ => None,
+        };
+        let entries = sessions::workspace_shortcuts().unwrap_or_default();
+        if entries == switcher.entries && selected == switcher.selected {
+            return;
+        }
+        let focused = self
+            .window()
+            .firstResponder()
+            .and_then(|r| r.downcast::<NSButton>().ok())
+            .filter(|b| b.isDescendantOf(&switcher.list))
+            .and_then(|b| b.identifier());
+        let origin = switcher.scroll.contentView().bounds().origin;
+        for v in switcher.list.subviews().to_vec() {
+            v.removeFromSuperview();
+        }
+        let width = SIDEBAR_W - 14.0;
+        let top = 29.0;
+        switcher.list.setFrameSize(NSSize::new(
+            width,
+            (top + entries.len() as f64 * ROW_H).max(1.0),
+        ));
+        if !entries.is_empty() {
+            let heading = label("Open workspaces", 11.0, true, true, self.mtm());
+            heading.setFrame(rect(18.0, 4.0, width - 32.0, 18.0));
+            switcher.list.addSubview(&heading);
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let y = top + index as f64 * ROW_H;
+            if selected.as_ref() == Some(&entry.session) {
+                let highlight = NSBox::initWithFrame(
+                    NSBox::alloc(self.mtm()),
+                    rect(8.0, y, width - 12.0, ROW_H - 4.0),
+                );
+                highlight.setBoxType(NSBoxType::Custom);
+                highlight.setTitlePosition(NSTitlePosition::NoTitle);
+                highlight.setBorderWidth(0.0);
+                highlight.setCornerRadius(7.0);
+                highlight.setFillColor(&NSColor::unemphasizedSelectedContentBackgroundColor());
+                switcher.list.addSubview(&highlight);
+            }
+            let title = label(&entry.title, 13.0, true, false, self.mtm());
+            title.setFrame(rect(18.0, y + 5.0, width - 31.0, 20.0));
+            if let Some(cell) = title.cell() {
+                cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+            }
+            switcher.list.addSubview(&title);
+            let harness = label(&entry.origin, 11.0, false, true, self.mtm());
+            harness.setFrame(rect(18.0, y + 26.0, width - 125.0, 17.0));
+            if let Some(cell) = harness.cell() {
+                cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+            }
+            switcher.list.addSubview(&harness);
+            let vm = format!("VM {}", &entry.session[..8]);
+            let identity = label(&vm, 11.0, false, true, self.mtm());
+            identity.setFrame(rect(width - 103.0, y + 26.0, 88.0, 17.0));
+            identity.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+            switcher.list.addSubview(&identity);
+            let accessible = format!("Switch to {}, {}, {}", entry.title, entry.origin, vm);
+            let hit = make_button(&accessible, sel!(switchWorkspace:), self, self.mtm());
+            let id = ns(&format!("{}/{}", entry.session, entry.run));
+            hit.setIdentifier(Some(&id));
+            hit.setToolTip(Some(&ns(&accessible)));
+            hit.setTransparent(true);
+            hit.setFrame(rect(8.0, y, width - 12.0, ROW_H - 4.0));
+            switcher.list.addSubview(&hit);
+            if focused.as_deref() == Some(&*id) {
+                self.window().makeFirstResponder(Some(&*hit));
+            }
+        }
+        switcher.list.scrollPoint(origin);
+        switcher.entries = entries;
+        switcher.selected = selected;
+    }
+
+    fn switch_to_workspace(&self, sender: &NSButton) {
+        let valid = self
+            .ivars()
+            .workspace_switcher
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| !s.scroll.isHidden() && sender.isDescendantOf(&s.list));
+        if !valid
+            || !self
+                .ivars()
+                .activity
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.visible() && p.link.is_none())
+        {
+            return;
+        }
+        let Some(id) = sender.identifier() else {
+            return;
+        };
+        let identity = id.to_string();
+        let Some((session, run)) = identity.split_once('/') else {
+            return;
+        };
+        if sessions::workspace_shortcuts()
+            .is_ok_and(|rows| rows.iter().any(|s| s.session == session && s.run == run))
+        {
+            self.navigate_workspaces(LibraryPage::Detail(session.to_owned()));
+        }
+    }
+
     pub(crate) fn open_attention(&self, item: sessions::AttentionItem) {
         self.route_workspace(WorkspaceDestination::Inbox(item));
     }
@@ -141,10 +333,15 @@ impl Manager {
                     self.show_activity();
                     self.navigate_workspaces(LibraryPage::Detail(item.session));
                 } else {
-                    self.show_activity_for(Some(format!(
-                        "deskvm://workspace/{}/{}",
-                        item.session, item.run
-                    )));
+                    let review = if item.kind == sessions::AttentionKind::Review {
+                        item.ticket.parse().ok()
+                    } else {
+                        None
+                    };
+                    self.enter_workspace_page(
+                        Some(format!("deskvm://workspace/{}/{}", item.session, item.run)),
+                        review,
+                    );
                 }
             }
         }
@@ -193,7 +390,7 @@ impl Manager {
         epoch.set(epoch.get().wrapping_add(1));
     }
 
-    fn enter_workspace_page(&self, link: Option<String>) {
+    fn enter_workspace_page(&self, link: Option<String>, preferred_review: Option<i64>) {
         let mtm = self.mtm();
         let window = self.window();
         let host = window.contentView().unwrap();
@@ -221,6 +418,7 @@ impl Manager {
                 page: LibraryPage::Live,
                 more: false,
                 link: None,
+                preferred_review: None,
             });
         }
         self.ivars().detail.get().unwrap().setHidden(true);
@@ -235,6 +433,7 @@ impl Manager {
             let p = panel.as_mut().unwrap();
             p.actions.clear();
             p.link = link;
+            p.preferred_review = preferred_review;
             p.page = LibraryPage::Live;
             p.more = false;
             p.scroll.setFrame(frame);
@@ -268,6 +467,74 @@ impl Manager {
         }
         self.bump_activity_epoch();
         self.refresh_activity();
+        self.refresh_workspace_switcher();
+    }
+
+    fn handoff_card(
+        &self,
+        panel: &mut ActivityWindow,
+        s: &sessions::Session,
+        prompt: &WorkspacePrompt<'_>,
+        w: f64,
+        y: f64,
+    ) -> f64 {
+        let width = w - 54.0;
+        let text_width = width - 32.0;
+        let message = NSTextField::wrappingLabelWithString(&ns(prompt.message), self.mtm());
+        message.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+        let text_height = if prompt.message.is_empty() {
+            0.0
+        } else {
+            message
+                .cell()
+                .map(|cell| {
+                    cell.cellSizeForBounds(rect(0.0, 0.0, text_width, 10000.0))
+                        .height
+                        .ceil()
+                })
+                .unwrap_or(22.0)
+                .max(20.0)
+        };
+        let height = 49.0 + text_height + if text_height > 0.0 { 12.0 } else { 0.0 };
+        let bg = NSBox::initWithFrame(NSBox::alloc(self.mtm()), rect(27.0, y, width, height));
+        bg.setBoxType(NSBoxType::Custom);
+        bg.setTitlePosition(NSTitlePosition::NoTitle);
+        bg.setCornerRadius(9.0);
+        bg.setBorderWidth(1.0);
+        bg.setBorderColor(&NSColor::controlAccentColor().colorWithAlphaComponent(0.4));
+        bg.setFillColor(&NSColor::controlAccentColor().colorWithAlphaComponent(0.075));
+        panel.content.addSubview(&bg);
+        let action_width = if prompt.action.is_some() { 175.0 } else { 0.0 };
+        self.workspace_label(
+            panel,
+            prompt.heading,
+            16.0,
+            true,
+            false,
+            43.0,
+            y + 12.0,
+            text_width - action_width,
+            24.0,
+        );
+        if let Some((title, key)) = prompt.action {
+            let button = self.workspace_button(
+                panel,
+                title,
+                key,
+                &s.session,
+                s.version,
+                w - 41.0 - action_width,
+                y + 7.0,
+                action_width,
+            );
+            button.setEnabled(key != "review" || s.active.is_none());
+            button.setBezelColor(Some(&NSColor::controlAccentColor()));
+        }
+        if text_height > 0.0 {
+            message.setFrame(rect(43.0, y + 44.0, text_width, text_height));
+            panel.content.addSubview(&message);
+        }
+        y + height + 18.0
     }
 
     fn workspace_label(

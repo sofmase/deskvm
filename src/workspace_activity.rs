@@ -33,6 +33,7 @@ struct ActivityWindow {
     actions: ActivityActions,
     signature: String,
     link: Option<String>,
+    preferred_review: Option<i64>,
 }
 
 impl Manager {
@@ -120,7 +121,7 @@ impl Manager {
     }
 
     fn show_activity_for(&self, link: Option<String>) {
-        self.enter_workspace_page(link);
+        self.enter_workspace_page(link, None);
     }
 
     fn refresh_activity(&self) {
@@ -281,12 +282,24 @@ impl Manager {
             y += 40.0;
             text(&origin, 14.0, false, true, 29.0, y, w-58.0);
             y += 34.0;
-            self.workspace_rule(panel, w, y);
-            y += 19.0;
-            text(workspace_state(&s), 16.0, true, false, 29.0, y, w-58.0);
+            let prompt = workspace_prompt(&s, panel.preferred_review);
+            let promoted = prompt.as_ref().and_then(|p| p.action).map(|(_,key)| key);
+            if let Some(prompt) = &prompt {
+                y = self.handoff_card(panel, &s, prompt, w, y);
+            } else {
+                self.workspace_rule(panel, w, y);
+                y += 19.0;
+            }
+            let state = workspace_state(&s);
+            text(if state == "Ready" { "VM ready" } else { state }, 15.0, true, false, 29.0, y, w-58.0);
             y += 27.0;
             if let Some(task) = &s.task {
-                let report = reported_task(&s).unwrap_or_default();
+                let repeats_prompt = prompt.as_ref().is_some_and(|p| !p.question && p.message == task.summary);
+                let report = if repeats_prompt && task.fresh {
+                    format!("Agent status · {}", task.state.label())
+                } else {
+                    reported_task(&s).unwrap_or_default()
+                };
                 let field = NSTextField::wrappingLabelWithString(&ns(&report), self.mtm());
                 let width = w - 58.0;
                 let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0,0.0,width,10000.0)).height.ceil()).unwrap_or(24.0).max(24.0);
@@ -300,6 +313,7 @@ impl Manager {
                     y += 23.0;
                 }
                 if let Some(review) = &task.pending_review
+                    && !prompt.as_ref().is_some_and(|p| !p.question)
                     && (task.state != sessions::TaskState::ReadyForReview
                         || review.summary != task.summary || !task.fresh)
                 {
@@ -439,6 +453,7 @@ impl Manager {
                 .as_ref()
                 .or(s.detail.as_ref())
                 .or(s.active.as_ref())
+                && !prompt.as_ref().is_some_and(|p| p.question && p.message == detail)
             {
                 let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
                 let width = w - 60.0;
@@ -552,6 +567,7 @@ impl Manager {
             if s.phase == "ready" {
                 let mut x = 24.0;
                 let mut button = |title: &str, key: &'static str, width: f64, enabled: bool| {
+                    if Some(key) == promoted { return; }
                     if x > 24.0 && x + width > w - 8.0 {
                         x = 24.0;
                         y += 32.0;
