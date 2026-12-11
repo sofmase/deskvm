@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod comparison;
 mod egress;
 mod journal;
+mod parking_probe;
 pub(crate) mod links;
 mod scheduler;
 pub(crate) mod window;
@@ -1578,6 +1579,7 @@ fn cli_input<T: serde::de::DeserializeOwned>() -> Result<T> {
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
     match args {
+        [cmd,mode,directory,baseline,kind] if cmd == "probe-parking" => parking_probe::run(mode,Path::new(directory),baseline,kind),
         [cmd,file] if cmd == "install-browser-runtime" => super::browser::install(Path::new(file)),
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
             let _ = send(&mut io::stdout().lock(), &json!({"error":e}));

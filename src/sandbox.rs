@@ -1,5 +1,8 @@
 //! Offline Debian VM execution shared by disposable commands and retained workspaces.
 mod browser;
+mod checkpoint;
+mod guest_io;
+use guest_io::{exchange, Admission};
 mod policy;
 pub(super) mod projects;
 pub(crate) use policy::WorkspacePolicy;
@@ -253,9 +256,10 @@ fn wait<T>(rx: &mpsc::Receiver<T>, until: Instant) -> Result<T, String> {
 
 fn connect(
     device: &VZVirtioSocketDevice,
-    until: Instant,
-) -> Result<Retained<VZVirtioSocketConnection>, String> {
+    admission: &Admission,
+) -> Result<Retained<VZVirtioSocketConnection>, guest_io::Failure> {
     loop {
+        admission.check()?;
         let (tx, rx) = mpsc::channel();
         let connected = RcBlock::new(
             move |socket: *mut VZVirtioSocketConnection, _error: *mut NSError| {
@@ -263,65 +267,47 @@ fn connect(
             },
         );
         unsafe { device.connectToPort_completionHandler(PORT, &connected) };
-        if let Some(socket) = wait(&rx, until)? {
+        let socket = loop {
+            admission.check()?;
+            match rx.try_recv() {
+                Ok(socket) => break socket,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("VM control channel closed".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => pump(admission.deadline)?,
+            }
+        };
+        if let Some(socket) = socket {
+            admission.check()?;
             return Ok(socket);
         }
-        // A connection is normally refused until cloud-init has installed the socket unit.
         let retry = Instant::now() + Duration::from_millis(100);
         while Instant::now() < retry {
-            pump(until)?;
+            admission.check()?;
+            pump(admission.deadline)?;
         }
     }
 }
 
-fn exchange(
-    file: &mut File,
-    request: &[u8],
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
-    sent: &AtomicBool,
-) -> Result<(i32, bool), String> {
-    let mut ready = false;
-    let mut bytes = 0usize;
-    loop {
-        let mut head = [0u8; 5];
-        file.read_exact(&mut head)
-            .map_err(|e| format!("guest stream: {e}"))?;
-        let len = u32::from_be_bytes(head[1..].try_into().unwrap()) as usize;
-        if len > 32768 || bytes + len > MAX_OUTPUT {
-            return Err("guest output limit exceeded".into());
-        }
-        bytes += len;
-        let mut data = vec![0; len];
-        file.read_exact(&mut data).map_err(|e| e.to_string())?;
-        match head[0] {
-            b'H' if !ready && data == b"deskvm-run/1" => {
-                file.write_all(&(request.len() as u32).to_be_bytes())
-                    .and_then(|_| file.write_all(request))
-                    .map_err(|e| e.to_string())?;
-                ready = true;
-                sent.store(true, Ordering::Release);
-            }
-            b'O' if ready => stdout
-                .write_all(&data)
-                .and_then(|_| stdout.flush())
-                .map_err(|e| e.to_string())?,
-            b'E' if ready => stderr
-                .write_all(&data)
-                .and_then(|_| stderr.flush())
-                .map_err(|e| e.to_string())?,
-            b'X' | b'C' if ready && len == 1 => return Ok((data[0] as i32, head[0] == b'C')),
-            b'F' if ready => return Err(String::from_utf8_lossy(&data).into_owned()),
-            _ => return Err("unexpected guest response".into()),
-        }
-    }
-}
 
 struct GuestResult {
+    connection_retries: u32,
     canceled: bool,
     code: i32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+}
+
+impl GuestResult {
+    fn not_started(connection_retries: u32) -> Self {
+        Self {
+            code: 130,
+            canceled: true,
+            connection_retries,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }
+    }
 }
 
 struct Machine {
@@ -391,67 +377,117 @@ impl Machine {
         request: Vec<u8>,
         timeout: Duration,
         capture: bool,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&std::sync::Arc<AtomicBool>>,
     ) -> Result<GuestResult, String> {
-        let socket = connect(&self.device, Instant::now() + Duration::from_secs(90))?;
-        let until = Instant::now() + timeout;
-        let fd = unsafe { libc::dup(socket.fileDescriptor()) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error().to_string());
-        }
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        let (tx, rx) = mpsc::channel();
-        let sent = std::sync::Arc::new(AtomicBool::new(false));
-        let writer = sent.clone();
-        std::thread::spawn(move || {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let code = if capture {
-                exchange(&mut file, &request, &mut stdout, &mut stderr, &writer)
-            } else {
-                exchange(
-                    &mut file,
-                    &request,
-                    &mut io::stdout().lock(),
-                    &mut io::stderr().lock(),
-                    &writer,
-                )
-            };
-            let _ = tx.send(code.map(|(code, canceled)| GuestResult {
-                code,
-                canceled,
-                stdout,
-                stderr,
-            }));
-        });
-        let mut cancel_deadline = None;
+        let connect_until = Instant::now() + Duration::from_secs(90);
+        let mut command_until = None;
+        let mut connection_retries = 0;
         loop {
-            match rx.try_recv() {
-                Ok(r) => return r,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("Guest command connection closed".into());
+            let admission = Admission {
+                deadline: command_until.unwrap_or(connect_until),
+                cancel: cancel.cloned(),
+            };
+            let socket = match connect(&self.device, &admission) {
+                Ok(socket) => socket,
+                Err(error) if error.canceled_before_dispatch => {
+                    return Ok(GuestResult::not_started(connection_retries));
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(error) => return Err(error.to_string()),
+            };
+            let until = *command_until.get_or_insert_with(|| Instant::now() + timeout);
+            let admission = Admission {
+                deadline: until,
+                cancel: cancel.cloned(),
+            };
+            let fd = unsafe { libc::dup(socket.fileDescriptor()) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error().to_string());
             }
-            if cancel_deadline.is_none()
-                && cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
-                && sent.load(Ordering::Acquire)
-            {
-                let byte = b'C';
-                if unsafe {
-                    libc::send(
-                        socket.fileDescriptor(),
-                        &byte as *const u8 as *const _,
-                        1,
-                        libc::MSG_DONTWAIT,
+            let mut file = unsafe { File::from_raw_fd(fd) };
+            let (tx, rx) = mpsc::channel();
+            let sent = std::sync::Arc::new(AtomicBool::new(false));
+            let writer = sent.clone();
+            let request = request.clone();
+            std::thread::spawn(move || {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let code = if capture {
+                    exchange(
+                        &mut file,
+                        &request,
+                        &mut stdout,
+                        &mut stderr,
+                        &writer,
+                        &admission,
                     )
-                } != 1
-                {
-                    return Err("Could not confirm command cancellation".into());
+                } else {
+                    exchange(
+                        &mut file,
+                        &request,
+                        &mut io::stdout().lock(),
+                        &mut io::stderr().lock(),
+                        &writer,
+                        &admission,
+                    )
+                };
+                let _ = tx.send(code.map(|(code, canceled)| GuestResult {
+                    code,
+                    canceled,
+                    connection_retries,
+                    stdout,
+                    stderr,
+                }));
+            });
+            let mut cancel_deadline = None;
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(r) => break r,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Guest command connection closed".into());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
                 }
-                cancel_deadline = Some(Instant::now() + Duration::from_secs(6));
+                if cancel_deadline.is_none()
+                    && cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+                    && sent.load(Ordering::Acquire)
+                {
+                    let byte = b'C';
+                    if unsafe {
+                        libc::send(
+                            socket.fileDescriptor(),
+                            &byte as *const u8 as *const _,
+                            1,
+                            libc::MSG_DONTWAIT,
+                        )
+                    } != 1
+                    {
+                        return Err("Could not confirm command cancellation".into());
+                    }
+                    cancel_deadline = Some(Instant::now() + Duration::from_secs(6));
+                }
+                pump(cancel_deadline.unwrap_or(until))?;
+            };
+            match result {
+                Ok(result) => return Ok(result),
+                Err(error) if error.canceled_before_dispatch => {
+                    return Ok(GuestResult::not_started(connection_retries));
+                }
+                Err(error) if error.retry_connect && Instant::now() < until => {
+                    // A completed guest service can still occupy MaxConnections=1
+                    // until it exits. Only a close before the hello/request boundary
+                    // is safe to retry. The separate `sent` flag is for cancellation;
+                    // it must never authorize replay after a partial request write.
+                    connection_retries += 1;
+                    let retry = Instant::now() + Duration::from_millis(100);
+                    while Instant::now() < retry {
+                        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                            return Ok(GuestResult::not_started(connection_retries));
+                        }
+                        pump(until)?;
+                    }
+                }
+                Err(error) => return Err(error.to_string()),
             }
-            pump(cancel_deadline.unwrap_or(until))?;
         }
     }
 
@@ -644,7 +680,8 @@ mod tests {
                 b"echo\0a b\0",
                 &mut out,
                 &mut err,
-                &AtomicBool::new(false)
+                &AtomicBool::new(false),
+                &Admission { deadline: Instant::now() + Duration::from_secs(5), cancel: None }
             )
             .unwrap(),
             (7, false)
@@ -665,9 +702,10 @@ mod tests {
                 b"date",
                 &mut Vec::new(),
                 &mut Vec::new(),
-                &AtomicBool::new(false)
+                &AtomicBool::new(false),
+                &Admission { deadline: Instant::now() + Duration::from_secs(5), cancel: None }
             )
-            .unwrap_err(),
+            .unwrap_err().to_string(),
             "guest output limit exceeded"
         );
     }
