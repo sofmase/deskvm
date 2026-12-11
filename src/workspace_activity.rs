@@ -1,9 +1,34 @@
 use crate::sandbox::sessions::{self, OwnerCommand};
 
+type ActivityTarget = (String, i64, &'static str, Option<String>);
+
+#[derive(Default)]
+struct ActivityActions {
+    first_tag: usize,
+    targets: Vec<ActivityTarget>,
+}
+
+impl ActivityActions {
+    fn clear(&mut self) {
+        self.first_tag += self.targets.len();
+        self.targets.clear();
+    }
+
+    fn add(&mut self, target: ActivityTarget) -> isize {
+        let tag = self.first_tag + self.targets.len();
+        self.targets.push(target);
+        tag as isize
+    }
+
+    fn get(&self, tag: usize) -> Option<&ActivityTarget> {
+        self.targets.get(tag.checked_sub(self.first_tag)?)
+    }
+}
+
 struct ActivityWindow {
     window: Retained<NSWindow>,
     content: Retained<FlippedView>,
-    actions: Vec<(String, i64, &'static str, Option<String>)>,
+    actions: ActivityActions,
     signature: String,
 }
 
@@ -43,7 +68,7 @@ impl Manager {
             *self.ivars().activity.borrow_mut() = Some(ActivityWindow {
                 window,
                 content,
-                actions: Vec::new(),
+                actions: ActivityActions::default(),
                 signature: String::new(),
             });
         }
@@ -245,15 +270,15 @@ impl Manager {
                 let mut x = 24.0;
                 let mut button = |title: &str, key: &'static str, width: f64, enabled: bool| {
                     let btn = make_button(title, sel!(workspaceAction:), self, self.mtm());
-                    btn.setTag(panel.actions.len() as isize);
-                    btn.setEnabled(enabled);
-                    btn.setFrame(rect(x, y, width, 28.0));
-                    panel.actions.push((
+                    let tag = panel.actions.add((
                         s.session.clone(),
                         s.version,
                         key,
                         s.network.as_ref().map(|g| g.request.clone()),
                     ));
+                    btn.setTag(tag);
+                    btn.setEnabled(enabled);
+                    btn.setFrame(rect(x, y, width, 28.0));
                     panel.content.addSubview(&btn);
                     x += width + 4.0;
                 };
@@ -479,5 +504,24 @@ impl Manager {
                 });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod activity_action_tests {
+    use super::ActivityActions;
+
+    #[test]
+    fn a_click_from_a_previous_render_cannot_authorize_the_new_row() {
+        let mut actions = ActivityActions::default();
+        let old = actions.add(("workspace-a".into(), 1, "allow", Some("request-a".into())));
+        actions.clear();
+        let current = actions.add(("workspace-b".into(), 1, "allow", Some("request-b".into())));
+        assert!(actions.get(old as usize).is_none());
+        let target = actions.get(current as usize).unwrap();
+        assert_eq!(target.0, "workspace-b");
+        assert_eq!(target.3.as_deref(), Some("request-b"));
+        actions.clear();
+        assert!(actions.get(current as usize).is_none());
     }
 }
