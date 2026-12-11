@@ -389,6 +389,12 @@ pub(super) fn prepare(vm: &str, app: &Identity, pin: Option<&str>) -> Result<Pat
     Ok(exe)
 }
 
+fn manager_bundle(host: &Path) -> Option<&Path> {
+    let app = host.ancestors().nth(3)?;
+    (app.extension()?.to_str()? == "app" && host.strip_prefix(app).ok()? == Path::new("Contents/MacOS/deskvm"))
+        .then_some(app)
+}
+
 pub(super) fn open(link: &Link) -> Result<(), String> {
     if key_for_root(&link.root, &link.machine, &link.app.id) != link.key {
         return Err("Invalid shortcut identity. Add the app again in DeskVM.".into());
@@ -427,21 +433,46 @@ pub(super) fn open(link: &Link) -> Result<(), String> {
             .into_iter()
             .find(|p| p.is_file() && p.file_name() == Some(std::ffi::OsStr::new("deskvm")))
             .ok_or("Open DeskVM and add this application again.")?;
-        let mut host = Command::new(host)
-            .arg("gui")
-            .arg("--from-mac-app")
-            .env("DESKVM_ROOT", &link.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(err)?;
+        // A direct spawn from a Finder/Dock-launched shortcut can give the VM manager
+        // the shortcut's Dock tile. Launch the exact bundle via Launch Services so
+        // the manager receives its own activation identity. The root lock above
+        // prevents simultaneous cold launches, even across different shortcuts.
+        let mut child = if let Some(app) = manager_bundle(&host) {
+            let result = Command::new("/usr/bin/open")
+                .args(["-g", "-n", "--env"])
+                .arg(format!("DESKVM_ROOT={}", link.root.display()))
+                .arg(app)
+                .args(["--args", "gui", "--from-mac-app"])
+                .output()
+                .map_err(err)?;
+            if !result.status.success() {
+                return Err(format!(
+                    "Could not start DeskVM. {}",
+                    String::from_utf8_lossy(&result.stderr).trim()
+                ));
+            }
+            None
+        } else {
+            // The standalone CLI has no .app for Launch Services to resolve.
+            Some(
+                Command::new(host)
+                    .args(["gui", "--from-mac-app"])
+                    .env("DESKVM_ROOT", &link.root)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(err)?,
+            )
+        };
         for _ in 0..120 {
             if UnixStream::connect(&socket).is_ok() {
                 break;
             }
-            if host.try_wait().map_err(err)?.is_some() {
-                break;
+            if let Some(host) = child.as_mut() {
+                if host.try_wait().map_err(err)?.is_some() {
+                    return Err("DeskVM exited before opening the app.".into());
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -452,6 +483,21 @@ pub(super) fn open(link: &Link) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manager_bundle_resolves_only_the_exact_app_containing_the_host() {
+        let path = Path::new("/Users/test/My Apps/DeskVM Preview.app/Contents/MacOS/deskvm");
+        assert_eq!(
+            manager_bundle(path),
+            Some(Path::new("/Users/test/My Apps/DeskVM Preview.app"))
+        );
+        for cli in [
+            "/usr/local/bin/deskvm",
+            "/test/demo.app/bin/mac/deskvm",
+            "/tmp/DeskVM.app/Contents/MacOS/DeskVM Guest",
+        ] {
+            assert_eq!(manager_bundle(Path::new(cli)), None);
+        }
+    }
     #[test]
     fn same_desktop_entry_across_wayland_and_launch_services() {
         for raw in [
