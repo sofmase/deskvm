@@ -19,6 +19,17 @@ const FILES: &[&str] = &[
     STATE,
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    pub session: String,
+    pub run: String,
+    pub expires: i64,
+    pub owner: String,
+    pub pending: Option<String>,
+    pub question_digest: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Part {
@@ -38,6 +49,8 @@ pub(super) struct Manifest {
     pub policy: WorkspacePolicy,
     pub baseline: Option<String>,
     pub epoch: i64,
+    #[serde(default)]
+    pub binding: Option<Binding>,
     parts: BTreeMap<String, Part>,
 }
 
@@ -106,6 +119,16 @@ impl Manifest {
             || mac.len() != 6
             || mac.iter().any(|p| !hex(p, 2))
             || u8::from_str_radix(mac[0], 16).is_ok_and(|b| b & 1 != 0)
+            || self.binding.as_ref().is_some_and(|b| {
+                !hex(&b.session, 32)
+                    || !hex(&b.run, 32)
+                    || b.expires <= 0
+                    || !matches!(b.owner.as_str(), "agent" | "human" | "waiting")
+                    || b.pending.as_deref().is_some_and(|p| {
+                        p.is_empty() || p.len() > 128 || p.chars().any(char::is_control)
+                    })
+                    || b.question_digest.as_deref().is_some_and(|q| !hex(q, 64))
+            })
         {
             return Err(
                 "This checkpoint is not compatible with the current workspace runtime.".into(),
@@ -116,6 +139,10 @@ impl Manifest {
 }
 
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
+    record(dir).map(|(manifest, _)| manifest)
+}
+
+pub(super) fn record(dir: &Path) -> Result<(Manifest, String), String> {
     if !fs::symlink_metadata(dir)
         .map_err(|e| e.to_string())?
         .is_dir()
@@ -123,8 +150,15 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         return Err("Checkpoint directory must not be a link.".into());
     }
     let file = regular(&dir.join("manifest.json"), MAX_MANIFEST)?;
-    let manifest: Manifest =
-        serde_json::from_reader(file.take(MAX_MANIFEST + 1)).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err("Checkpoint manifest is too large.".into());
+    }
+    // Parse and bind the very same opened bytes, never a second path lookup.
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     manifest.header()?;
     let required = FILES
         .iter()
@@ -146,7 +180,7 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     }) {
         return Err("Checkpoint contains an invalid component record.".into());
     }
-    Ok(manifest)
+    Ok((manifest, sessions::digest(&bytes)))
 }
 
 fn verify(dir: &Path, manifest: &Manifest) -> Result<(), String> {
@@ -204,6 +238,32 @@ pub(super) fn capture(
     epoch: i64,
     generation: &str,
 ) -> Result<(), String> {
+    capture_bound(
+        machine,
+        live,
+        destination,
+        mac,
+        policy,
+        profile,
+        baseline,
+        epoch,
+        generation,
+        None,
+    )
+}
+
+pub(super) fn capture_bound(
+    machine: &Machine,
+    live: &Path,
+    destination: &Path,
+    mac: &str,
+    policy: &WorkspacePolicy,
+    profile: &str,
+    baseline: Option<&str>,
+    epoch: i64,
+    generation: &str,
+    binding: Option<Binding>,
+) -> Result<(), String> {
     let mut manifest = Manifest {
         compatibility: COMPATIBILITY.into(),
         profile: profile.into(),
@@ -212,6 +272,7 @@ pub(super) fn capture(
         policy: policy.clone(),
         baseline: baseline.map(str::to_owned),
         epoch,
+        binding,
         parts: BTreeMap::new(),
     };
     manifest.header()?;
@@ -262,6 +323,30 @@ pub(super) fn capture(
         let _ = fs::remove_dir_all(&stage);
     }
     result
+}
+
+pub(super) fn estimate(live: &Path, browser: bool) -> Result<u64, String> {
+    let mut bytes = MAX_COMPONENT; // Full save-file ceiling, before compression.
+    for name in FILES
+        .iter()
+        .filter(|name| **name != STATE && (**name != "browser-runtime.iso" || browser))
+    {
+        bytes = bytes
+            .checked_add(
+                regular(&live.join(name), MAX_COMPONENT)?
+                    .metadata()
+                    .map_err(|e| e.to_string())?
+                    .len(),
+            )
+            .ok_or("Checkpoint reservation overflow.")?;
+    }
+    Ok(bytes)
+}
+
+impl Manifest {
+    pub(super) fn bytes(&self) -> u64 {
+        self.parts.values().map(|p| p.bytes).sum()
+    }
 }
 
 pub(super) fn attempt(checkpoint: &Path, destination: &Path) -> Result<Manifest, String> {
@@ -329,8 +414,9 @@ impl Machine {
     }
     pub(super) fn restore_paused(dir: &Path, manifest: &Manifest) -> Result<Self, String> {
         let (configuration, peer) = configuration(dir, &manifest.mac, &manifest.policy)?;
-        unsafe { configuration.validateSaveRestoreSupportWithError() }
-            .map_err(|e| e.localizedDescription().to_string())?;
+        if let Some(error) = Self::save_support(&configuration) {
+            return Err(error);
+        }
         let vm = unsafe {
             VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &configuration)
         };
@@ -350,6 +436,7 @@ impl Machine {
             vm,
             device,
             _isolated_peer: peer,
+            park_error: None,
         })
     }
     pub(super) fn resume(&self) -> Result<(), String> {
@@ -390,6 +477,7 @@ mod tests {
                 policy,
                 baseline: Some("b".repeat(64)),
                 epoch: 2,
+                binding: None,
                 parts: BTreeMap::new(),
             };
             for name in FILES

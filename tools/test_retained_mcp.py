@@ -144,7 +144,7 @@ async def check(lib):
     async with connect(config) as harness:
         tools = (await harness.client.list_tools()).tools
         names = {tool.name for tool in tools}
-        assert len(names) == 17 and {"acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer"} <= names
+        assert len(names) == 20 and {"acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer", "park_workspace", "resume_workspace", "cancel_workspace_resume"} <= names
         assert not any("owner" in name or "pair" in name for name in names)
         assert all("key" not in tool.inputSchema.get("properties", {}) for tool in tools)
         first, second = await asyncio.gather(
@@ -176,7 +176,38 @@ async def check(lib):
         assert (await harness.command(first, "early", ["sh", "-c", "touch should-not-exist"]))["outcome"] == "canceled"
         assert (await harness.command(first, "check-early", ["test", "!", "-e", "should-not-exist"]))["exit_code"] == 0
         assert (await harness.command(second, "sibling", ["test", "!", "-e", "binary.dat"], chat="beta"))["exit_code"] == 0
+        before_park = first
+        await harness.call("park_workspace", lease=lease(first), request_id="save", chat="beta", denied=True)
+        await harness.call("park_workspace", lease=lease(first), request_id="save")
+        deadline = time.monotonic() + 180
+        while True:
+            first = (await harness.call("workspace_status", workspace=scope(first)))["workspace"]
+            if first["phase"] == "parked":
+                break
+            assert first["phase"] == "parking" and time.monotonic() < deadline, first
+            await asyncio.sleep(.1)
+        assert first["expires"] == before_park["expires"]
+        assert (await harness.call("park_workspace", lease=lease(before_park), request_id="save"))["transition"]["status"] == "succeeded"
+        limits = lib.rpc(None, "capacity", limits=None)["limits"]
+        lib.rpc(None, "capacity", limits=dict(max_vms=1, memory_gib=2))
+        queued = (await harness.call("resume_workspace", lease=lease(first), request_id="resume-cancel"))["workspace"]
+        assert queued["phase"] == "resume_queued"
+        first = (await harness.call("cancel_workspace_resume", lease=lease(queued), request_id="cancel"))["workspace"]
+        assert first["phase"] == "parked"
         await harness.call("release_workspace", lease=lease(second), chat="beta")
+        await harness.call("resume_workspace", lease=lease(first), request_id="resume")
+        deadline = time.monotonic() + 180
+        while True:
+            first = (await harness.call("workspace_status", workspace=scope(first)))["workspace"]
+            if first["phase"] == "ready":
+                break
+            assert first["phase"] in ("resume_queued", "restoring") and time.monotonic() < deadline, first
+            await asyncio.sleep(.1)
+        await harness.command(before_park, "stale-after-resume", ["true"], denied=True)
+        read = await harness.call("read_workspace_file", lease=lease(first), operation="read-after-resume", path="binary.dat")
+        assert base64.b64decode(read["content_base64"]) == payload
+        lib.rpc(None, "capacity", limits=limits)
+        print("PASS: retained MCP park/resume/cancel, unchanged deadline, chat binding, request replay and fresh lease", flush=True)
         fork = await harness.ready(await harness.call("acquire_workspace", request_id="fork", ttl_seconds=600, from_baseline_of=lease(first)))
         assert fork["parent"] == first["session"]
         assert (await harness.command(fork, "fork-baseline", ["sh", "-c", "test -f index.html && test ! -e binary.dat"]))["exit_code"] == 0

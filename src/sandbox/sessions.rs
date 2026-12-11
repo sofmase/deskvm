@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod comparison;
 mod egress;
 mod journal;
+mod lifecycle;
 mod parking_probe;
 pub(crate) mod links;
 mod scheduler;
@@ -29,6 +30,7 @@ mod worker_lock;
 pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
+pub(crate) use journal::LifecycleAction;
 pub(crate) use journal::disposable;
 type Result<T> = std::result::Result<T, String>;
 const REQUEST_LIMIT: usize = 1024 * 1024;
@@ -101,6 +103,13 @@ pub(crate) struct ForkSource {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Lifecycle {
+        session: String,
+        run: String,
+        version: i64,
+        request_id: String,
+        operation: LifecycleAction,
+    },
     Offers {
         project: String,
         conversation: String,
@@ -189,6 +198,13 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    Lifecycle {
+        session: String,
+        version: i64,
+        request_id: String,
+        operation: LifecycleAction,
+    },
+    ParkingStorage { gib: Option<u64> },
     CreateCopies {
         request_id: String,
         client: String,
@@ -330,6 +346,7 @@ fn validate_job(job: &Job) -> Result<()> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum WorkerRequest {
+    Park { generation: String, version: i64 },
     Execute {
         operation: String,
         job: Job,
@@ -341,7 +358,7 @@ enum WorkerRequest {
 }
 
 struct Worker {
-    _slot: Slot,
+    slot: Mutex<Option<Slot>>,
     window: Option<Arc<window::Link>>,
     child: Mutex<Child>,
     input: Mutex<ChildStdin>,
@@ -375,7 +392,7 @@ impl Worker {
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self {
-            _slot: slot,
+            slot: Mutex::new(Some(slot)),
             window,
             child: Mutex::new(child),
             input: Mutex::new(input),
@@ -396,7 +413,11 @@ impl Worker {
     fn kill(&self) {
         let mut child = self.child.lock().unwrap();
         let _ = child.kill();
-        let _ = child.wait();
+        if child.wait().is_ok() {
+            // Request callbacks can retain an Arc after exit. Capacity follows
+            // the process lifetime, not those unrelated references.
+            self.slot.lock().unwrap().take();
+        }
     }
 }
 
@@ -408,17 +429,14 @@ fn worker(id: &str) -> Result<()> {
     // This entry point only runs in its own CLI process. Keep both exclusions
     // until process exit, including asynchronous VZ teardown and error reporting.
     let _worker_guard = std::mem::ManuallyDrop::new(worker_lock::Guard::inherited(&root(), id)?);
-    let dir = root().join(id);
-    // The broker creates an empty directory for a single launch. A duplicate
-    // worker must never prepare or replace an existing machine's disk.
-    let _launch = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(dir.join("launched"))
-        .map_err(|e| format!("Workspace cannot be launched: {e}"))?;
     // Acquire the same machine budget as disposable commands.
     let _slot = std::mem::ManuallyDrop::new(Slot::inherited(&vms_root().join(".sandboxes"))?);
+    let session = Journal::open(&root())?.get(id)?;
+    let channel = window::transport::inherited(session.policy.browser)?;
+    enum Work {
+        Execute(Job, Arc<super::AtomicBool>, Option<journal::Grant>),
+        Park(String, i64),
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -432,9 +450,13 @@ fn worker(id: &str) -> Result<()> {
                 }) => {
                     let flag = Arc::new(super::AtomicBool::new(false));
                     active = Some((operation, flag.clone()));
-                    if tx.send((job, flag, network)).is_err() {
+                    if tx.send(Work::Execute(job, flag, network)).is_err() {
                         break;
                     }
+                }
+                Ok(WorkerRequest::Park { generation, version }) => {
+                    active = None;
+                    if tx.send(Work::Park(generation, version)).is_err() { break; }
                 }
                 Ok(WorkerRequest::Cancel { operation }) => {
                     if let Some((id, flag)) = &active
@@ -448,20 +470,26 @@ fn worker(id: &str) -> Result<()> {
         }
         super::INTERRUPTED.store(true, Ordering::Relaxed);
     });
-    let session = Journal::open(&root())?.get(id)?;
-    let channel = window::transport::inherited(session.policy.browser)?;
     let baseline = session.baseline.as_deref();
     session.policy.validate()?;
-    let mac = super::prepare(
-        &dir,
-        baseline,
-        &session.policy,
-        session.profile == "approved_https",
-    )?;
+    let restoring = session.phase == "restoring";
+    let (machine, dir, mac) = if restoring {
+        lifecycle::restore(&session)?
+    } else {
+        if session.phase != "preparing" || session.expires <= now() {
+            return Err("Workspace is no longer admitted for launch.".into());
+        }
+        let dir = root().join(id);
+        // Fresh launch is exclusive and must never overwrite an existing VM.
+        let _launch = OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .open(dir.join("launched")).map_err(|e| format!("Workspace cannot be launched: {e}"))?;
+        let mac = super::prepare(&dir, baseline, &session.policy, session.profile == "approved_https")?;
+        let machine = Machine::boot(&dir, &mac, &session.policy)?;
+        (machine, dir, mac)
+    };
     if super::INTERRUPTED.load(Ordering::Acquire) {
         return Err("The workspace library disconnected during preparation.".into());
     }
-    let machine = Machine::boot(&dir, &mac, &session.policy)?;
     let _window = channel
         .map(|stream| window::transport::Endpoint::install(&machine, stream))
         .transpose()?;
@@ -470,6 +498,7 @@ fn worker(id: &str) -> Result<()> {
     } else {
         None
     };
+    if restoring { machine.resume()?; }
     let probe = if baseline.is_some() {
         b"/usr/bin/test\0-f\0/run/deskvm-import-ready".to_vec()
     } else {
@@ -486,10 +515,16 @@ fn worker(id: &str) -> Result<()> {
         ));
     }
     let mut output = io::stdout().lock();
-    send(&mut output, &json!({"ready":true}))?;
+    send(&mut output, &json!({"ready":true,"park_error":machine.park_error}))?;
     loop {
         match rx.try_recv() {
-            Ok((mut job, flag, grant)) => {
+            Ok(Work::Park(generation, version)) => {
+                match lifecycle::save(&machine, &dir, &mac, id, &generation, version) {
+                    Ok(()) => { send(&mut output, &json!({"saved":true}))?; break; }
+                    Err(error) => send(&mut output, &json!({"parking_error":error}))?,
+                }
+            }
+            Ok(Work::Execute(mut job, flag, grant)) => {
                 validate_job(&job)?;
                 if let Some(g) = grant {
                     let ticket = network
@@ -528,6 +563,8 @@ struct Broker {
     admin_key: String,
     db: Journal,
     workers: HashMap<String, Arc<Worker>>,
+    recovering: std::collections::HashSet<String>,
+    recovery_retry: HashMap<String, Instant>,
     _lock: File,
 }
 type Shared = Arc<Mutex<Broker>>;
@@ -546,11 +583,10 @@ fn remove_workspace_disk(id: &str) -> Result<bool> {
         };
         Some(slots)
     };
-    match fs::remove_dir_all(root().join(id)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e.to_string()),
+    for path in [root().join(id), lifecycle::directory(id)?] {
+        lifecycle::remove(&path)?;
     }
+    Ok(true)
 }
 
 fn cleanup(b: &Broker, id: &str) -> Result<bool> {
@@ -578,7 +614,18 @@ fn lost(b: &mut Broker, id: &str, reason: &str) -> Result<()> {
     if let Some(w) = b.workers.remove(id) {
         w.kill();
     }
-    let preparing = b.db.get(id)?.phase == "preparing";
+    let s = b.db.get(id)?;
+    if matches!(s.phase.as_str(), "parking" | "recovery_pending") {
+        // A complete save may have outlived the worker's acknowledgement.
+        // Recovery validates it only after taking the stable retirement lock.
+        return Ok(());
+    }
+    if s.phase == "restoring" {
+        if let Some(runtime) = b.db.runtime(id)? {
+            return b.db.lifecycle_failed(id, &runtime.generation, runtime.attempt.as_deref(), s.version, reason);
+        }
+    }
+    let preparing = s.phase == "preparing";
     b.db.lost(id, reason)?;
     if preparing {
         b.db.queue_cleanup(id)?;
@@ -625,6 +672,8 @@ pub(crate) fn start() -> Result<()> {
         admin_key,
         db,
         workers: HashMap::new(),
+        recovering: std::collections::HashSet::new(),
+        recovery_retry: HashMap::new(),
         _lock: lock,
     }));
     let path = dir.join("broker.sock");
@@ -666,6 +715,9 @@ pub(crate) fn start() -> Result<()> {
                         eprintln!("Workspace expiry: {e}");
                     }
                 }
+            }
+            if let Err(e) = lifecycle::sweep(&sweeper, &mut b) {
+                eprintln!("Workspace recovery: {e}");
             }
             if let Err(e) = scheduler::admit(&sweeper, &mut b) {
                 eprintln!("Workspace queue: {e}");
@@ -715,6 +767,10 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
     match req {
+        Request::Lifecycle { session, run, version, request_id, operation } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            lifecycle::request(shared, b, s, operation, &request_id, version, "agent")
+        }
         Request::Offers {
             project,
             conversation,
@@ -1199,6 +1255,11 @@ pub(crate) fn review_available(session: &str, version: i64) -> bool {
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
+        OwnerCommand::Lifecycle { session, version, request_id, operation } => {
+            let s = b.db.get(&session)?;
+            lifecycle::request(shared, b, s, operation, &request_id, version, "owner")
+        }
+        OwnerCommand::ParkingStorage { gib } => b.db.storage(gib),
         OwnerCommand::CreateCopies {
             request_id,
             client,

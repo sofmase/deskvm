@@ -1,6 +1,9 @@
 use super::*;
 mod adoption;
 mod results;
+mod lifecycle;
+pub(crate) use lifecycle::Action as LifecycleAction;
+pub(super) use lifecycle::Runtime;
 
 pub(super) struct Journal(Connection);
 trait Db<T> {
@@ -12,13 +15,13 @@ impl<T> Db<T> for rusqlite::Result<T> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct HumanOrigin {
     pub label: String,
     pub adopted: bool,
     pub offer: Option<Value>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Session {
     pub session: String,
     pub run: String,
@@ -43,6 +46,9 @@ pub(crate) struct Session {
     pub queue_position: Option<i64>,
     pub origin: Option<HumanOrigin>,
     pub cleanup_pending: bool,
+    pub lifecycle: Option<Value>,
+    pub park_supported: bool,
+    pub park_unavailable: Option<String>,
 }
 fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
@@ -50,7 +56,7 @@ fn public_policy<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() THEN (SELECT count(*) FROM workspace_queue aq JOIN sessions q ON q.id=aq.session JOIN clients qc ON qc.id=q.client WHERE q.phase IN ('queued','resume_queued') AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND aq.seq<=(SELECT seq FROM workspace_queue WHERE session=s.id)) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id),(SELECT json_object('checkpoint_available',json(CASE WHEN r.manifest IS NOT NULL AND r.consumed=0 THEN 'true' ELSE 'false' END),'request',r.request,'action',t.action,'status',t.status) FROM workspace_runtime r JOIN workspace_transitions t ON t.session=r.session AND t.id=r.request WHERE r.session=s.id),EXISTS(SELECT 1 FROM workspace_capabilities c WHERE c.session=s.id AND c.park_error IS NULL),(SELECT park_error FROM workspace_capabilities c WHERE c.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -83,6 +89,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
             })?,
         queue_position: r.get(19)?,
         cleanup_pending: r.get(21)?,
+        lifecycle: r.get::<_, Option<String>>(22)?.map(|s| serde_json::from_str(&s)).transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(22, rusqlite::types::Type::Text, Box::new(e)))?,
+        park_supported: r.get(23)?,
+        park_unavailable: r.get(24)?,
         origin: r
             .get::<_, Option<String>>(20)?
             .map(|s| serde_json::from_str(&s))
@@ -137,6 +147,7 @@ fn event(tx: &Connection, id: &str, kind: &str, payload: &Value) -> Result<()> {
 }
 
 fn end_session(tx: &Connection, id: &str, phase: &str) -> Result<()> {
+    lifecycle::ended(tx, id)?;
     tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
         .msg()?;
     tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
@@ -199,6 +210,7 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS captured_reviews(session TEXT PRIMARY KEY REFERENCES sessions(id),body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS saved_reviews(id TEXT PRIMARY KEY,session TEXT NOT NULL UNIQUE REFERENCES sessions(id),fingerprint TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,body TEXT,summary TEXT);
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq); COMMIT;").msg()?;
+        lifecycle::schema(&db)?;
         Ok(Self(db))
     }
     pub(super) fn pair(
@@ -373,7 +385,7 @@ impl Journal {
         }
         let count: i64 = tx
             .query_row(
-                "SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE phase IN ('queued','preparing','ready') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)",
+                "SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE phase NOT IN ('ended','expired','finalized') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)",
                 [],
                 |r| r.get(0),
             )
@@ -403,6 +415,7 @@ impl Journal {
             )
             .msg()?;
         }
+        lifecycle::enqueue(&tx, &id)?;
         event(&tx, &id, "acquired", &json!({"profile":profile}))?;
         tx.commit().msg()?;
         Ok((self.get(&id)?, true))
@@ -446,13 +459,13 @@ impl Journal {
     pub(super) fn resolve_link(&self, url: &str) -> Result<Session> {
         let (session, run) = links::parse(url)?;
         let result = self.0.query_row(
-            &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('queued','preparing','ready') AND c.key_digest!=('revoked-'||c.id)"),
+            &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('queued','preparing','ready','parking','parked','resume_queued','restoring','recovery_pending') AND c.key_digest!=('revoked-'||c.id)"),
             params![session, run, now()], row,
         ).optional().msg()?;
         result.ok_or_else(|| links::UNAVAILABLE.into())
     }
     pub(super) fn queued(&self) -> Result<Vec<Session>> {
-        let mut query = self.0.prepare(&format!("{SELECT} WHERE s.phase='queued' AND s.expires>unixepoch() AND c.key_digest!=('revoked-'||c.id) ORDER BY s.rowid LIMIT 32")).msg()?;
+        let mut query = self.0.prepare(&format!("{SELECT} WHERE s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() AND c.key_digest!=('revoked-'||c.id) ORDER BY (SELECT seq FROM workspace_queue WHERE session=s.id) LIMIT 32")).msg()?;
         query
             .query_map([], row)
             .msg()?
@@ -460,7 +473,7 @@ impl Journal {
             .msg()
     }
     pub(super) fn queue_detail(&self, id: &str, reason: &str) -> Result<()> {
-        self.0.execute("UPDATE sessions SET detail=? WHERE id=? AND phase='queued' AND COALESCE(detail,'')!=?",params![reason,id,reason]).msg()?;
+        self.0.execute("UPDATE sessions SET detail=? WHERE id=? AND phase IN ('queued','resume_queued') AND COALESCE(detail,'')!=?",params![reason,id,reason]).msg()?;
         Ok(())
     }
     pub(super) fn starting(&mut self, id: &str) -> Result<()> {
@@ -468,6 +481,7 @@ impl Journal {
         if tx.execute("UPDATE sessions SET phase='preparing',detail=NULL WHERE id=? AND phase='queued' AND expires>unixepoch()",[id]).msg()? != 1 {
             return Err("Queued workspace is no longer available.".into());
         }
+        tx.execute("DELETE FROM workspace_queue WHERE session=?", [id]).msg()?;
         event(&tx, id, "starting", &Value::Null)?;
         tx.commit().msg()
     }
@@ -749,6 +763,9 @@ impl Journal {
     }
     pub(super) fn lost(&mut self, id: &str, reason: &str) -> Result<()> {
         let tx = self.0.transaction().msg()?;
+        tx.execute("UPDATE workspace_runtime SET consumed=1 WHERE session=?", [id]).msg()?;
+        tx.execute("UPDATE workspace_transitions SET status='failed' WHERE session=? AND status='pending'", [id]).msg()?;
+        tx.execute("DELETE FROM workspace_queue WHERE session=?", [id]).msg()?;
         tx.execute(
             "UPDATE ops SET status='unknown' WHERE session=? AND status='pending'",
             [id],
@@ -786,10 +803,10 @@ impl Journal {
             .msg()
     }
     pub(super) fn cleaned(&self, id: &str) -> Result<()> {
-        self.0
-            .execute("DELETE FROM cleanup WHERE session=?", [id])
-            .msg()?;
-        Ok(())
+        let tx = self.0.unchecked_transaction().msg()?;
+        tx.execute("DELETE FROM workspace_storage WHERE session=?", [id]).msg()?;
+        tx.execute("DELETE FROM cleanup WHERE session=?", [id]).msg()?;
+        tx.commit().msg()
     }
     pub(super) fn expired(&self, when: i64) -> Result<Vec<String>> {
         let mut q = self
@@ -821,6 +838,7 @@ impl Journal {
         )
         .msg()?;
         tx.execute("DELETE FROM captured_reviews", []).msg()?;
+        lifecycle::restart(&tx)?;
         tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
             .msg()?;
         tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;
@@ -831,7 +849,7 @@ impl Journal {
         let mut q = self
             .0
             .prepare(&format!(
-                "{SELECT} ORDER BY s.phase IN ('ready','preparing','queued') DESC, s.rowid DESC LIMIT 100"
+                "{SELECT} ORDER BY s.phase IN ('ready','preparing','queued','parking','parked','resume_queued','restoring','recovery_pending') DESC, s.rowid DESC LIMIT 100"
             ))
             .msg()?;
         q.query_map([], row)

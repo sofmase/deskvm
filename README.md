@@ -314,6 +314,26 @@ A person opens **Activity** from the library or menu bar to find the conversatio
 
 **Ended access and cleanup are separate.** Session status includes `cleanup_pending`. After End, release, expiry or revocation, a surviving worker or filesystem error can delay disk deletion. Activity shows **VM retirement or disk cleanup pending** while the broker retries. A successful End does not promise immediate capacity release. Workers keep their VM/RAM reservations until they exit. An upgrade from a build without per-workspace locks can defer legacy cleanup until this library's entire agent VM pool is idle. Saved project results keep their separate owner-selected retention.
 
+### Park and resume the same workspace
+
+In the local development preview, **Park workspace** saves an idle offline VM and
+releases its capacity after the worker exits. **Resume workspace** joins the shared
+FIFO queue and reconnects the same files, processes and Firefox state under a fresh
+control version. The original deletion deadline and pending human question remain.
+**Cancel resume** retains the unconsumed save after retiring any restore attempt.
+
+MCP provides `park_workspace`, `resume_workspace` and `cancel_workspace_resume`.
+Poll `workspace_status`; acceptance is not readiness. Reuse the exact lifecycle
+request ID and original lease after a lost reply. After Ready, use the new current
+lease. Deep Agents provides `workspace.parking_tool()` and explicit harness-side
+resume methods. Keep the updated Python adapters alongside the new application.
+The agent and its model credentials can remain in the external harness.
+
+**Saved VM storage…** configures this library's conservative saved-state budget,
+separate from its VM/RAM limits. A crash after successful resume never restores a
+consumed save and silently rolls back later work. [Journeys, failure behavior and
+API contract](docs/WORKSPACE-PARKING.md).
+
 
 ### Open a retained run from its chat
 

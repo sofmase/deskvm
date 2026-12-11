@@ -23,10 +23,17 @@ from deskvm_files import FILE as _FILE
 
 
 class WorkspacePending(RuntimeError):
-    """Readiness wait ended; this authorized workspace may still start later."""
+    """A retained workspace is not ready; reconnect without launching a replacement."""
     def __init__(self, workspace):
         self.workspace = workspace
-        super().__init__(f"Workspace {workspace['session']}/{workspace['run']} is {workspace['phase']}. It may still start; reconnect or explicitly release it to cancel.")
+        phase = workspace["phase"]
+        if phase == "parked":
+            next_step = "Explicitly request resume before using guest tools."
+        elif phase in ("parking", "recovery_pending"):
+            next_step = "Reconnect to check the saved-state transition."
+        else:
+            next_step = "It may still start; reconnect or explicitly cancel."
+        super().__init__(f"Workspace {workspace['session']}/{workspace['run']} is {phase}. {next_step} Its original deadline is unchanged.")
 
 
 @dataclass(frozen=True)
@@ -139,6 +146,39 @@ class DeskVMSandbox(BaseSandbox):
             raise RuntimeError("Waiting for control of this workspace.")
         return DeskVMSandbox(self.client, state)
 
+    def park_workspace(self, request_id):
+        """Save an idle offline VM and free its capacity after retirement. Poll status;
+        this does not extend the original deadline or transfer human ownership.
+        Replay with this same backend/request ID after an ambiguous response.
+        """
+        return self.client.call("lifecycle", **self._scope, version=self._version,
+                                request_id=request_id, operation="park")
+
+    def resume_workspace(self, request_id, version):
+        """Queue the saved VM using the explicit version observed in status.
+        Poll through resume_queued/restoring, then use resume() for a fresh usable
+        backend. An accepted request is not proof the VM is ready.
+        """
+        return self.client.call("lifecycle", **self._scope, version=version,
+                                request_id=request_id, operation="resume")
+
+    def cancel_resume(self, request_id, version):
+        """Cancel queued/active restoration, retaining the unconsumed checkpoint.
+        Poll until parked or a terminal outcome; the original deadline remains.
+        """
+        return self.client.call("lifecycle", **self._scope, version=version,
+                                request_id=request_id, operation="cancel_resume")
+
+    def parking_tool(self):
+        @tool(return_direct=True)
+        def park_workspace() -> dict:
+            """Save this idle offline VM to free capacity. Yield the run; the harness
+            must check status and explicitly resume it before using guest tools again.
+            The original deletion deadline remains unchanged.
+            """
+            return self.park_workspace(operation_id())
+        return park_workspace
+
     def fork_baseline(self, conversation, request_id, ttl_seconds=None):
         """Start an independent guest using the source files the Mac owner approved."""
         client = replace(self.client, conversation=conversation)
@@ -237,6 +277,8 @@ class DeskVMSandbox(BaseSandbox):
         while True:
             update = self.status(after=after)
             state = update["workspace"]
+            if state["phase"] in ("parking", "parked", "resume_queued", "restoring", "recovery_pending"):
+                raise WorkspacePending(state)
             if state["phase"] != "ready":
                 raise RuntimeError(f"The workspace is {state['phase']}.")
             events = update["events"]

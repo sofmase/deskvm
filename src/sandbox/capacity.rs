@@ -89,7 +89,7 @@ fn queue(root: &Path) -> Result<(u64, u64), String> {
     connection
         .busy_timeout(Duration::from_secs(2))
         .map_err(|e| e.to_string())?;
-    connection.query_row("SELECT count(*),COALESCE(max(COALESCE(json_extract(p.config,'$.memory_gib'),2)),0) FROM sessions s JOIN clients c ON c.id=s.client LEFT JOIN policies p ON p.client=s.client WHERE phase='queued' AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)", [], |r|Ok((r.get::<_,i64>(0)? as u64,r.get::<_,i64>(1)? as u64))).map_err(|e|e.to_string())
+    connection.query_row("SELECT count(*),COALESCE(max(COALESCE(json_extract(p.config,'$.memory_gib'),2)),0) FROM sessions s JOIN clients c ON c.id=s.client LEFT JOIN policies p ON p.client=s.client WHERE phase IN ('queued','resume_queued') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)", [], |r|Ok((r.get::<_,i64>(0)? as u64,r.get::<_,i64>(1)? as u64))).map_err(|e|e.to_string())
 }
 fn owner_running(root: &Path) -> Result<bool, String> {
     let path = root

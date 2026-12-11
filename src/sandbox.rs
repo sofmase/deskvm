@@ -314,6 +314,7 @@ struct Machine {
     vm: Retained<VZVirtualMachine>,
     device: Retained<VZVirtioSocketDevice>,
     _isolated_peer: UnixDatagram,
+    park_error: Option<String>,
 }
 
 // A VZ lifecycle transition must settle even if the caller cancels. The owner can
@@ -340,8 +341,17 @@ fn wait_for_vm_transition(
 }
 
 impl Machine {
+    fn save_support(conf: &VZVirtualMachineConfiguration) -> Option<String> {
+        if !conf.respondsToSelector(sel!(validateSaveRestoreSupportWithError:)) {
+            return Some("This macOS version does not support workspace state saving.".into());
+        }
+        unsafe { conf.validateSaveRestoreSupportWithError() }.err()
+            .map(|e| e.localizedDescription().to_string())
+    }
+
     fn boot(dir: &Path, mac: &str, policy: &WorkspacePolicy) -> Result<Self, String> {
         let (conf, isolated_peer) = configuration(dir, mac, policy)?;
+        let park_error = Self::save_support(&conf);
         let vm =
             unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
         let (tx, rx) = mpsc::channel();
@@ -360,6 +370,7 @@ impl Machine {
             vm,
             device,
             _isolated_peer: isolated_peer,
+            park_error,
         })
     }
 

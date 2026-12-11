@@ -113,9 +113,27 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
                          from_baseline_of=from_baseline_of.model_dump() if from_baseline_of else None)
 
     @app.tool(structured_output=True)
+    async def park_workspace(lease: Lease, request_id: Identifier, ctx: Context) -> dict[str, Any]:
+        """Save this idle offline VM and free capacity after retirement. Poll workspace_status until parked; accepted is not complete. The deadline and pending human question remain. Reuse request_id and this exact lease to recover an ambiguous reply."""
+        await checked(ctx, lease)
+        return await rpc("lifecycle", **lease.model_dump(), request_id=request_id, operation="park")
+
+    @app.tool(structured_output=True)
+    async def resume_workspace(lease: Lease, request_id: Identifier, ctx: Context) -> dict[str, Any]:
+        """Resume a parked VM from its saved state. Use the current version from workspace_status. Poll through resume_queued/restoring; execute only at ready with current agent ownership and the new lease. The original deadline remains. Replay the identical request after a lost reply; a failed request needs a new ID for explicit retry."""
+        await checked(ctx, lease)
+        return await rpc("lifecycle", **lease.model_dump(), request_id=request_id, operation="resume")
+
+    @app.tool(structured_output=True)
+    async def cancel_workspace_resume(lease: Lease, request_id: Identifier, ctx: Context) -> dict[str, Any]:
+        """Cancel a queued or active resume while retaining its unconsumed checkpoint. Poll status through recovery_pending to parked. This does not end the workspace or extend its deadline."""
+        await checked(ctx, lease)
+        return await rpc("lifecycle", **lease.model_dump(), request_id=request_id, operation="cancel_resume")
+
+    @app.tool(structured_output=True)
     async def workspace_status(workspace: Workspace, ctx: Context,
                                after: Annotated[int, Field(ge=0)] = 0) -> dict[str, Any]:
-        """Reconnect and read events after the saved cursor. Use workspace_decision to validate a handback against its request and current control version before resuming."""
+        """Reconnect and read events after the saved cursor. Parking/resume phases do not permit commands. After resume reaches ready, use its current agent lease. Use workspace_decision to validate a human handback against its request and current control version."""
         return await checked(ctx, workspace, after)
 
     @app.tool(structured_output=True)

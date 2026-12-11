@@ -281,6 +281,19 @@ impl Manager {
             saved.setTag(panel.actions.add((String::new(), 0, "saved_results", None)));
             saved.setFrame(rect(20.0, y, 140.0, 28.0));
             panel.content.addSubview(&saved);
+            let storage = make_button(
+                "Saved VM storage…",
+                sel!(workspaceAction:),
+                self,
+                self.mtm(),
+            );
+            storage.setTag(
+                panel
+                    .actions
+                    .add((String::new(), 0, "parking_storage", None)),
+            );
+            storage.setFrame(rect(167.0, y, 170.0, 28.0));
+            panel.content.addSubview(&storage);
             y += 40.0;
         }
         if !connections.is_empty() {
@@ -370,6 +383,11 @@ impl Manager {
                 ("ready", _, false) => "Ready",
                 ("preparing", _, _) => "Starting",
                 ("queued", _, _) => "Queued",
+                ("parking", _, _) => "Saving workspace",
+                ("parked", _, _) => "Parked · No running VM",
+                ("resume_queued", _, _) => "Queued to resume",
+                ("restoring", _, _) => "Resuming · Control unavailable",
+                ("recovery_pending", _, _) => "Checking saved workspace",
                 ("lost", _, _) => "Interrupted",
                 ("ended", _, _) => "Ended",
                 ("finalized", _, _) => "Workspace access ended · Review finalized",
@@ -400,7 +418,7 @@ impl Manager {
                 w - 60.0,
             );
             y += 22.0;
-            if matches!(s.phase.as_str(), "queued" | "ready" | "preparing" | "lost") {
+            if !matches!(s.phase.as_str(), "ended" | "expired" | "finalized") {
                 let deadline = ops::when(s.expires as u64);
                 text(
                     &format!("Run {}  ·  Deletes {deadline}", &s.run[..8]),
@@ -416,9 +434,35 @@ impl Manager {
             if s.cleanup_pending {
                 text(
                     "VM retirement or disk cleanup pending",
-                    12.0, false, true, 29.0, y, w - 60.0,
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
                 );
                 y += 22.0;
+            }
+            if matches!(
+                s.phase.as_str(),
+                "parking" | "parked" | "resume_queued" | "restoring" | "recovery_pending"
+            ) {
+                let controller = match s.owner.as_str() {
+                    "human" => "You retain control",
+                    "waiting" => "Your answer is still pending",
+                    _ => "The agent retains control",
+                };
+                text(controller, 12.0, false, true, 29.0, y, w - 60.0);
+                y += 22.0;
+                if let Some(lifecycle) = &s.lifecycle {
+                    let status = format!(
+                        "{} · {}",
+                        lifecycle["action"].as_str().unwrap_or(""),
+                        lifecycle["status"].as_str().unwrap_or("")
+                    );
+                    text(&status, 12.0, false, true, 29.0, y, w - 60.0);
+                    y += 22.0;
+                }
             }
             if s.phase == "finalized" {
                 let kept = saved_results
@@ -510,6 +554,15 @@ impl Manager {
                 panel.content.addSubview(&field);
                 y += 45.0;
             }
+            if s.question.is_some()
+                && let Some(detail) = &s.detail
+            {
+                let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
+                field.setFrame(rect(29.0, y, w - 70.0, 42.0));
+                field.setToolTip(Some(&ns(detail)));
+                panel.content.addSubview(&field);
+                y += 45.0;
+            }
             if let Some(grant) = &s.network {
                 let state = match grant.state.as_str() {
                     "requested" => "Approval requested",
@@ -564,6 +617,35 @@ impl Manager {
                 )));
                 button.setFrame(rect(24.0, y, 218.0, 28.0));
                 panel.content.addSubview(&button);
+                y += 34.0;
+            }
+            if matches!(
+                s.phase.as_str(),
+                "parking" | "parked" | "resume_queued" | "restoring" | "recovery_pending" | "lost"
+            ) {
+                let action = match s.phase.as_str() {
+                    "parked" => Some(("Resume workspace", "resume", 160.0)),
+                    "resume_queued" | "restoring" => {
+                        Some(("Cancel resume", "cancel_resume", 130.0))
+                    }
+                    _ => None,
+                };
+                let mut x = 24.0;
+                if let Some((title, key, width)) = action {
+                    let button = make_button(title, sel!(workspaceAction:), self, self.mtm());
+                    button.setTag(panel.actions.add((s.session.clone(), s.version, key, None)));
+                    button.setFrame(rect(x, y, width, 28.0));
+                    panel.content.addSubview(&button);
+                    x += width + 6.0;
+                }
+                let end = make_button("End run…", sel!(workspaceAction:), self, self.mtm());
+                end.setTag(
+                    panel
+                        .actions
+                        .add((s.session.clone(), s.version, "end", None)),
+                );
+                end.setFrame(rect(x, y, 92.0, 28.0));
+                panel.content.addSubview(&end);
                 y += 34.0;
             }
             if s.phase == "ready" {
@@ -629,8 +711,30 @@ impl Manager {
                         button("Decline…", "decline", 90.0, true);
                     }
                 }
+                if s.profile == "offline" {
+                    button(
+                        "Park workspace",
+                        "park",
+                        136.0,
+                        s.park_supported && s.active.is_none() && s.owner != "taking",
+                    );
+                }
                 button("End run…", "end", 92.0, true);
                 y += 34.0;
+                if s.profile == "offline"
+                    && let Some(error) = &s.park_unavailable
+                {
+                    text(
+                        &format!("Parking unavailable: {error}"),
+                        12.0,
+                        false,
+                        true,
+                        29.0,
+                        y,
+                        w - 60.0,
+                    );
+                    y += 22.0;
+                }
             }
             y += 12.0;
         }
@@ -765,6 +869,37 @@ impl Manager {
             self.configure_workspace_capacity();
             return;
         }
+        if action == "parking_storage" {
+            match sessions::human(OwnerCommand::ParkingStorage { gib: None }) {
+                Ok(snapshot) => {
+                    let reserved = snapshot["reserved_bytes"].as_u64().unwrap_or(0) as f64
+                        / (1u64 << 30) as f64;
+                    let current = snapshot["limit_bytes"].as_u64().unwrap_or(128 << 30) >> 30;
+                    let prompt = format!(
+                        "This library reserves {reserved:.1} GiB for saved VMs, restore attempts and their working disks. Enter a budget of 1–1024 GiB. Parking preserves the original deletion deadline. This is separate from VM/RAM capacity and personal VMs."
+                    );
+                    if let Some(value) = self.ask(
+                        "Saved VM storage budget",
+                        &prompt,
+                        "Save budget",
+                        &current.to_string(),
+                    ) {
+                        let result = value
+                            .trim()
+                            .parse::<u64>()
+                            .map_err(|_| "Enter a whole number of GiB.".to_string())
+                            .and_then(|gib| {
+                                sessions::human(OwnerCommand::ParkingStorage { gib: Some(gib) })
+                            });
+                        if let Err(error) = result {
+                            self.alert("Storage budget unchanged", &error);
+                        }
+                    }
+                }
+                Err(error) => self.alert("Storage budget unavailable", &error),
+            }
+            return;
+        }
         if action == "install_browser" {
             self.install_workspace_browser();
             return;
@@ -873,6 +1008,22 @@ impl Manager {
                     right_version,
                 }
             }
+            "park" | "resume" | "cancel_resume" => {
+                let Ok(id) = getrandom::u64() else {
+                    return;
+                };
+                let operation = match action {
+                    "park" => sessions::LifecycleAction::Park,
+                    "resume" => sessions::LifecycleAction::Resume,
+                    _ => sessions::LifecycleAction::CancelResume,
+                };
+                OwnerCommand::Lifecycle {
+                    session,
+                    version,
+                    operation,
+                    request_id: format!("human-{action}-{id:016x}"),
+                }
+            }
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {
                 let title = if action == "return" {
@@ -901,7 +1052,7 @@ impl Manager {
             "end" => {
                 if !self.confirm(
                     "End this workspace?",
-                    "DeskVM will stop this run and delete its working disk.",
+                    "DeskVM will stop this run and delete its working disk, saved VM state and restore attempts.",
                     "End run",
                     true,
                 ) {

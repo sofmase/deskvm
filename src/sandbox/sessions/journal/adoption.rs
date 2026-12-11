@@ -77,7 +77,7 @@ impl Journal {
         let profile = parent.as_ref().map_or("offline", |p| p.profile.as_str());
         let ids = names.iter().map(|_| unique()).collect::<Result<Vec<_>>>()?;
         let tx = self.0.transaction().msg()?;
-        let count:i64=tx.query_row("SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE phase IN ('queued','preparing','ready') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)",[],|r|r.get(0)).msg()?;
+        let count:i64=tx.query_row("SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE phase NOT IN ('ended','expired','finalized') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)",[],|r|r.get(0)).msg()?;
         if count + ids.len() as i64 > 32 {
             return Err("The library already has too many active or queued workspaces.".into());
         }
@@ -103,6 +103,7 @@ impl Journal {
                 tx.execute("INSERT INTO forks VALUES(?,?)", params![id, p.session])
                     .msg()?;
             }
+            lifecycle::enqueue(&tx, id)?;
             event(&tx, id, "human_created", &json!({"label":label}))?;
         }
         tx.commit().msg()?;
