@@ -96,6 +96,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - **Opening the desktop means Desktop mode**: programs opened inside the VM stay inside it
   (2026-12-10).
 - **Overview fits without scrolling at the library window's minimum size** (2026-12-11).
+- **The standard Plasma panel includes Konsole** (2026-12-11).
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - **Craterline online matches** can start with CPU opponents before friends arrive.
@@ -380,6 +381,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Konsole in the default Plasma panel**.
 - `done (2026-12-11)` **Remove the broken default Discover launcher on minimal Plasma**.
 - `done (2026-12-11)` **Overview fits the library window without scrolling**.
 - `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
@@ -562,6 +564,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Konsole in Plasma** (Dev 22): include Konsole in Debian's optional Plasma
+  install and pin it in the stock Debian and Fedora taskbars when present. Migrate
+  Dev 21's known default pin list without changing other configured lists. Pinned
+  Konsole on the owner's running Fedora session, verified the package and default
+  pin at first login on isolated Debian, and opened a 2× Konsole window there.
+  The launcher guards and all 22 Rust tests passed.
 - **Plasma default taskbar** (Dev 21): omit Discover from the stock pins on
   Debian and Fedora when the application is absent. Preserve explicitly configured
   pins and retain the preferred browser and file manager. Verified the startup

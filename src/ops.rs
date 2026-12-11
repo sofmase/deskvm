@@ -611,7 +611,7 @@ fi
         // Let Plasma apply this at its next login, or immediately if the panel is already running.
         let launchers = include_str!("../guest/plasma-default-launchers.js");
         format!(r#"{script}
-pin_fix=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/deskvm-default-launchers.js
+pin_fix=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/deskvm-default-launchers-v2.js
 if ! cmp -s "$pin_fix" - <<'DESKVM_LAUNCHERS'
 {launchers}DESKVM_LAUNCHERS
 then
