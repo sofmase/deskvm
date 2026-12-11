@@ -292,6 +292,13 @@ fn connect(
 }
 
 
+#[derive(Clone, Copy)]
+enum CommandOutput {
+    Capture,
+    Terminal,
+    WorkerPipe,
+}
+
 struct GuestResult {
     connection_retries: u32,
     canceled: bool,
@@ -385,14 +392,15 @@ impl Machine {
         timeout: Duration,
         capture: bool,
     ) -> Result<GuestResult, String> {
-        self.execute_cancelable(request, timeout, capture, None)
+        let output = if capture { CommandOutput::Capture } else { CommandOutput::Terminal };
+        self.execute_cancelable(request, timeout, output, None)
     }
 
     fn execute_cancelable(
         &self,
         request: Vec<u8>,
         timeout: Duration,
-        capture: bool,
+        output: CommandOutput,
         cancel: Option<&std::sync::Arc<AtomicBool>>,
     ) -> Result<GuestResult, String> {
         let connect_until = Instant::now() + Duration::from_secs(90);
@@ -427,24 +435,31 @@ impl Machine {
             std::thread::spawn(move || {
                 let mut stdout = Vec::new();
                 let mut stderr = Vec::new();
-                let code = if capture {
-                    exchange(
+                let code = match output {
+                    CommandOutput::Capture => exchange(
                         &mut file,
                         &request,
                         &mut stdout,
                         &mut stderr,
                         &writer,
                         &admission,
-                    )
-                } else {
-                    exchange(
+                    ),
+                    CommandOutput::Terminal => exchange(
                         &mut file,
                         &request,
                         &mut io::stdout().lock(),
                         &mut io::stderr().lock(),
                         &writer,
                         &admission,
-                    )
+                    ),
+                    CommandOutput::WorkerPipe => exchange(
+                        &mut file,
+                        &request,
+                        &mut sessions::output::Pipe::Stdout,
+                        &mut sessions::output::Pipe::Stderr,
+                        &writer,
+                        &admission,
+                    ),
                 };
                 let _ = tx.send(code.map(|(code, canceled)| GuestResult {
                     code,

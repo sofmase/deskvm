@@ -180,7 +180,7 @@ pub(super) fn run(mode: &str, directory: &Path, baseline: &str, kind: &str) -> R
             let canceled = machine.execute_cancelable(
                 b"touch\0dispatch-should-not-happen".to_vec(),
                 Duration::from_secs(5),
-                true,
+                super::super::CommandOutput::Capture,
                 Some(&flag),
             )?;
             setter

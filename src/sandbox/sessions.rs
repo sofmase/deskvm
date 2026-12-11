@@ -23,6 +23,7 @@ mod comparison;
 mod egress;
 mod journal;
 mod lifecycle;
+pub(super) mod output;
 mod parking_probe;
 mod recovery;
 pub(crate) mod links;
@@ -173,12 +174,21 @@ enum Request {
     },
     Exec {
         network_grant: Option<String>,
+        #[serde(default)]
+        stream: bool,
         session: String,
         run: String,
         version: i64,
         operation: String,
         argv: Vec<String>,
         timeout: u32,
+    },
+    CommandOutput {
+        session: String,
+        run: String,
+        version: i64,
+        operation: String,
+        cursor: Option<output::Cursor>,
     },
     Cancel {
         session: String,
@@ -340,6 +350,9 @@ pub(crate) enum OwnerCommand {
 struct Job {
     argv: Vec<String>,
     timeout: u32,
+    // Keep the fingerprint of existing blocking commands identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stream: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant: Option<String>,
 }
@@ -369,6 +382,7 @@ enum WorkerRequest {
 }
 
 struct Worker {
+    streams: Mutex<HashMap<String, output::Stream>>,
     slot: Mutex<Option<Slot>>,
     window: Option<Arc<window::Link>>,
     child: Mutex<Child>,
@@ -403,6 +417,7 @@ impl Worker {
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self {
+            streams: Mutex::new(HashMap::new()),
             slot: Mutex::new(Some(slot)),
             window,
             child: Mutex::new(child),
@@ -531,7 +546,8 @@ fn worker(id: &str) -> Result<()> {
                 .collect::<String>()
         ));
     }
-    let mut output = io::stdout().lock();
+    // During a streaming job the guest reader thread also writes to this pipe.
+    let mut output = io::stdout();
     timing.mark("guest_command_ready");
     timing.finish(&dir);
     send(&mut output, &json!({"ready":true,"park_error":machine.park_error}))?;
@@ -558,10 +574,15 @@ fn worker(id: &str) -> Result<()> {
                         ],
                     );
                 }
+                let destination = if job.stream {
+                    super::CommandOutput::WorkerPipe
+                } else {
+                    super::CommandOutput::Capture
+                };
                 let result = machine.execute_cancelable(
                     job.argv.join("\0").into_bytes(),
                     Duration::from_secs(job.timeout.into()),
-                    true,
+                    destination,
                     Some(&flag),
                 );
                 if let Some(endpoint) = &network {
@@ -973,6 +994,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
         }
         Request::Exec {
             network_grant,
+            stream,
             session,
             run,
             version,
@@ -983,12 +1005,17 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             let job = Job {
                 argv,
                 timeout,
+                stream,
                 grant: network_grant,
             };
             validate_job(&job)?;
             name(&operation)?;
             let s = b.db.authorized(client, &session, &run)?;
             execute(shared, b, s, &operation, version, job, false)
+        }
+        Request::CommandOutput { session, run, version, operation, cursor } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            output::page(&b, &s, version, &operation, cursor)
         }
         Request::Cancel {
             session,
@@ -1066,11 +1093,14 @@ fn graphical(b: &Broker, id: &str) -> Result<Arc<window::Link>> {
         .ok_or_else(|| "This workspace has no managed window.".into())
 }
 fn fence_changed(b: &mut Broker, s: &Session) -> Result<()> {
-    if !s.policy.browser {
-        return Ok(());
-    }
     let current = b.db.get(&s.session)?;
     if current.version == s.version {
+        return Ok(());
+    }
+    if let Some(worker) = b.workers.get(&s.session) {
+        worker.streams.lock().unwrap().clear();
+    }
+    if !s.policy.browser {
         return Ok(());
     }
     let owner = match current.owner.as_str() {
@@ -1171,6 +1201,9 @@ fn execute(
     let fingerprint =
         digest(&serde_json::to_vec(&(actor, &job, version)).map_err(|e| e.to_string())?);
     if let Some(reply) = b.db.replay(&s, op, &fingerprint)? {
+        if job.stream {
+            return output::replay(&s, version, op, &reply);
+        }
         return Ok(reply);
     }
     s.admit(actor, version)?;
@@ -1192,23 +1225,36 @@ fn execute(
     if human {
         b.db.invalidate_offer(&s.session)?;
     }
+    let stream = job.stream.then(|| output::Stream::new(version)).transpose()?;
     b.db.begin(&s.session, op, &fingerprint)?;
     let submit = worker.issue(&WorkerRequest::Execute {
         operation: op.to_owned(),
         job,
         network,
     });
+    if let Some(stream) = stream {
+        return output::start(shared, b, worker, &s.session, op, stream, submit);
+    }
     drop(b);
     let result = submit.and_then(|_| worker.receive());
-    let mut b = shared.lock().unwrap();
-    let current = b.db.get(&s.session)?;
+    finish_command(&mut shared.lock().unwrap(), &s.session, op, result, human)
+}
+
+fn finish_command(
+    b: &mut Broker,
+    session: &str,
+    op: &str,
+    result: Result<Value>,
+    human: bool,
+) -> Result<Value> {
+    let current = b.db.get(session)?;
     if current.expires <= now() || current.phase != "ready" {
         return Err("Workspace access ended before the result was delivered.".into());
     }
-    match result {
-        Ok(reply) => b.db.finish(&s.session, op, reply, human),
+    match result.and_then(|reply| b.db.finish(session, op, reply, human)) {
+        Ok(reply) => Ok(reply),
         Err(e) => {
-            lost(&mut b, &s.session, &e)?;
+            lost(b, session, &e)?;
             Err(format!("Operation outcome unknown: {e}"))
         }
     }
@@ -1510,6 +1556,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                     include_str!("../../guest/sandbox/export_project.py").into(),
                 ],
                 timeout: 30.min(current.policy.max_command_seconds),
+                stream: false,
                 grant: None,
             };
             let captured = execute(shared, b, current, &operation, version, job, true)?;
@@ -1623,6 +1670,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             let job = Job {
                 argv,
                 timeout,
+                stream: false,
                 grant: None,
             };
             validate_job(&job)?;

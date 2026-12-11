@@ -26,6 +26,13 @@ class Lease(Workspace):
     version: Annotated[int, Field(ge=1)]
 
 
+class OutputCursor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stream: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    stdout: Annotated[int, Field(ge=0)]
+    stderr: Annotated[int, Field(ge=0)]
+
+
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 
 
@@ -79,11 +86,14 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
             raise ValueError("This workspace belongs to another conversation or project.")
         return result
 
-    async def execute(ctx, lease, operation, argv, timeout, network_grant=None):
+    async def execute(ctx, lease, operation, argv, timeout, network_grant=None, stream=False):
         state = (await checked(ctx, lease))["workspace"]
         if timeout is None:
             timeout = min(60, state["policy"]["max_command_seconds"])
-        return await rpc("exec", **lease.model_dump(), operation=operation, argv=argv,
+        fields = lease.model_dump()
+        if stream:
+            fields["stream"] = True
+        return await rpc("exec", **fields, operation=operation, argv=argv,
                          timeout=timeout, network_grant=network_grant, cancel_on_interrupt=True)
 
     @app.tool(structured_output=True)
@@ -170,14 +180,24 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         lease: Lease, operation: Identifier, argv: list[str], ctx: Context,
         timeout: Annotated[int, Field(ge=1, le=600)] | None = None,
         network_grant: str | None = None,
+        stream: bool = False,
     ) -> dict[str, Any]:
-        """Run argv inside the retained guest. Reuse operation and identical arguments to recover its result. Use the current agent control version. Cancellation stops this command and keeps the workspace."""
-        result = await execute(ctx, lease, operation, argv, timeout, network_grant)
+        """Run argv in the retained guest. Set stream=true to start a long command and use workspace_command_output until done. Reuse the same operation and identical arguments to recover status. Cancel with cancel_workspace_command."""
+        result = await execute(ctx, lease, operation, argv, timeout, network_grant, stream)
         for stream in ("stdout", "stderr"):
             if len(result.get(stream, "")) > 8192:
                 result[stream] = result[stream][:8192]
                 result[stream + "_truncated"] = True
         return result
+
+    @app.tool(structured_output=True)
+    async def workspace_command_output(
+        lease: Lease, operation: Identifier, ctx: Context, cursor: OutputCursor | None = None,
+    ) -> dict[str, Any]:
+        """Read a streamed command's stdout and stderr. Omit cursor for the first page, then pass next_cursor after consuming each page. Continue until done, including after exit. Reconnect with the same operation and lease. Control changes close the stream."""
+        await checked(ctx, lease)
+        return await rpc("command_output", **lease.model_dump(), operation=operation,
+                         cursor=cursor.model_dump() if cursor else None)
 
     @app.tool(structured_output=True)
     async def cancel_workspace_command(lease: Lease, operation: Identifier, ctx: Context) -> dict[str, Any]:

@@ -140,6 +140,22 @@ class DeskVMSandbox(BaseSandbox):
     def status(self, after=0):
         return self.client.call("reconnect", **self._scope, after=after)
 
+    def start_command(self, operation, argv, *, timeout=None, network_grant=None):
+        """Start a streamed command. Retain the operation ID across reconnects."""
+        return self.client.call("exec", **self._scope, version=self._version,
+                                operation=operation, argv=argv, stream=True,
+                                timeout=self._default_timeout if timeout is None else timeout,
+                                network_grant=network_grant)
+
+    def command_output(self, operation, cursor=None):
+        """Read both streams. Save next_cursor after consumption and continue until done."""
+        return self.client.call("command_output", **self._scope, version=self._version,
+                                operation=operation, cursor=cursor)
+
+    def cancel_command(self, operation):
+        """Stop one operation and keep the workspace available."""
+        return self.client.call("cancel", **self._scope, version=self._version, operation=operation)
+
     def report_task(self, revision, state, summary="", review_revision=None):
         """Send a run-scoped task update. A new review uses its report revision as its notice ID."""
         return self.client.call("report_task", **self._scope, version=self._version,

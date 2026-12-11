@@ -60,6 +60,8 @@ The local comparison UI now reviews two existing independent copies against thei
 
 **Native delegation is now available in the local preview.** Activity’s **New copies…** creates one or two human-controlled copies from a connection’s approved project baseline and policy. **Try on a copy…** preserves the source and shows its inherited deadline, network scope and command limits. Initial client workspace access is denied. **Offer to harness…** binds the selected connection, project, exact chat and control version; MCP or Deep Agents must explicitly accept before control is granted. Two acknowledged input fences precede the durable grant. Human commands/input cancel pending offers, and acceptance replay never re-grants control. Current files and browser state become available on acceptance, as the native consent explains. Revoking the selected connection ends its unadopted copies too. Native controls, two chats, held input, crash/retry and competing owner actions passed the isolated real-VM fixture.
 
+**Follow a running command.** Retained MCP, Deep Agents and the structured CLI can stream separate stdout and stderr pages. Resume from a saved cursor after a client disconnect, or cancel the operation while keeping the VM available. A human takeover closes the old stream. [Usage and limits](docs/GUIDE.md#follow-a-long-command)
+
 ### Holes to close before calling it a sandbox
 
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch

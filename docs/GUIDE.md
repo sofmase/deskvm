@@ -299,6 +299,34 @@ A person opens **Agent workspaces** in the Library or chooses a request from the
 
 **Ended access and cleanup are separate.** Session status includes `cleanup_pending`. After End, release, expiry or revocation, a surviving worker or filesystem error can delay disk deletion. Activity shows **VM retirement or disk cleanup pending** while the broker retries. A successful End does not promise immediate capacity release. Workers keep their VM/RAM reservations until they exit. An upgrade from a build without per-workspace locks can defer legacy cleanup until this library's entire agent VM pool is idle. Saved project results keep their separate owner-selected retention.
 
+### Follow a long command
+
+Set `stream=true` on `execute_in_workspace` to return as soon as the Library accepts a command. Use the same lease and operation ID with `workspace_command_output`. The first call omits the cursor. Consume both `stdout` and `stderr`, then save the returned `next_cursor` with the lease and operation. Pass that cursor on the next read. An empty page with `done=false` means the command may still be running. Wait briefly before polling again. An exited command can have several pages left. Read through `done=true` and check `outcome` and `exit_code`. Cancellation before admission returns `canceled` immediately.
+
+The structured CLI uses `exec` with `"stream":true`, followed by `command_output` with the same `session`, `run`, `version`, `operation` and optional `cursor`. Use `cancel` or MCP’s `cancel_workspace_command` to stop a managed job. The Deep Agents backend exposes the same controls.
+
+```python
+import sys
+import time
+
+operation = "build-42"
+start = workspace.start_command(operation, ["sh", "-c", "echo building && sleep 2 && echo done"])
+if start["outcome"] in ("pending", "exited"):
+    cursor = None
+    while True:
+        page = workspace.command_output(operation, cursor)
+        print(page["stdout"], end="", flush=True)
+        print(page["stderr"], end="", file=sys.stderr, flush=True)
+        cursor = page["next_cursor"]
+        if page["done"]:
+            print(page["outcome"], page["exit_code"])
+            break
+        if not page["stdout"] and not page["stderr"]:
+            time.sleep(0.25)
+```
+
+Each page reads up to 8 KiB of source bytes per channel, preserving split UTF-8 characters. The guest’s 16 MiB combined output limit and the existing journal quota apply. An MCP restart can resume reading from the last consumed cursor while the Library and original control lease remain active. Repeating the start with the same operation, arguments, timeout and streaming mode retrieves status without rerunning the command. A takeover, changed lease, expiry, End, revocation or VM loss closes the stream. Private human commands have no stream. After an interruption, use `workspace_status` and check the original operation. An unknown outcome requires inspection before starting new work.
+
 ### Park and resume the same workspace
 
 In the local development preview, **Park workspace** saves an idle offline VM and
