@@ -71,6 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
+- Codex · main · Separate run and help deadlines, owner retention controls and expiry acceptance · 2026-12-12.
 - Codex · main · Combined personal Mac apps, Library, README and skill installer · 2026-12-12 · Public promotion pending.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
@@ -211,6 +212,12 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Scoped formatting** uses rustfmt on the files being changed. Running it across this legacy tree produces unrelated formatting churn.
 
 - A VZ restore failure can leave a damaged backend. Release the failed VM and its view on the main queue. Calling stop on a failed restore produced a macOS virtualization service crash on this test host.
+
+- Check the running Dock tile after a full DeskVM exit. Directly spawning deskvm from
+  a pinned stub can leave the manager owning the guest tile and add a second tile for
+  the presenter. Start the exact host .app via Launch Services instead. After a cold
+  launch verify one guest tile, an independent manager and activation of the app
+  window by clicking the already-running tile. Spotlight metadata alone is insufficient.
 
 - Keep Mac app identity tied to the machine identifier, never to the editable VM name.
   An app may be unhidden well before AppKit makes its window key. Match private IPC replies
@@ -414,6 +421,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `in progress (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.
 - `done locally (2026-12-12)` Interrupted restore, clone cleanup, mount interruption and unsupported recovery volumes.
 - `done locally (2026-12-12)` Live and recovered patch Save and Cancel in the integrated Library.
 - `done locally (2026-12-12)` Personal VM recovery dialog, matched-copy preservation and explicit boot after failure.
@@ -485,7 +493,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-11)` **Compare workspace copies in Activity**: compare compatible human-controlled copies, inspect separate patches and prior harness outcomes, preserve successful captures and reject stale results. Native dialogs, capture races and owner-API export passed; save-chooser acceptance/cancellation remains an unlocked-host check. Native creation/adoption and shared resource queues are implemented separately; durable owner reviews now support consecutive comparison; resumable offline parking is implemented separately.
 - `done (2026-12-11)` **Connect a harness from Activity**: native Git-root and file review, policy limits, private key creation, chat-bound adapter settings, connection recovery and scoped revocation. The native fixture exercised real MCP and Deep Agents defaults under short limits. Actual chooser navigation remains an acceptance check.
 - `done (2026-12-11)` **MCP upload cancellation during takeover**: real MCP cancellation stops a delayed chunk; the native broker rejects delayed cleanup after human takeover, preserves human edits, and still rejects the obsolete lease after handback. A fresh upload and VM teardown succeed.
-- `done locally (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
+- `done (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
@@ -670,6 +678,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- **2026-12-12, Dev 25 integration** (Codex). Brought public main `33f8310` and the cold Dock launch fix into the local preview after `eeeb463`. Resolved only project-note overlaps. All 74 release-mode Rust tests passed on the merge. The public tag covers personal Mac apps. The combined build remains local.
+
 - **2026-12-12, native patch recovery** (Codex, app `48a7d82`, storage fixture `14f3806`). The integrated Library and real macOS Save panels passed live review and interrupted recovery. Cancel left no export, both Save operations wrote the exact same 219-byte patch, the disk hash was unchanged and the host project never received the edit. Generated artifacts retired. This was automated input, with no third-party chat click.
 
 - **2026-12-12, recovery fault coverage** (Codex, app `48a7d82`). All eight lifecycle groups passed, including rejection of a complete-looking disk from a real interrupted restore. The storage fixture passed reconstructed restart states on each side of clone creation, an actual clone permission failure, FAT rejection, an interruption after ext4 mount verification and exact export on a clean retry. Original hashes, no partial review and capacity cleanup passed. The kernel clone call itself was not interrupted.
@@ -683,6 +693,16 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - **2026-12-12, combined Mac apps and agent workspaces** (Codex). Merged personal app identities and persistent shortcuts from `ec504b7` with the Library and portable skill at `5ea9da4`. The integration fixture passed 71 Rust tests and native handoff. The included CLI passed the four-target installer matrix, an interrupted install and retry, preservation of offline local edits and repeat installation into an isolated account.
 
 ### 2026-12-12
+- **Dev 25 release scope** (Codex, `739b44a`, `b9d45e1`, acceptance notes `d4d78a2`).
+  This Apple silicon development build adds personal Mac apps to Dev 24. The separate
+  local integration build used for compatibility testing is excluded from the release.
+- **Cold Dock launch** (Codex, `b9d45e1`). Tested Keep in Dock, relaunch, live
+  Spotlight search and Return using a temporary Firefox shortcut in Applications
+  and the combined build. Reproduced and fixed duplicate guest tiles and incorrect
+  focus after a full manager exit. Rechecked cold resume, native tile count and
+  repeated click focus. Standalone 28 and integrated 72 Rust tests passed. Raycast
+  Search Files opened the app. Its root search did not list the new shortcut.
+  Full host reboot remains untested.
 - **Personal Mac apps** (Codex, `739b44a`). Added per-machine Mac presenters, optional
   Dock and Spotlight launchers, badged icons, custom names, Mac shortcuts and idle suspend.
   Tested on Apple silicon in a scratch library. The standalone suite passed 27 tests.
@@ -691,9 +711,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Cmd-Tab between two guest apps and to Safari. Verified Firefox, Dolphin, Chrome, foot,
   Thunar, a canceled GTK save dialog, repeated opens, restart, suspended launch, renamed
   machine, desktop round trip, presenter recovery and actual ten-minute idle suspend.
-  Spotlight's importer recognized the generated bundle. Physical Dock pinning, a live
-  Spotlight search, full Mac reboot and legacy v1 guest behavior remain unverified.
-  Local ad-hoc builds only. Keep the unpublished workspace branch out of public artifacts.
+  Spotlight's importer recognized the generated bundle. See the cold Dock launch entry
+  above for live pinning and search results. Full Mac reboot and legacy v1 guest
+  behavior remain unverified.
 
 ### 2026-12-11
 
