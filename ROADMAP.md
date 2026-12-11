@@ -87,7 +87,7 @@ useful result, including preparation and policy activation.
    VM and shows which agent or person holds control. After the person finishes, the harness
    continues the same conversation against the same VM. Start with one local Deep Agents
    client. A guest-hosted agent CLI is an optional compatibility path. Personal VMs keep
-   their own entry points. [LangChain sandbox backends](https://docs.langchain.com/oss/python/deepagents/sandboxes)
+   their own entry points. Disposable calls also appear in Activity. Each has a host-issued invocation ID, a caller derived from pairing, and an optional chat reference supplied by the harness. The owner can stop a single invocation. [LangChain sandbox backends](https://docs.langchain.com/oss/python/deepagents/sandboxes)
 2. **Network as the boundary**: an allowlist for guest traffic (GitHub, package
    registries), fail-closed; a log of every connection the sandbox made; **ask to allow**: a new
    domain raises a Mac notification with Allow once / Always / Deny.

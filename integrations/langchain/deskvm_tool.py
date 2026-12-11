@@ -8,9 +8,13 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
 
 
-def make_run_in_vm(deskvm: Path):
+def make_run_in_vm(deskvm: Path, *, client_key: Path | None = None, conversation: str | None = None):
     """Configure the trusted DeskVM executable once when the harness starts."""
     executable = deskvm.resolve(strict=True)
+
+    if conversation is not None and client_key is None:
+        raise ValueError("Conversation attribution requires a paired client key.")
+    key = client_key.resolve(strict=True) if client_key is not None else None
 
     @tool
     def run_in_vm(argv: list[str], tool_call_id: Annotated[str, InjectedToolCallId],
@@ -20,8 +24,13 @@ def make_run_in_vm(deskvm: Path):
             raise ValueError("Pass the program and each argument as a separate string.")
         if not 1 <= timeout <= 600:
             raise ValueError("Timeout must be between 1 and 600 seconds.")
+        scope = []
+        if key is not None:
+            scope.extend(["--client-key", str(key), "--call-id", tool_call_id])
+            if conversation is not None:
+                scope.extend(["--conversation", conversation])
         completed = subprocess.run(
-            [executable, "sandbox", "run", "--json", "--timeout", str(timeout), "--", *argv],
+            [executable, "sandbox", "run", "--json", *scope, "--timeout", str(timeout), "--", *argv],
             stdin=subprocess.DEVNULL, capture_output=True, check=False,
         )
         try:

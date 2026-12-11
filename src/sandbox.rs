@@ -3,6 +3,7 @@ mod browser;
 mod policy;
 pub(super) mod projects;
 use policy::WorkspacePolicy;
+use sessions::disposable;
 pub(super) mod sessions;
 use super::*;
 use objc2_foundation::{NSDate, NSRunLoop};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 const PORT: u32 = 7101;
 const MAX_REQUEST: usize = 128 * 1024;
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
-const HELP: &str = "usage: deskvm sandbox run [--json] [--cancel-on-stdin-close] [--timeout SECONDS] -- PROGRAM [ARG ...]";
+const HELP: &str = "usage: deskvm sandbox run [--json] [--cancel-on-stdin-close] [--client-key FILE [--conversation ID] [--call-id ID]] [--timeout SECONDS] -- PROGRAM [ARG ...]";
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn interrupted(_: libc::c_int) {
@@ -25,11 +26,29 @@ extern "C" fn interrupted(_: libc::c_int) {
 }
 
 struct Slot {
+    index: u8,
     dir: PathBuf,
     lock: File,
 }
 
 impl Slot {
+    fn try_lock(path: &Path, create: bool) -> Result<Option<File>, String> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(file));
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(e.to_string())
+        }
+    }
     fn acquire(root: &Path) -> Result<Self, String> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -37,19 +56,9 @@ impl Slot {
             .create(root)
             .map_err(|e| e.to_string())?;
         for n in 0..2 {
-            let lock = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(root.join(format!("slot-{n}.lock")))
-                .map_err(|e| e.to_string())?;
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::WouldBlock {
-                    continue;
-                }
-                return Err(e.to_string());
-            }
+            let Some(lock) = Self::try_lock(&root.join(format!("slot-{n}.lock")), true)? else {
+                continue;
+            };
             let dir = root.join(format!("run-{n}"));
             // The previous process released its lock or exited. Reclaim its disposable disk.
             match fs::remove_dir_all(&dir) {
@@ -61,7 +70,11 @@ impl Slot {
                 .mode(0o700)
                 .create(&dir)
                 .map_err(|e| e.to_string())?;
-            return Ok(Self { dir, lock });
+            return Ok(Self {
+                index: n,
+                dir,
+                lock,
+            });
         }
         Err("Both disposable workspaces are busy. Retry after a run finishes.".into())
     }
@@ -382,6 +395,29 @@ struct Machine {
     _isolated_peer: UnixDatagram,
 }
 
+// A VZ lifecycle transition must settle even if the caller cancels. The owner can
+// then stop a VM that finished starting before reporting its terminal outcome.
+fn wait_for_vm_transition(
+    ack: &mpsc::Receiver<Option<String>>,
+    timeout: Duration,
+    operation: &str,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match ack.try_recv() {
+            Ok(Some(error)) => return Err(error),
+            Ok(None) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(format!("VM {operation} channel closed"));
+            }
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.025));
+            }
+            _ => return Err(format!("VM {operation} timed out")),
+        }
+    }
+}
+
 impl Machine {
     fn boot(dir: &Path, mac: &str, policy: &WorkspacePolicy) -> Result<Self, String> {
         let (conf, isolated_peer) = configuration(dir, mac, policy)?;
@@ -393,10 +429,7 @@ impl Machine {
             let _ = tx.send(err);
         });
         unsafe { vm.startWithCompletionHandler(&started) };
-        let boot_deadline = Instant::now() + Duration::from_secs(90);
-        if let Some(e) = wait(&rx, boot_deadline)? {
-            return Err(e);
-        }
+        wait_for_vm_transition(&rx, Duration::from_secs(90), "start")?;
         let devices = unsafe { vm.socketDevices() };
         let device = devices
             .firstObject()
@@ -495,10 +528,7 @@ impl Machine {
                 closed.send(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
         });
         unsafe { self.vm.stopWithCompletionHandler(&handler) };
-        if let Some(error) = wait(&ack, Instant::now() + Duration::from_secs(5))? {
-            return Err(error);
-        }
-        Ok(())
+        wait_for_vm_transition(&ack, Duration::from_secs(5), "stop")
     }
 }
 
@@ -513,10 +543,19 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     let mut timeout = 60;
     let mut capture = false;
     let mut cancel_on_close = false;
+    let mut context = disposable::Context::default();
     while let Some(option) = options.next() {
         match option.as_str() {
             "--json" => capture = true,
             "--cancel-on-stdin-close" => cancel_on_close = true,
+            "--client-key" | "--conversation" | "--call-id" => {
+                let value = options.next().ok_or(HELP)?.as_str();
+                match option.as_str() {
+                    "--client-key" => context.key_file = Some(value),
+                    "--conversation" => context.conversation = Some(value),
+                    _ => context.call_id = Some(value),
+                }
+            }
             "--timeout" => {
                 timeout = options
                     .next()
@@ -551,7 +590,13 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let invocation = format!("{:032x}", u128::from_be_bytes(random));
-    let result = execute(request, Duration::from_secs(timeout), capture);
+    let result = execute(
+        request,
+        Duration::from_secs(timeout),
+        capture,
+        &invocation,
+        context,
+    );
     if !capture {
         return result.map(|guest| guest.code);
     }
@@ -574,14 +619,33 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     Ok(status)
 }
 
-fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestResult, String> {
-    let root = vms_root();
-    let slot = Slot::acquire(&root.join(".sandboxes"))?;
-    let policy = WorkspacePolicy::default();
-    let mac = prepare(&slot.dir, None, &policy, false)?;
-    let machine = Machine::boot(&slot.dir, &mac, &policy)?;
-    let result = machine.execute(request, timeout, capture);
-    machine.stop()?;
+fn execute(
+    request: Vec<u8>,
+    timeout: Duration,
+    capture: bool,
+    id: &str,
+    context: disposable::Context<'_>,
+) -> Result<GuestResult, String> {
+    let slot = Slot::acquire(&vms_root().join(".sandboxes"))?;
+    let call = disposable::Recording::begin(id, &slot, context, timeout)?;
+    let result = (|| {
+        let _watch = call.watch()?;
+        let policy = &call.policy;
+        let mac = prepare(&slot.dir, None, policy, false)?;
+        if INTERRUPTED.load(Ordering::Acquire) {
+            return Err("canceled".into());
+        }
+        let machine = Machine::boot(&slot.dir, &mac, policy)?;
+        let result = if INTERRUPTED.load(Ordering::Acquire) {
+            Err("canceled".into())
+        } else {
+            call.running()
+                .and_then(|_| machine.execute(request, timeout, capture))
+        };
+        machine.stop()?;
+        result
+    })();
+    call.finish(&result)?;
     result
 }
 

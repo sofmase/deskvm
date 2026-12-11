@@ -96,13 +96,13 @@ impl Manager {
             .iter()
             .map(|name| (name.clone(), self.state_text(name)))
             .collect::<Vec<_>>();
-        let (mut sessions, error) = match sessions::activity() {
-            Ok(s) => (s, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (mut sessions, calls, error) = match sessions::activity_snapshot() {
+            Ok((sessions, calls)) => (sessions, calls, None),
+            Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
         sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
-        let signature =
-            serde_json::to_string(&(&sessions, &personal, &error, w as i64)).unwrap_or_default();
+        let signature = serde_json::to_string(&(&sessions, &calls, &personal, &error, w as i64))
+            .unwrap_or_default();
         if signature == panel.signature {
             return;
         }
@@ -111,12 +111,13 @@ impl Manager {
             view.removeFromSuperview();
         }
         panel.actions.clear();
+        let content = panel.content.clone();
         let text =
             |value: &str, size: f64, bold: bool, secondary: bool, x: f64, y: f64, width: f64| {
                 let field = label(value, size, bold, secondary, self.mtm());
                 field.setFrame(rect(x, y, width, 23.0));
                 field.setToolTip(Some(&ns(value)));
-                panel.content.addSubview(&field);
+                content.addSubview(&field);
             };
         let mut y = 18.0;
         if !personal.is_empty() {
@@ -137,6 +138,7 @@ impl Manager {
             }
             y += 14.0;
         }
+        y = self.render_disposable_calls(panel, &calls, true, w, y);
         let mut project = String::new();
         for s in sessions {
             if project != s.project {
@@ -317,10 +319,11 @@ impl Manager {
             }
             y += 12.0;
         }
+        y = self.render_disposable_calls(panel, &calls, false, w, y);
         if let Some(e) = error {
             text(&e, 13.0, false, true, 20.0, y, w - 40.0);
             y += 30.0;
-        } else if project.is_empty() {
+        } else if project.is_empty() && calls.is_empty() {
             text(
                 "No agent workspaces yet",
                 14.0,
@@ -333,6 +336,95 @@ impl Manager {
             y += 30.0;
         }
         panel.content.setFrameSize(NSSize::new(w, y.max(80.0)));
+    }
+
+    fn render_disposable_calls(
+        &self,
+        panel: &mut ActivityWindow,
+        calls: &[sessions::disposable::Call],
+        live: bool,
+        w: f64,
+        mut y: f64,
+    ) -> f64 {
+        let mut rows = calls
+            .iter()
+            .filter(|call| call.finished.is_none() == live)
+            .peekable();
+        if rows.peek().is_none() {
+            return y;
+        }
+        let text =
+            |value: &str, tooltip: &str, x: f64, y: f64, width: f64, size: f64, bold: bool| {
+                let field = label(value, size, bold, !bold, self.mtm());
+                field.setFrame(rect(x, y, width, 22.0));
+                field.setToolTip(Some(&ns(tooltip)));
+                panel.content.addSubview(&field);
+            };
+        let title = if live {
+            "Running disposable calls"
+        } else {
+            "Recent disposable calls"
+        };
+        text(title, title, 20.0, y, w - 40.0, 17.0, true);
+        y += 29.0;
+        let dates = objc2_foundation::NSDateFormatter::new();
+        dates.setDateFormat(Some(&ns("dd MMM yyyy, HH:mm:ss")));
+        for call in rows {
+            let mut caller = match (&call.label, &call.client) {
+                (Some(label), Some(id)) => format!("{label} ({})", &id[..8]),
+                _ => "Unpaired local caller".into(),
+            };
+            if let Some(chat) = &call.conversation {
+                caller.push_str(&format!("  ·  {chat}"));
+            }
+            text(
+                &caller,
+                &caller,
+                29.0,
+                y,
+                w - if live { 130.0 } else { 60.0 },
+                14.0,
+                true,
+            );
+            if live {
+                let btn = make_button("Stop", sel!(workspaceAction:), self, self.mtm());
+                btn.setTag(panel.actions.add((
+                    call.invocation_id.clone(),
+                    0,
+                    "stop_disposable",
+                    None,
+                )));
+                btn.setEnabled(!call.stop_requested);
+                btn.setFrame(rect(w - 90.0, y, 68.0, 25.0));
+                panel.content.addSubview(&btn);
+            }
+            y += 23.0;
+            let status = match call.state.as_str() {
+                "starting" | "running" if call.stop_requested => "Stopping".into(),
+                "starting" => "Starting VM".into(),
+                "running" => "VM running".into(),
+                "exited" => format!("Exited {}", call.exit_code.unwrap_or_default()),
+                "timed_out" => "Timed out".into(),
+                "canceled" => "Canceled".into(),
+                "interrupted" => "Interrupted".into(),
+                _ => "Runtime error".into(),
+            };
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSince1970(
+                call.finished.unwrap_or(call.started) as f64,
+            );
+            let time = dates.stringFromDate(&date);
+            let detail = format!(
+                "{status}  ·  Offline  ·  {time}  ·  VM call {}",
+                &call.invocation_id[..8]
+            );
+            let mut tooltip = format!("{detail}\nInvocation {}", call.invocation_id);
+            if let Some(id) = &call.call_id {
+                tooltip.push_str(&format!("\nHarness call {id}"));
+            }
+            text(&detail, &tooltip, 29.0, y, w - 60.0, 12.0, false);
+            y += 33.0;
+        }
+        y + 7.0
     }
 
     fn act_on_workspace(&self, tag: usize) {
@@ -376,6 +468,9 @@ impl Manager {
                     decision: action.into(),
                 }
             }
+            "stop_disposable" => OwnerCommand::StopDisposable {
+                invocation_id: session,
+            },
             "review" => OwnerCommand::Review { session, version },
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {

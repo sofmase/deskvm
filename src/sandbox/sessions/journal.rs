@@ -109,7 +109,23 @@ impl Journal {
     pub(super) fn open(dir: &Path) -> Result<Self> {
         let db = Connection::open(dir.join("workspaces.sqlite")).msg()?;
         db.busy_timeout(Duration::from_secs(5)).msg()?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+        // Two first-time connections can both hold a read lock during the WAL upgrade.
+        // SQLite may return BUSY immediately in that case, even with busy_timeout set.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)) {
+                Ok(mode) if mode == "wal" => break,
+                Ok(mode) => return Err(format!("Workspace journal requires WAL, got {mode}.")),
+                Err(error)
+                    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(15))
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY,label TEXT NOT NULL,project TEXT NOT NULL,key_digest TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,run TEXT UNIQUE NOT NULL,client TEXT NOT NULL REFERENCES clients(id),
            request_id TEXT NOT NULL,conversation TEXT NOT NULL,project TEXT NOT NULL,ttl INTEGER NOT NULL,expires INTEGER NOT NULL,
@@ -123,8 +139,13 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS policies(client TEXT PRIMARY KEY REFERENCES clients(id),config TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS network_profiles(session TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS grants(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,host TEXT NOT NULL,operation TEXT NOT NULL,version INTEGER NOT NULL,expires INTEGER NOT NULL,seconds INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(session,id));
+        CREATE TABLE IF NOT EXISTS disposable_calls(
+            id TEXT PRIMARY KEY, slot INTEGER NOT NULL CHECK(slot IN (0,1)), client TEXT REFERENCES clients(id),
+            conversation TEXT, call_id TEXT, started INTEGER NOT NULL, finished INTEGER,
+            state TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0, exit_code INTEGER);
+        CREATE INDEX IF NOT EXISTS disposable_live ON disposable_calls(finished,started);
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
-        CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);").msg()?;
+        CREATE INDEX IF NOT EXISTS by_session ON events(session,seq); COMMIT;").msg()?;
         Ok(Self(db))
     }
     pub(super) fn pair(
@@ -184,6 +205,11 @@ impl Journal {
         if found == 0 {
             return Err("Unknown client.".into());
         }
+        tx.execute(
+            "UPDATE disposable_calls SET stop_requested=1 WHERE client=? AND finished IS NULL",
+            [client],
+        )
+        .msg()?;
         let ids = {
             let mut q = tx
                 .prepare(
@@ -581,6 +607,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_first_open_creates_one_usable_journal() {
+        for _ in 0..8 {
+            let path = std::env::temp_dir().join(unique().unwrap());
+            fs::create_dir(&path).unwrap();
+            let barrier = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let db = Journal::open(&path).unwrap();
+                        assert!(db.activity().unwrap().is_empty());
+                    });
+                }
+            });
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
     fn restart_preserves_finished_results_and_marks_interrupted_operations_unknown() {
         let path = std::env::temp_dir().join(unique().unwrap());
         fs::create_dir(&path).unwrap();
@@ -632,5 +677,6 @@ mod tests {
     }
 }
 
+pub(crate) mod disposable;
 mod network;
 pub(crate) use network::Grant;

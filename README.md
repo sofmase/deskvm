@@ -247,6 +247,18 @@ Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.
 
 The server offers `run_in_vm(argv, timeout)` to the local process that launches it. This stdio setup needs no listener or pairing key. Guest VMs boot offline and have no shared Mac directories. The calling harness receives the output and may pass it to its model provider. Ask the harness “What does `uname -sm` print on ARM Linux?” It receives an invocation ID, stdout, stderr and a guest exit status or a runtime error. It can cancel an active call. If the MCP server exits unexpectedly, DeskVM detects the closed control pipe and stops the disposable VM. Each output stream is capped at 8,192 characters in the MCP reply, with a truncation flag. Each call gets a fresh offline VM. For work that needs the same files or a human handoff across turns, choose a retained workspace before the first command.
 
+**See which harness started a VM.** Open Workspace Activity. A disposable call shows the paired installation when authenticated, its optional chat reference, a host-issued invocation ID, start or finish time, and guest exit status. Hover over the detail line for the full invocation and harness call ID. **Stop** targets that invocation. DeskVM keeps the latest 100 completed calls. The history contains identifiers and outcomes. Command arguments and output stay out of the journal. Use opaque conversation and call IDs.
+
+For named calls, pair the installed harness once and configure its adapter with the key file. Unpaired calls appear as **Unpaired local caller**. The Mac derives the caller identity from the key. A harness supplies the conversation reference. Two harnesses may use the same display name and call IDs.
+
+```sh
+deskvm workspace pair "Build agent" demo ./build-agent.key
+python deskvm_mcp.py --binary /path/to/deskvm --client-key ./build-agent.key --conversation build-chat
+```
+
+A shared MCP server accepts a per-request conversation reference in `_meta["io.deskvm/conversation"]`. LangChain callers can use `make_run_in_vm(binary, client_key=key, conversation=chat)`. The model-facing schema remains `argv` and `timeout`. A paired disposable VM honors the client's CPU, RAM, workspace write, command timeout and lifetime limits. It starts offline with an empty workspace. Revoking its key stops live calls for that client. The local owner API accepts `{"action":"activity","include_disposable":true}` to return both workspaces and disposable calls. Its existing `{"action":"activity"}` response stays a list of retained sessions.
+
+
 ### Keep a workspace for an external harness
 
 Open the DeskVM library on the Mac. Pair a trusted local harness with a project name. The command creates a new owner-readable key file. Keep its path in the harness configuration.

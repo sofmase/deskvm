@@ -24,6 +24,7 @@ mod journal;
 pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
+pub(crate) use journal::disposable;
 type Result<T> = std::result::Result<T, String>;
 const REQUEST_LIMIT: usize = 1024 * 1024;
 const REPLY_LIMIT: usize = 104 * 1024 * 1024;
@@ -179,7 +180,13 @@ pub(crate) enum OwnerCommand {
         event: window::Input,
     },
 
-    Activity,
+    Activity {
+        #[serde(default)]
+        include_disposable: bool,
+    },
+    StopDisposable {
+        invocation_id: String,
+    },
     NetworkDecision {
         session: String,
         version: i64,
@@ -925,6 +932,14 @@ pub(crate) fn activity() -> Result<Vec<Session>> {
         .db
         .activity()
 }
+pub(crate) fn activity_snapshot() -> Result<(Vec<Session>, Vec<disposable::Call>)> {
+    let b = SERVICE
+        .get()
+        .ok_or("Workspace service unavailable.")?
+        .lock()
+        .unwrap();
+    Ok((b.db.activity()?, b.db.calls()?))
+}
 pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
     owner(
         SERVICE.get().ok_or("Workspace service unavailable.")?,
@@ -953,7 +968,18 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             let s = b.db.get(&session)?;
             input_window(shared, b, &s, version, &operation, window, &event, true)
         }
-        OwnerCommand::Activity => Ok(json!(b.db.activity()?)),
+        OwnerCommand::Activity {
+            include_disposable: true,
+        } => Ok(json!({
+            "workspaces": b.db.activity()?, "disposable": b.db.calls()?
+        })),
+        OwnerCommand::Activity {
+            include_disposable: false,
+        } => Ok(json!(b.db.activity()?)),
+        OwnerCommand::StopDisposable { invocation_id } => {
+            b.db.stop_call(&invocation_id)?;
+            Ok(json!({"stop_requested":true}))
+        }
         OwnerCommand::NetworkDecision {
             session,
             version,

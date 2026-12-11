@@ -6,24 +6,37 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import anyio
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 
-def server(binary: Path) -> FastMCP:
+def server(binary: Path, *, client_key: Path | None = None, conversation: str | None = None) -> FastMCP:
     executable = binary.resolve(strict=True)
+    if conversation is not None and client_key is None:
+        raise ValueError("Conversation attribution requires a paired client key.")
+    key = client_key.resolve(strict=True) if client_key is not None else None
     app = FastMCP("DeskVM")
 
     @app.tool(structured_output=True)
-    async def run_in_vm(argv: list[str], timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
+    async def run_in_vm(argv: list[str], ctx: Context, timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
         """Run one self-contained command in a fresh offline Debian VM. Its workspace starts empty and expires on exit. Use a retained workspace for project files or follow-up work."""
         if not argv or not argv[0] or any("\0" in arg for arg in argv):
             raise ValueError("Pass the program and its arguments as separate strings.")
         if len("\0".join(argv).encode()) > 128 * 1024:
             raise ValueError("Command arguments exceed 128 KiB.")
+        scope = []
+        if key is not None:
+            scope.extend(["--client-key", str(key), "--call-id", str(ctx.request_id)])
+            meta = ctx.request_context.meta
+            fields = (meta.model_extra or {}) if meta is not None else {}
+            chat = fields.get("io.deskvm/conversation", conversation)
+            if chat is not None or "io.deskvm/conversation" in fields:
+                if not isinstance(chat, str):
+                    raise ValueError("The conversation reference must be a string.")
+                scope.extend(["--conversation", chat])
         proc = await asyncio.create_subprocess_exec(
             executable, "sandbox", "run", "--json", "--cancel-on-stdin-close",
-            "--timeout", str(timeout), "--", *argv,
+            *scope, "--timeout", str(timeout), "--", *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -66,4 +79,7 @@ def server(binary: Path) -> FastMCP:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="Path to the trusted DeskVM executable.")
-    server(parser.parse_args().binary).run(transport="stdio")
+    parser.add_argument("--client-key", type=Path, help="Key file issued by the DeskVM owner.")
+    parser.add_argument("--conversation", help="Optional reference for calls from this chat.")
+    args = parser.parse_args()
+    server(args.binary, client_key=args.client_key, conversation=args.conversation).run(transport="stdio")
