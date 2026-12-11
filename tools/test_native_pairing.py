@@ -174,8 +174,9 @@ result=tool.invoke(dict(type='tool_call',name='run_in_vm',id='default-short',arg
 assert result.artifact['stdout'].strip() == 'Linux', result
 print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults respect the native short limits',flush=True)
 """
-        subprocess.run([lib.args.deepagents_python, "-c", program,
-            str(Path(__file__).resolve().parents[1] / "integrations/langchain"), str(lib.binary), str(key)], env=lib.env, check=True)
+        langchain = Path(config["mcp_script"]).parents[1] / "langchain"
+        subprocess.run([lib.args.deepagents_python, "-B", "-c", program,
+            str(langchain), str(lib.binary), str(key)], env=lib.env, check=True)
     print("PASS: native short policy accepts default MCP calls, rejects explicit excess, preserves the captured baseline and enforces read-only/offline", flush=True)
 
     if lib.args.browser_pack:
