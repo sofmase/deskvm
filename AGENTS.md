@@ -71,7 +71,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · isolated main · Personal Mac apps verified locally · 2026-12-12 · Public prerelease approval pending. Phase 3 is separate, local-only work.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 ### Owner decisions
@@ -411,7 +410,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `done locally (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
+- `done (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
@@ -597,6 +596,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-12
+- **Dev 25 release scope** (Codex, `739b44a`, `b9d45e1`, acceptance notes `d4d78a2`).
+  This Apple silicon development build adds personal Mac apps to Dev 24. The separate
+  local integration build used for compatibility testing is excluded from the release.
 - **Cold Dock launch** (Codex, `b9d45e1`). Tested Keep in Dock, relaunch, live
   Spotlight search and Return using a temporary Firefox shortcut in Applications
   and the combined build. Reproduced and fixed duplicate guest tiles and incorrect
@@ -612,9 +614,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Cmd-Tab between two guest apps and to Safari. Verified Firefox, Dolphin, Chrome, foot,
   Thunar, a canceled GTK save dialog, repeated opens, restart, suspended launch, renamed
   machine, desktop round trip, presenter recovery and actual ten-minute idle suspend.
-  Spotlight's importer recognized the generated bundle. Physical Dock pinning, a live
-  Spotlight search, full Mac reboot and legacy v1 guest behavior remain unverified.
-  Local ad-hoc builds only. Keep the unpublished workspace branch out of public artifacts.
+  Spotlight's importer recognized the generated bundle. See the cold Dock launch entry
+  above for live pinning and search results. Full Mac reboot and legacy v1 guest
+  behavior remain unverified.
 
 ### 2026-12-11
 - **Omarchy Desktop pilot** (Dev 24): added the ARM64 factory as a New VM choice
