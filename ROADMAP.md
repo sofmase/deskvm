@@ -40,7 +40,7 @@ Templates gallery, menu bar item, import/export, start at login.
 
 ## Phase 3: agent sandboxes
 
-The idea (from a conversation with Idan): a deskvm VM is a good sandbox for AI agents, because
+A DeskVM guest is a candidate sandbox for an agent because
 the network lives outside the guest. The VPN or tunnel runs on the Mac in `deskvm-net`, so
 nothing the agent does as root inside can switch it off or route around it, and with the
 tunnel down the guest has no internet. The goal: agents spawn sandboxes fast, drive them

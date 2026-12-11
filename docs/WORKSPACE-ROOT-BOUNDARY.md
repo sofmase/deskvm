@@ -34,4 +34,4 @@ python3 tools/test-workspace-root-boundary.py \
 
 Repeat with `--prepared` for the prepared Offline path. The test touches only its generated library and local canaries. The network proxy serves test TLS data locally; it does not send origin requests to the internet. The host resolves the approved test hostname as in the normal broker path.
 
-The [study package](../../../outputs/DeskVM-Root-Boundary-Study/README.md) includes final reports, source patch, build/test results and checksums. Remaining work stays in [Phase 3 completion](PHASE-3-COMPLETION.md).
+The [test fixture](../tools/test-workspace-root-boundary.py) writes the results to the requested output file. Remaining work stays in [Phase 3 completion](PHASE-3-COMPLETION.md).

@@ -14,6 +14,7 @@ mod apps;
 mod audio;
 mod certs;
 mod cli;
+mod agent_skill;
 mod debian;
 mod firstboot;
 mod keyboard;
@@ -2411,13 +2412,25 @@ fn main() {
                 exit(125);
             }
         },
-        "install-cli" => match cli::install() {
-            Ok(message) => println!("{message}"),
-            Err(error) => {
-                eprintln!("{error}");
-                exit(1);
+        "skill" | "install-cli" => {
+            let result = if cmd == "skill" {
+                agent_skill::run(&args[1..])
+            } else {
+                match &args[1..] {
+                    [] => cli::install(),
+                    [flag, options @ ..] if flag == "--with-skill" => cli::install().and_then(|message| {
+                        println!("{message}");
+                        agent_skill::install(options)
+                    }),
+                    _ => Err("usage: deskvm install-cli [--with-skill [--global] [--agent NAME]... [--yes] | --with-skill --dir PATH]".into()),
+                }
+            };
+            match result {
+                Ok(message) if !message.is_empty() => println!("{message}"),
+                Ok(_) => {}
+                Err(error) => { eprintln!("{error}"); exit(1); }
             }
-        },
+        }
         "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
             Some(app) => run_gui(None, Some(app), None),
             None => {
@@ -2667,7 +2680,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

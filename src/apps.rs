@@ -1610,14 +1610,25 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
             }
         }
         Action::InstallCli => {
-            let (title, text) = match cli::install() {
-                Ok(text) => ("Terminal command installed", text),
-                Err(error) => ("Could not install the Terminal command", error),
-            };
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&ns(title));
-            alert.setInformativeText(&ns(&text));
-            alert.runModal();
+            match cli::install() {
+                Ok(message) => {
+                    alert.setMessageText(&ns("Terminal command installed"));
+                    alert.setInformativeText(&ns(&message));
+                    alert.addButtonWithTitle(&ns("Done"));
+                    alert.addButtonWithTitle(&ns("Copy skill install command"));
+                    if alert.runModal() == 1001 {
+                        let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+                        board.clearContents();
+                        board.setString_forType(&ns("deskvm skill install --global"), unsafe { objc2_app_kit::NSPasteboardTypeString });
+                    }
+                }
+                Err(error) => {
+                    alert.setMessageText(&ns("Could not install the Terminal command"));
+                    alert.setInformativeText(&ns(&error));
+                    alert.runModal();
+                }
+            }
         }
         Action::Autostart(vm) => {
             let on = Config::load(&vm).map(|c| c.autostart).unwrap_or(false);

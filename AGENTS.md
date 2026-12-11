@@ -71,6 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
+- Codex · main · Public README and portable agent skill · 2026-12-11 · coordinate both active DeskVM chats before building.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 - Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Native Recover/Save acceptance, clone/mount interruption and actual incomplete-restore-source checks remain open; no public release or owner installation.
@@ -406,6 +407,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Library and workspaces
+- `in progress (2026-12-11)` Portable DeskVM skill, CLI installation, and public project introduction.
 - `done locally (2026-12-11)` Direct workspace switching and handoff-first detail in the main Library.
 - `done locally (2026-12-11)` Attributed task reports, freshness, owner review notices and native attention inbox.
 - `done locally (2026-12-11)` **Integrated workspaces**: attention-first list, per-run details, separate connection setup and history, scoped deep links and personal VM navigation.
@@ -653,6 +655,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+
+- **Portable skill and public introduction** (Codex, local main). The README leads with a real handoff and a personal Debian quick start. The CLI optionally installs the bundled skill through the upstream harness picker or into a chosen offline directory. The skill validator and upstream project installs for Claude Code, Codex, Cursor and OpenCode passed. The combined build and packaged CLI checks are held until both sessions finish their source changes.
 
 - **Switch workspaces in the Library sidebar** (Codex, local main). Switch directly between live runs by chat, harness and VM. Personal VMs retain their selection and tab. The detail view puts a pending question or review above VM status. A native click on an obsolete row cannot switch to another run or escape a scoped link. Verified with 66 Rust tests, native menu and sidebar interaction on two identically named real VMs, a 2,048-byte question at 920 × 560, scoped navigation, exact review acknowledgment and independent harness continuation. Captured the actual overview, review and handoff views. The separate launch build awaits coordination with the app-windows session.
 

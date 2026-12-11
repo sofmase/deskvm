@@ -45,7 +45,7 @@ pub(crate) fn install() -> Result<String, String> {
         Err(e) => return Err(format!("{}: {e}", link.display())),
     }
 
-    let success = "Open a new Terminal window and run deskvm list.";
+    let success = "Open a new Terminal window and run deskvm list. To add DeskVM to an agent harness, run deskvm skill install --global.";
     if std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|p| p == bin)) {
         return Ok(success.into());
     }

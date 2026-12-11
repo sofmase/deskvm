@@ -1,418 +1,54 @@
-# deskvm
+# DeskVM
 
-A native macOS app for Linux desktop VMs on Apple silicon, written in Rust on Apple's
-Virtualization.framework. It aims to make each thing the open-source tools do (Lima, UTM, Tart)
-one click instead of a config file.
+Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of its own, open the same workspace when it needs a hand, and return control to the original conversation.
 
-- **Library window**: a sidebar of VMs and a detail view with Overview, Hardware, Storage,
-  Network, Sharing, Snapshots and Logs, all live.
-- **KDE Plasma desktop** set up by cloud-init: autologin, Retina scaling, Mac keyboard
-  (⌘ acts as Ctrl), clipboard sharing, sound.
-- **Display** follows the window, sharp (2×) or fast (1×), remembered per VM with full screen.
-- **Networking that works behind VPNs and Zscaler**: gvproxy user-mode networking with a
-  Lima-style relay, automatic port forwarding of whatever the guest listens on.
-- **Private networks without touching the guest**: join Tailscale (or Headscale), NetBird,
-  Cloudflare WARP (free) or Cloudflare One, or any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
-  Mac; the VM shows up under its own name and is reachable on every port.
-- **Craterline**, an original turn-based artillery game, comes installed in the Ubuntu, Fedora and Debian guests (Games
-  menu and desktop icon; `games=0` in `vm.conf` to skip it).
-- **Disks** grow with one button, even while running; APFS snapshots and clones are instant.
-- **Shared folders** from the Mac, live, at `/mnt/mac/<name>`.
-- **Suspend and resume**: quitting saves running VMs' memory; the next start resumes.
-- Disk caching is Cached + Fsync, as in Lima: the default corrupts ext4 on Apple silicon.
+[Download for Apple silicon](https://github.com/sofmase/deskvm/releases) · [User guide](docs/GUIDE.md) · [Agent skill](skills/deskvm/SKILL.md)
 
-## Install on macOS
+![DeskVM Library showing two agent workspaces and a checkout question waiting for a person](docs/images/workspace-handoff.jpg)
 
-Download `deskvm-<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/sofmase/deskvm/releases),
-open it, and drag `deskvm.app` to Applications. The DMG includes the networking helper and runs on
-Apple silicon. Check the release notes for its signing status. The initial `v0.1.0` preview uses
-ad hoc signing, so Gatekeeper may require approval.
+## Try it on your Mac
 
-For Terminal commands, open DeskVM and choose **VMs → Install Terminal Command**. This links
-`deskvm` into `~/.local/bin` and makes it available in new zsh or Bash login windows. Other shells
-can add `~/.local/bin` to their PATH. The **Copy** button next to a VM's SSH command also works
-before this setup by using the app's full path.
+1. Open the Apple silicon DMG, drag **deskvm.app** to **Applications**, and launch it. The release notes give the signing status for each build.
+2. Choose **Quick Launch → Terminal**. DeskVM downloads Debian on first use and opens a shell in the guest.
+3. Run `uname -sm`. On an Apple silicon Mac the guest prints `Linux aarch64`. Reopen the VM from the Library to return to your files.
 
-## Build
+Quick Launch also offers Linux apps such as Firefox. Open a full desktop when you want one. Personal VMs support snapshots, disk clones and per-VM networking. [Personal VM guide](docs/GUIDE.md#debian-quick-launch)
+
+## Give an agent a VM
+
+Choose **VMs → Install Terminal Command**. In a build with agent workspaces, try one command from your Mac.
 
 ```sh
-./build.sh          # cargo build --release, then codesign with the virtualization entitlement
-./target/release/deskvm          # opens the library window
+deskvm sandbox run -- uname -sm
+# Linux aarch64
 ```
 
-Needs Xcode command line tools, Rust, and Go. `build.sh` also builds `deskvm-net` (in `net/`),
-the user-mode network helper; without Go, deskvm uses `gvproxy` (from Podman or
-gvisor-tap-vsock) if it is installed, without private networks.
+This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. The published **dev.24** DMG covers personal VMs. For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
 
-New VMs start with Cloudflare WARP when the bundled network helper is available. While WARP is
-active, guest internet connections and DNS wait for the tunnel to connect. Set another provider
-or turn it off from the **Network** tab. For a VM using macOS NAT, choose **Enable Cloudflare
-WARP** in its **Network** tab. A running VM asks you to approve a restart. The VM keeps its guest
-IP and disk, and DeskVM assigns a local SSH port.
+For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. Review its patch before exporting. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
-### Omarchy Desktop pilot
+## Install the agent skill
 
-Choose **New VM → Omarchy · Desktop Pilot**. The first use downloads and verifies about
-3.3 GB from the [Try Omarchy ARM64 release](https://github.com/omacom/try-omarchy/releases/tag/v1.5.0).
-DeskVM prepares a reusable sparse disk and clones it for new VMs on APFS. Allow at least
-20 GB for the VM disk. Omarchy completes setup and signs in to the Hyprland desktop
-automatically. The pilot runs in the VM window.
+The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.24 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
 
-DeskVM starts the pilot with Cloudflare WARP when the bundled network helper is available.
-Use `deskvm ssh NAME` to connect as `deskvm` with the VM's SSH key. If you need to use
-`sudo`, the generated first-boot password is in `~/.config/deskvm/initial-password` inside
-the guest. Use `passwd` to change it.
-
-### Debian quick launch
-
-Click the **DeskVM icon on the right side of the macOS menu bar**, or **Quick Launch** next to
-**New VM** in the library. Both open the same menu with Firefox, Google Chrome, Terminal, Dolphin and Craterline at the
-top. Each VM has its own **Controls** submenu, and running VMs have **All Apps**.
-You can also use **VMs → Quick Launch** from the app menu.
-
-If the icon is missing on macOS Tahoe, check **System Settings → Menu Bar → Allow in the Menu Bar**.
-In a reported case, macOS also hid DeskVM when its launching app's entry was switched off.
-The shortcuts are also available from the DeskVM window menu.
-
-DeskVM uses the selected Debian VM, finds an existing one, or creates a 4-CPU, 4-GB VM with a
-12-GB sparse disk. Creating the first Debian VM downloads the lightweight desktop image to
-the local cache. Interrupted downloads resume and DeskVM verifies the image before use.
-
-The VM boots into a lightweight Wayland desktop with an application menu, terminal, and file
-manager. Open it from **Show Desktop** in the VM's **Controls**. **Terminal** in Quick Launch
-opens an SSH session in macOS Terminal as soon as Debian is ready. Browser and Dolphin
-packages are installed on demand in the same VM. The progress panel reports setup and
-installation errors. Choose the app again to retry.
-
-For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskVM and choose
-**Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
-When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
-application menu, file manager and System Settings. Quick Launch is available in either session.
-In Apps Mode, DeskVM prevents Plasma from locking automatically when idle. If Debian is already
-locked, DeskVM shows its desktop and continues Quick Launch after you unlock it.
-Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
-
-The desktop image includes SSH, deskvm-coherence, and Craterline's dependencies. DeskVM
-installs the current Craterline from its app bundle as soon as it reaches the guest over SSH.
-Firefox ESR and Dolphin come from Debian's
-package repositories. Google Chrome Stable comes from Google's signed ARM64 repository and is
-installed on first selection. Chrome Quick Launch uses a persistent DeskVM profile and an
-automatically unlocked, encrypted keyring. Google's terms appear when that profile first opens.
-An existing Chrome profile is available from the guest's application launcher. The VM's Chrome
-keyring key lives on the Mac outside the guest disk and accompanies VM clones and exports.
-You can install additional Debian software with APT from the terminal.
-DeskVM caches `deskvm-debian13-desktop-v2-arm64.qcow2` in the VM root's `.cache`.
-Each VM gets its own cloud-init identity, user, and SSH keys.
-DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
-disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
-the template refreshes the cache. Each existing VM keeps its own disk.
-
-To build the template, download `debian-13-generic-arm64.qcow2` and verify it against `SHA512SUMS`
-from the [official Debian 13 cloud image directory](https://cloud.debian.org/images/cloud/trixie/latest/).
-On ARM64 Linux with loop devices, use `qemu-utils`, `cloud-guest-utils`, `fdisk`, `e2fsprogs`,
-Rust 1.89 or newer, a C toolchain, `pkg-config`, `libclang-dev`, `libpipewire-0.3-dev`, and
-`plasma-wayland-protocols`. Run the builder as root on a build machine.
+From your project directory, install the skill bundled with your DeskVM build. It uses Node.js 22.20+ and the Vercel `skills` CLI. In a recognized agent environment the installer can select that harness automatically.
 
 ```sh
-sudo ./tools/build-debian-template.sh debian-13-generic-arm64.qcow2 deskvm-debian13-desktop-v2-arm64.qcow2
+deskvm skill install
 ```
 
-The builder uses `/var/tmp` for its working disk by default. Set `TMPDIR` to a directory on a
-filesystem with enough space for an 8 GiB disk if you need a different location.
-Rebuild the template when updating its Debian packages or the bundled guest helper.
-Publish each reworked image as a new `debian-template-N` release and update
-`IMAGE_URL`, `IMAGE_SIZE` and `IMAGE_SHA256` in `src/debian.rs`.
-
-### Craterline
-
-Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
-**E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
-or press Enter to equip it. Tab cycles through weapons with ammo. During battle, look near
-the top for the active weapon and its result. Press **F2** or click **Shot log** to review
-the last six shots of the round, including computer and online turns. The Supply Depot
-opens between rounds.
-
-In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
-never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
-Try **Sunburst** for a large crater, **Pinwheel** for shells that split on impact, and **Rampart**
-to raise dirt cover. Destroyed tanks throw dirt, metal and sparks in three different patterns.
-**Blast effects → Reduced** softens Sunburst and wreck shockwaves. The additional
-weapons and fields are available online when everyone in the lobby supports them.
-Choose **Endless** below one round or set any finite round count in **New Game**. Set **Screen
-edges** to **Wrap** to have airborne shells cross between the left and right edges. Multiplayer
-lobbies offer those rules when everyone is on a compatible version.
-
-In **Play Online → Host**, set **CPU opponents** and start whenever you're ready. It defaults
-to one opponent so you can start as soon as the room opens. A player joining midmatch with
-the room code watches the current turn, then takes over an available CPU tank at a turn
-boundary. If every tank belongs to a player, newcomers can still watch. Use the same
-current version for CPU opponents and midmatch joins.
-
-### Guest audio
-
-DeskVM plays the Linux desktop's audio on the Mac's current output device. In the guest this
-appears as **Mac Speakers**. It uses the existing private SSH connection and works for both
-Desktop mode and Quick Launch. The VM's **Hardware → Audio** checkbox switches back to the
-Virtualization framework's VirtIO output. Both modes leave guest-selected external audio devices
-available.
-
-### Build a DMG
-
-On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
-checksum go in `target/release/`. This development build uses ad hoc signing. The **macOS DMG**
-workflow on a branch uploads a development build as an Actions artifact.
-
-### Publish a notarized GitHub prerelease
-
-Use a Mac with a Developer ID Application signing identity in Keychain and a notary profile
-created interactively with `xcrun notarytool store-credentials`. Check out the release commit, set
-`DESKVM_SIGN_IDENTITY` to the identity name or fingerprint, set `DESKVM_NOTARY_PROFILE` to the
-profile name, and run `./tools/package-dmg.sh v<version>` with the version from `Cargo.toml`.
-
-The script signs both executables and the DMG, staples Apple’s ticket, and checks the DMG and app
-with Gatekeeper. After those checks pass, it writes the DMG and checksum to `target/distribution/`.
-Push the matching tag on the release commit and publish both files using GitHub CLI. For example,
-for `v0.1.1`:
+Use `--global` to install for your account, or select harnesses directly.
 
 ```sh
-gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
-  --notes 'Developer ID signed and Apple notarized for Apple silicon.' \
-  target/distribution/deskvm-0.1.1-macos-arm64.dmg \
-  target/distribution/deskvm-0.1.1-macos-arm64.dmg.sha256
+deskvm skill install --global --agent claude-code --agent codex --yes
 ```
 
-## Command line
+The same portable skill works with the upstream installer. From the destination project, run `npx skills add /path/to/deskvm --skill deskvm --copy` with the path to your checkout. Once the skill is on public main, `npx skills add sofmase/deskvm --skill deskvm --copy` works from another project. For a custom harness, `deskvm skill install --dir /path/to/skills` installs an offline copy. The skill teaches the calling harness how to use DeskVM. Pairing a project and configuring MCP are separate setup steps. [Agent setup and supported installers](docs/AGENT-SETUP.md)
 
-```
-deskvm [gui]                      open the library window
-deskvm create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]
-deskvm quick-app firefox|chrome|terminal|dolphin|craterline  open a Debian app on the Mac
-deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]
-deskvm list | start | stop | kill | status | ip | ssh NAME
-deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
-deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
-deskvm clone NAME NEW
-deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
-deskvm suspend NAME
-deskvm display NAME sharp|fast
-deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
-deskvm network NAME enable-private  switch an existing stopped NAT VM to private-capable networking
-deskvm network NAME pause|resume  turn the private network off or on, at once
-deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)
-deskvm apps NAME                  list the guest app windows open on the Mac
-deskvm certs | cert add FILE      CA certificates trusted in every VM (TLS inspection roots)
-deskvm mode NAME apps|desktop     Apps mode hides the VM desktop (also ⌃⌘C, the Apps menu, the menu-bar icon)
-deskvm quit
-```
+## How it works
 
-VMs live in `~/vms/<name>/` (`vm.conf`, `disk`, `efi-vars`, logs, snapshots).
+DeskVM is a native Rust app built on Apple’s Virtualization.framework. Personal VMs can share a clipboard, folders and network with the Mac according to their settings. Agent workspaces use a separate profile. The host pairs a project and sets resource, network and lifetime limits. The harness keeps its chat and model credentials on the host.
 
-### Run a command in a disposable workspace
+[Command reference](docs/GUIDE.md#command-line) · [Project copies and patch review](docs/GUIDE.md#give-a-harness-a-reviewed-project-copy) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
 
-A harness on the Mac can call `deskvm sandbox run -- uname -s` and receive `Linux`.
-Each call boots a fresh Debian disk with 2 CPUs and 2 GiB of memory. The command runs
-as an unprivileged user in `/workspace`. DeskVM returns stdout, stderr, and the guest
-exit code over vsock. The VM has no external network path, Mac folders, or clipboard.
-Model credentials stay with the calling harness. Use an explicit shell argument for
-shell syntax, for example `deskvm sandbox run -- sh -c 'echo hello > result && cat result'`.
-
-Pass `--json` for a final UTF-8 text result with a unique `invocation_id`.
-An `exited` result includes stdout, stderr and the guest's exit code. A
-`runtime_error` result includes the failure reason. The plain CLI streams raw bytes.
-The Python adapter in [deskvm_tool.py](integrations/langchain/deskvm_tool.py) accepts
-a trusted executable path and returns a LangChain tool. Register that tool with the
-calling harness. Every invocation produces a ToolMessage carrying the original
-tool-call ID and the complete DeskVM result in its artifact.
-
-The Debian template downloads on first use. A command gets 60 seconds by default,
-with an optional limit of 1–600 seconds and up to 16 MiB of output. DeskVM accepts
-two concurrent sandbox VMs per VM root. On completion it removes the disposable
-disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
-timeouts return 125. Choose a retained workspace whenever the command needs project files or a later tool call needs its changes. For example, `uname -sm` fits the disposable tool. Running a repository test once still needs an approved project baseline and the test dependencies.
-
-### Use the disposable tool from an MCP harness
-
-Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](integrations/mcp/deskvm_mcp.py) over stdio. Replace the three paths with the absolute paths on that Mac.
-
-```json
-{
-  "mcpServers": {
-    "deskvm": {
-      "command": "/path/to/venv/bin/python",
-      "args": ["/path/to/deskvm_mcp.py", "--binary", "/Applications/deskvm.app/Contents/MacOS/deskvm"]
-    }
-  }
-}
-```
-
-The server offers `run_in_vm(argv, timeout)` to the local process that launches it. This stdio setup needs no listener or pairing key. Guest VMs boot offline and have no shared Mac directories. The calling harness receives the output and may pass it to its model provider. Ask the harness “What does `uname -sm` print on ARM Linux?” It receives an invocation ID, stdout, stderr and a guest exit status or a runtime error. It can cancel an active call. If the MCP server exits unexpectedly, DeskVM detects the closed control pipe and stops the disposable VM. Each output stream is capped at 8,192 characters in the MCP reply, with a truncation flag. Each call gets a fresh offline VM. For work that needs the same files or a human handoff across turns, choose a retained workspace before the first command.
-
-**See which harness started a VM.** Open **Agent workspaces** in the main DeskVM library. **Live** puts requests for your attention first and identifies the chat, harness and VM for each open workspace. Select a row for handoff or file review. **History** holds ended runs and saved results; **Connections** manages harness access, the Firefox runtime and capacity. Your personal VMs remain in the sidebar. A disposable call shows the paired installation when authenticated, its optional chat reference, a host-issued invocation ID, start or finish time, and guest exit status. Hover over the detail line for the full invocation and harness call ID. **Stop** targets that invocation. DeskVM keeps the latest 100 completed calls. The history contains identifiers and outcomes. Command arguments and output stay out of the journal. Use opaque conversation and call IDs.
-
-For named calls, pair the installed harness once and configure its adapter with the key file. Unpaired calls appear as **Unpaired local caller**. The Mac derives the caller identity from the key. A harness supplies the conversation reference. Two harnesses may use the same display name and call IDs.
-
-```sh
-deskvm workspace pair "Build agent" demo ./build-agent.key
-python deskvm_mcp.py --binary /path/to/deskvm --client-key ./build-agent.key --conversation build-chat
-```
-
-A shared MCP server accepts a per-request conversation reference in `_meta["io.deskvm/conversation"]`. LangChain callers can use `make_run_in_vm(binary, client_key=key, conversation=chat)`. The model-facing schema remains `argv` and `timeout`. A paired disposable VM honors the client's CPU, RAM, workspace write, command timeout and lifetime limits. It starts offline with an empty workspace. Revoking its key stops live calls for that client. The local owner API accepts `{"action":"activity","include_disposable":true}` to return both workspaces and disposable calls. Its existing `{"action":"activity"}` response stays a list of retained sessions.
-
-
-### Keep a workspace for an external harness
-
-Open **Activity → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
-
-After **Grant access**, Activity shows the private key path and adapter settings. Use the displayed `mcp_args` with `deskvm_mcp.py`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
-
-CLI pairing remains available. The command creates a new owner-readable key file. Keep its path in the harness configuration.
-
-```sh
-deskvm workspace pair "My coding agent" demo ./demo.key
-deskvm activity
-```
-
-For Deep Agents, install `deepagents` in the harness environment (tested with 0.7.49) and import [deskvm_backend.py](integrations/langchain/deskvm_backend.py). Set `binary` and `key_file` to absolute paths. Save the acquisition ID with the conversation. Reusing it reconnects to the same run.
-
-```python
-from deepagents import create_deep_agent
-from deskvm_backend import Client, DeskVMToolCalls
-
-client = Client(binary, key_file, project="demo", conversation="chat-42")
-workspace = client.acquire(request_id="chat-42-first-task")
-agent = create_deep_agent(
-    model=model, backend=workspace,
-    middleware=[DeskVMToolCalls()], tools=[workspace.human_help_tool()],
-)
-```
-
-Use `/workspace` for project files. Shell commands and file operations run inside Debian. The harness can supply bytes and retrieve results. File transfers support up to 4 MiB per file. The paired harness is trusted Mac software and can forward results to its model provider. Keep its local filesystem and command tools out of the workspace tool set.
-
-A one-shot disk expires when its command exits. Acquire a retained workspace before issuing the first command that produces state you need to revisit.
-
-### Retained workspaces over MCP
-
-Add `--project` to the MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The source checkout supplies these files in `integrations/`. A downloaded adapter bundle places all three together.
-
-```sh
-python integrations/mcp/deskvm_mcp.py \
-  --binary /absolute/path/to/deskvm \
-  --client-key /absolute/path/to/paired.key \
-  --project demo --conversation chat-42
-```
-
-The owner pairs that project and policy before the harness starts. A server used by several chats can supply `io.deskvm/conversation` in each MCP call's metadata. The adapter checks that every workspace reference belongs to the configured project and requesting chat. Model-facing tools carry workspace references and operations. The trusted server configuration holds the key path and project.
-
-Call `acquire_workspace` with a stable request ID, then poll `workspace_status` until its phase is `ready`. Store the returned `session`, `run` and `version`. `execute_in_workspace`, file tools, browser tools and `ask_workspace_human` accept these fields as a `lease`. Reuse an operation ID with identical arguments to recover a recorded result. `cancel_workspace_command` requests cancellation of that command while retaining the guest. MCP cancellation notifications also cancel an active retained command. A cancellation that arrives before execution prevents that operation ID from starting later.
-
-Use `report_workspace_task` when the harness can describe the task. The Library shows the agent, chat, VM, latest report and host-observed command separately. Reports can arrive while a guest command runs. Send a fresh revision at least once every two minutes while reporting live progress. After that interval DeskVM shows **Status unknown** and the last confirmed command result, when available. The Deep Agents adapter offers the same operation through `workspace.task_status_tool()`.
-
-Start with revision 1. Each new report increments the revision by one. Replaying the same report is safe and preserves its original timestamp. For example, report `working` at revision 1, then `ready_for_review` at revision 2 with `review_revision=2`. A heartbeat at revision 3 can keep `review_revision=2`. A different result at revision 4 uses `review_revision=4` to alert the owner again. The menu bar identifies the request type and VM. Opening it brings that run into view. **Take control to review** starts a handoff. **Dismiss review notice** clears only that result’s notice. The owner must answer any separate question before a waiting agent can continue.
-
-Present the `activity_url` from `ask_workspace_human` in the originating chat and yield that run. Poll `workspace_decision` for its request ID, saving `next_cursor`. Continue only when the outcome is `ready`, using the returned lease and decision. The adapter checks the answer's control version against the current workspace. A superseded answer supplies no lease. Re-observe the window before the next input.
-
-Use `read_workspace_file` and `write_workspace_file` for base64 transfers up to 4 MiB under `/workspace`. Writes publish atomically. After cancellation, restart an upload with a new operation ID. The adapter attempts to remove its staging file under the current lease. If a takeover or library failure prevents cleanup, the remaining guest file can be reviewed before export or removed when the workspace ends. A lost response can be recovered using the original operation and bytes. An MCP process restart preserves retained sessions owned by the running library. Check their status and recorded result before retrying work. `release_workspace` ends access to the run and schedules its disk for deletion after required results have been reviewed and exported.
-
-A person opens **Agent workspaces** in the Library or chooses a request from the DeskVM menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends access and schedules disk deletion. When omitted, the VM lifetime is the smaller of 30 minutes and the paired limit. Omitted command timeouts also fit the paired limits (up to 60 seconds). Explicit values exceeding the grant are rejected. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
-
-
-**Ended access and cleanup are separate.** Session status includes `cleanup_pending`. After End, release, expiry or revocation, a surviving worker or filesystem error can delay disk deletion. Activity shows **VM retirement or disk cleanup pending** while the broker retries. A successful End does not promise immediate capacity release. Workers keep their VM/RAM reservations until they exit. An upgrade from a build without per-workspace locks can defer legacy cleanup until this library's entire agent VM pool is idle. Saved project results keep their separate owner-selected retention.
-
-### Park and resume the same workspace
-
-In the local development preview, **Park workspace** saves an idle offline VM and
-releases its capacity after the worker exits. **Resume workspace** joins the shared
-FIFO queue and reconnects the same files, processes and Firefox state under a fresh
-control version. The original deletion deadline and pending human question remain.
-**Cancel resume** retains the unconsumed save after retiring any restore attempt.
-
-MCP provides `park_workspace`, `resume_workspace` and `cancel_workspace_resume`.
-Poll `workspace_status`; acceptance is not readiness. Reuse the exact lifecycle
-request ID and original lease after a lost reply. After Ready, use the new current
-lease. Deep Agents provides `workspace.parking_tool()` and explicit harness-side
-resume methods. Keep the updated Python adapters alongside the new application.
-The agent and its model credentials can remain in the external harness.
-
-**Saved VM storage…** configures this library's conservative saved-state budget,
-separate from its VM/RAM limits. A crash after successful resume never restores a
-consumed save and silently rolls back later work. [Journeys, failure behavior and
-API contract](docs/WORKSPACE-PARKING.md).
-
-For startup measurements, the opt-in [workspace profiler](docs/STARTUP-PROFILING.md)
-records host phases and verifies useful command output or a real Firefox click in
-isolated test libraries. It does not prewarm VMs or change normal startup behavior.
-
-The [prepared command OS experiment](docs/PREPARED-COMMAND-OS.md) is available with
-`DESKVM_PREPARED_OS=1` in an isolated library. It prepares static guest services once
-and then clones that clean disk. The first build costs more time; later command
-launches are faster. The ordinary path remains the default while warm-start work continues.
-
-
-### Open a retained run from its chat
-
-The trusted harness can get `workspace.activity_url()`. A successful `ask_human` response also contains `activity_url`. Present it as an **Open in DeskVM** action in the originating chat. The URL has the form `deskvm://workspace/SESSION_ID/RUN_ID`. Chat clients vary in how they expose custom URL schemes. The CLI accepts the same reference.
-
-```sh
-deskvm open-workspace "deskvm://workspace/SESSION_ID/RUN_ID"
-```
-
-Opening a link displays that run's current Activity row. The person can inspect its question and choose **Take control**. The URL contains session and run references. Access comes from the Mac owner's local library. DeskVM checks the session, run, client revocation, state and deadline when opening and refreshing the view. An ended, expired, revoked or foreign-library run shows an unavailable view. A live link always shows the current question and controller. Decisions require the current request and control version.
-
-The app bundle registers the `deskvm` URL scheme. A native URL launch forwards to the existing library when one is running. A cold URL launch opens the focused Activity view. **All activity** returns to the full list. To target a particular development bundle, use `open -a /path/to/deskvm.app "deskvm://workspace/SESSION_ID/RUN_ID"`. Use the same configured VM root for the app and harness.
-
-
-### Give a harness a reviewed project copy
-
-Use a Git commit for a reproducible copy, or `WORKTREE` for current tracked files. Optional path arguments select exact files. Explicit selection also admits untracked, unignored files in `WORKTREE` mode. The preview lists regular files and omissions. Review this list, especially tracked configuration files. Copy the returned baseline ID into the save and pairing commands. A change between preview and save requires a fresh review.
-
-```sh
-deskvm project preview ./my-project HEAD src/main.rs README.md
-deskvm project save ./my-project HEAD REVIEWED_BASELINE_ID src/main.rs README.md
-deskvm workspace pair "Build agent" demo ./build.key REVIEWED_BASELINE_ID
-```
-
-The host stores the approved baseline under the DeskVM root until the owner removes it. Acquisition copies it into the guest. `workspace.fork_baseline("second-chat", "try-layout-b")` starts another VM using those same approved starting files. It gets a fresh Linux boot and its own writable disk, run and control version. Writes and running processes in the first VM stay there. Each VM uses two virtual CPUs and 2 GiB of RAM. Two sandboxes can run concurrently.
-
-Take control in **Activity** and select **Review patch…** to compare the workspace to its approved starting files, including additions, deletions, executable bits and binary changes. **Save patch…** writes a new file. Check it against a checkout with `git apply --check path/to/result.patch`. Applying a patch to a source checkout is a separate user decision. CLI integrations on the trusted Mac can use the owner actions `review` and `export` with the session, version and reviewed digest. File reviews support up to 4096 regular files, 4 MiB per file and 32 MiB total, with a 6 MiB compressed guest result and a 16 MiB patch ceiling.
-
-To compare two existing workspace copies, take control of both and choose **Compare copies…** from either Activity row. Both must be idle, belong to the same paired harness/project and have the exact same approved baseline. Choose the other VM to see two separately captured diffs, their session/run identities, capture times and latest recorded harness operation outcomes. An operation's exit code is not a test verdict. Background guest services can still change files; review again after later edits.
-
-**Save A patch…** or **Save B patch…** exports only that displayed review. An unchanged copy is a successful empty result. If one capture fails, the other remains available. Changed ownership, expiry or a replaced review prevents saving stale content. Existing destination files are never overwritten. The owner API exposes `compare` with `left`, `left_version`, `right` and `right_version`; its response has separate `left`/`right` reviews or errors and a `complete` flag. This comparison UI does not create a new agent or branch the external conversation. Native copy creation, harness adoption and resource queues remain in development.
-
-An owner can set limits while pairing. Add a JSON policy file after the baseline ID, or use `-` for an empty workspace. For example, `deskvm workspace pair Reviewer demo ./review.key REVIEWED_BASELINE_ID ./limits.json` can use the following limits.
-
-```json
-{"cpus":1,"memory_gib":2,"read_only":true,"max_command_seconds":30,"max_ttl_seconds":900}
-```
-
-The Mac applies the CPU, memory, command and session limits. The guest mounts the project read-only for each command if requested. Takeover and baseline forks inherit these restrictions. Unknown policy fields or invalid limits reject pairing. Existing clients keep the default writable offline configuration.
-
-### Approve a guest HTTPS request from Activity
-
-Offline is the default. To give a retained workspace the option to request an outbound read, pair its client with a policy listing exact public hostnames and your designated loopback HTTP CONNECT proxy. Replace the example address with the port of your own configured proxy.
-
-```json
-{"outbound":{"hosts":["example.com"],"proxy":"127.0.0.1:8080"}}
-```
-
-Acquire with `profile="approved_https"` and register `tools=[workspace.human_help_tool(), *workspace.https_tools()]` on the Deep Agents graph. When it calls `request_https_access`, the graph yields. Show the request in **Agent workspaces → Live**. The person sees the conversation, VM, host, method, operation and expiry. **Allow GET once** authorizes one read on that host, on port 443, for the named command. The harness waits with `workspace.await_https_decision(request_id)` and returns the decision to the originating conversation. The agent can then call `fetch_approved_text(request_id, path)`. Denial, revocation and expiry have distinct states.
-
-The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS answers on the Mac, asks the proxy for a single numeric address, and verifies TLS for the approved hostname. It rejects local destinations, redirects and responses over 4 MiB. An owner can supply a public PEM root certificate in `outbound.trusted_ca` for the chosen route. The guest gets a scoped `deskvm-get` helper. General network access, credentials and browser traffic require separate integrations. A grant expires within 300 seconds and belongs to a single VM, control version and command. If an active grant is revoked, the transfer stops. A request already received by a remote service can have effects there.
-
-### Share a local Firefox preview with the harness
-
-Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v2.tar`. DeskVM verifies the pack and the pinned Debian desktop image. It prepares the browser files once on the Mac. Each workspace attaches a read-only clone and starts a fresh profile. The prior v1 pack is also accepted. Installing v2 updates the window capture bridge for new graphical sessions. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Command-only and personal VMs use their usual startup paths.
-
-Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Agent workspaces → Live**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in that workspace to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
-
-The native viewer forwards Shift and Option and maps Mac Command to Linux Control. Losing focus or closing the viewer releases held keys. If input fills its queue, the viewer pauses while an ordered release reaches the guest. A missing release acknowledgment keeps input paused and shows recovery guidance. An ownership transfer establishes a new input boundary before the next controller receives access. Reopening the viewer uses its existing input queue.
-
-## Status
-
-See [AGENTS.md](AGENTS.md) for the backlog and the progress log, and
-[ROADMAP.md](ROADMAP.md) for the comparison with Lima, UTM, Tart and OrbStack.
-
-## License
-
-MIT. `net/third_party/gvisor-tap-vsock` is a patched copy of
-[gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) under its own Apache-2.0 license.
+The bundled networking helper includes a patched copy of gVisor TAP under Apache-2.0. [Third-party license](net/third_party/gvisor-tap-vsock/LICENSE)

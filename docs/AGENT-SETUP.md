@@ -1,0 +1,31 @@
+# Use DeskVM from an agent harness
+
+The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.24 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
+
+Install the DeskVM app and open **VMs → Install Terminal Command**. The command below installs the copy of the skill supplied by that app. In a regular Terminal the upstream installer offers supported harnesses, including Claude Code, Codex, Cursor and OpenCode. When it recognizes an agent environment, it may select that harness automatically. Its default scope is the current project.
+
+```sh
+deskvm skill install
+```
+
+The installer requires Node.js 22.20+ with npx. For an unattended install, specify a target and scope. Repeat `--agent` to select additional harnesses. The upstream installer can replace an existing skill named `deskvm`; `--yes` accepts that operation for each requested target. The offline copy command below preserves local modifications. Codex, Cursor and OpenCode can discover the same project copy in `.agents/skills`.
+
+```sh
+deskvm install-cli --with-skill --global --agent codex --agent claude-code --yes
+```
+
+If the command is not yet on PATH, use `/Applications/deskvm.app/Contents/MacOS/deskvm` in its place. A source install also accepts `./install.sh --with-skill --global`. Review the bundled instructions with `deskvm skill show`. The picker invokes a pinned version of Vercel’s skills CLI through `npx` and copies the skill to the selected destinations. The package may need a network download on first use. [Upstream targets and locations](https://github.com/vercel-labs/skills/blob/main/docs/agents.md)
+
+## Offline or custom harness
+
+Point DeskVM at the directory your harness scans for skills. It creates `deskvm/SKILL.md` under that directory. Repeating the command recognizes the same copy. If an existing file differs, compare it before updating. Custom Deep Agents applications must expose the chosen skills path to their backend.
+
+```sh
+deskvm skill install --dir ./.agents/skills
+```
+
+## Connect the VM tools
+
+A terminal-enabled harness can run `deskvm sandbox run -- uname -sm` with a workspace-capable build. For an MCP harness, follow the stdio setup for a [disposable command](GUIDE.md#use-the-disposable-tool-from-an-mcp-harness) or a [retained workspace](GUIDE.md#retained-workspaces-over-mcp). Retained access uses a connection, project policy and conversation binding. Keep the connection key in the trusted host configuration.
+
+A first end-to-end check is to ask your harness to run `uname -sm` in a disposable DeskVM guest. For a handoff test, use a paired retained workspace and ask the harness to wait for a choice. Open its link, return a note, and check that the same chat can read it and run another command.

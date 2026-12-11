@@ -3,7 +3,7 @@
 Goal: a Linux app in the VM, a browser first, shows as its own Mac window. No guest desktop,
 standard Mac window controls, sharp on Retina.
 
-## Decisions (with Udi, 2026-12-08)
+## Design decisions, 2026-12-08
 
 - **Own bridge, both ends ours.** A small Wayland compositor in the guest (`guest/deskvm-apps`,
   Rust + Smithay, MIT) and a vsock client in deskvm on the Mac. No third-party Mac apps
@@ -37,7 +37,7 @@ standard Mac window controls, sharp on Retina.
 - Server-side decorations (`xdg-decoration`): apps draw no title bar; the Mac window frame is
   the only frame.
 
-## Direction change (with Udi, 2026-12-09): KDE's own windows
+## KDE window integration, 2026-12-09
 
 The separate compositor (`guest/deskvm-apps`, protocol v1) runs apps beside KDE, so
 single-instance apps cross over (Firefox launched from KDE opened a window in the Apps-mode
