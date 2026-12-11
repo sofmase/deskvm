@@ -581,6 +581,9 @@ pub(crate) fn launch(name: &str, command: &str) -> String {
     if command.trim().is_empty() {
         return "usage: app NAME COMMAND…\n".into();
     }
+    if ops::guest_screen_locked(name) {
+        return format!("{name}: the desktop is locked. Show Desktop and unlock it first.\n");
+    }
     STATE.with(|s| {
         let s = s.borrow();
         match s.by_vm.get(name).and_then(|id| s.conns.get(id)) {
@@ -1872,7 +1875,7 @@ impl AppsMenu {
             };
             let up = connected(vm);
             let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
-            let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop" };
+            let mode = if ops::guest_screen_locked(vm) { "Locked" } else if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop" };
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {mode}")), mtm));
             if !up && !base_ready {
                 let item = self.item(menu, "Starting…", None);
@@ -2084,6 +2087,10 @@ pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
 fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_when_empty: bool) {
     let win = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).cloned()));
     let Some(win) = win else { return };
+    if apps_mode && ops::guest_screen_locked(vm) {
+        show_desktop(vm, mtm);
+        return;
+    }
     if apps_mode && !connected(vm) {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&ns("Apps mode is not available yet"));

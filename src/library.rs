@@ -2396,6 +2396,10 @@ impl Manager {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.apps.clone()).unwrap_or_default()
     }
 
+    pub(crate) fn locked_quick_vm(&self) -> Option<String> {
+        self.quick_launch_vm().filter(|vm| ops::guest_screen_locked(vm))
+    }
+
     pub(crate) fn quick_app_progress(&self) -> Option<String> {
         let pending = self.ivars().quick_launch.borrow();
         let request = pending.as_ref()?;
@@ -2614,6 +2618,28 @@ impl Manager {
         }
 
         let app = request.apps[0];
+        if ops::guest_screen_locked(&vm) {
+            let until = Instant::now() + Duration::from_secs(90);
+            request.deadline = Some(until);
+            if let Some(QuickAppPreparation::WaitingForSession(deadline)) = request.preparation.as_mut() {
+                *deadline = until;
+            }
+            let desktop_requested = app == debian::App::Desktop;
+            if desktop_requested {
+                request.apps.remove(0);
+                request.preparation = None;
+                if request.apps.is_empty() {
+                    pending.take();
+                }
+            }
+            drop(pending);
+            let hidden = self.ivars().running.borrow().get(&vm)
+                .is_some_and(|w| w.apps_mode() || !w.window().isVisible());
+            if desktop_requested || hidden {
+                apps::show_desktop(&vm, self.mtm());
+            }
+            return;
+        }
         match &request.preparation {
             None => {
                 let (sender, receiver) = mpsc::channel();
@@ -2785,17 +2811,25 @@ impl Manager {
         apps::refresh_status_panel();
         apps::resume_pending(self.mtm());
         if !self.ivars().quitting.get() {
+            let locked: Vec<String> = self.ivars().running.borrow().iter()
+                .filter(|(name, w)| w.apps_mode() && ops::guest_screen_locked(name))
+                .map(|(name, _)| name.clone()).collect();
+            for name in locked {
+                apps::show_desktop(&name, self.mtm());
+            }
             self.check_quick_launch();
         }
-        let up: BTreeSet<String> = self
-            .ivars()
-            .running
-            .borrow()
-            .iter()
-            .filter(|(_, w)| w.raw_state() == VZVirtualMachineState::Running)
-            .map(|(n, _)| n.clone())
-            .collect();
-        ops::set_watched(up);
+        let mut up = BTreeSet::new();
+        let mut apps_mode = BTreeSet::new();
+        for (name, w) in self.ivars().running.borrow().iter() {
+            if w.raw_state() == VZVirtualMachineState::Running {
+                up.insert(name.clone());
+                if w.apps_mode() {
+                    apps_mode.insert(name.clone());
+                }
+            }
+        }
+        ops::set_watched(up, apps_mode);
 
         if Self::all_names() != *self.ivars().names.borrow() {
             self.rebuild();

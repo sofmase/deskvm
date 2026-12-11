@@ -53,6 +53,16 @@ pub(crate) enum Plasma {
 
 pub(crate) const PLASMA_STATS: &str = r#"
 if grep -qx 'debian-13-base' /etc/deskvm-template 2>/dev/null; then echo debian_base=1; fi
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+if locker=$(busctl --user --timeout=1 call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus GetNameOwner s org.freedesktop.ScreenSaver 2>/dev/null); then
+    echo "locker_owner=$locker"
+    if [ "$(busctl --user --timeout=1 call org.freedesktop.ScreenSaver /org/freedesktop/ScreenSaver \
+        org.freedesktop.ScreenSaver GetActive 2>/dev/null)" = 'b true' ]; then
+        echo screen_locked=1
+    fi
+fi
 if pgrep -x -u "$(id -u)" plasmashell >/dev/null; then
     echo plasma=running
 elif [ -f /var/lib/deskvm/plasma-installed ]; then

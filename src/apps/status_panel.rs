@@ -56,6 +56,11 @@ define_class!(
         /// Cancel while Quick Launch works; Show once its window opened behind another app.
         #[unsafe(method(cancelQuickLaunch:))]
         fn cancel_quick_launch(&self, _sender: Option<&AnyObject>) {
+            let locked = MANAGER.with(|m| m.get().and_then(|m| m.locked_quick_vm()));
+            if let Some(vm) = locked {
+                show_desktop(&vm, self.mtm());
+                return;
+            }
             let ready = self.ivars().linger.borrow().as_ref().filter(|l| l.ready.is_some()).map(|l| l.vm.clone());
             if let Some(vm) = ready {
                 front_newest(&vm, self.mtm());
@@ -201,6 +206,7 @@ impl StatusItem {
     /// Each second: what Quick Launch is doing, with the time it has taken so far.
     fn update_hud(&self) {
         let (vm, apps) = MANAGER.with(|m| m.get().map(|m| (m.quick_launch_vm(), m.quick_launch_apps())).unwrap_or_default());
+        let locked = vm.as_deref().is_some_and(ops::guest_screen_locked);
         let detail = if let Some(vm) = vm {
             let started = *self.ivars().started.get().get_or_insert_with(Instant::now);
             self.ivars().started.set(Some(started));
@@ -210,12 +216,16 @@ impl StatusItem {
             }
             *self.ivars().linger.borrow_mut() = Some(Linger { vm: vm.clone(), windows: window_count(&vm), since: Instant::now(), ready: None });
             let secs = started.elapsed().as_secs();
-            let stuck = !connected(&vm) && MANAGER.with(|m| {
+            let stuck = !locked && !connected(&vm) && MANAGER.with(|m| {
                 m.get().is_some_and(|m| m.is_up(&vm) && m.quick_session_stalled())
             });
             self.ivars().stuck.set(stuck);
-            let step = if stuck { format!("{vm}'s desktop is not answering") } else { quick_progress().unwrap_or_default() };
-            format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
+            if locked {
+                "Unlock Debian to continue".into()
+            } else {
+                let step = if stuck { format!("{vm}'s desktop is not answering") } else { quick_progress().unwrap_or_default() };
+                format!("{} · {}:{:02}", library::capitalize(&step), secs / 60, secs % 60)
+            }
         } else {
             let app = NSApplication::sharedApplication(self.mtm());
             let mut linger = self.ivars().linger.borrow_mut();
@@ -253,8 +263,8 @@ impl StatusItem {
             "Opening the window…".to_string()
         };
         let hud = self.hud();
-        hud.spinner.setHidden(false);
-        hud.button.setTitle(&ns(if self.ivars().stuck.get() { "Restart VM" } else { "Cancel" }));
+        hud.spinner.setHidden(locked);
+        hud.button.setTitle(&ns(if locked { "Show Desktop" } else if self.ivars().stuck.get() { "Restart VM" } else { "Cancel" }));
         hud.button.setKeyEquivalent(&ns(""));
         hud.title.setStringValue(&ns(&format!("Opening {}", self.ivars().names.borrow())));
         hud.detail.setStringValue(&ns(&detail));

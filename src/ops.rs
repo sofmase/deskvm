@@ -145,6 +145,8 @@ pub(crate) struct GuestInfo {
     pub(crate) desktop: bool,
     pub(crate) plasma: crate::debian::Plasma,
     pub(crate) debian_base: bool,
+    pub(crate) screen_locked: bool,
+    locker_owner: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -156,10 +158,15 @@ pub(crate) enum Forward {
 
 static GUEST: Mutex<BTreeMap<String, GuestInfo>> = Mutex::new(BTreeMap::new());
 static WATCH: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static WATCH_APPS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static FORWARDS: Mutex<BTreeMap<String, BTreeMap<u16, Forward>>> = Mutex::new(BTreeMap::new());
 
 pub(crate) fn guest_info(name: &str) -> Option<GuestInfo> {
     GUEST.lock().unwrap().get(name).cloned()
+}
+
+pub(crate) fn guest_screen_locked(name: &str) -> bool {
+    GUEST.lock().unwrap().get(name).is_some_and(|g| g.error.is_none() && g.screen_locked)
 }
 
 pub(crate) fn forwards(name: &str) -> BTreeMap<u16, Forward> {
@@ -167,7 +174,7 @@ pub(crate) fn forwards(name: &str) -> BTreeMap<u16, Forward> {
 }
 
 /// Which VMs the monitor should poll (the running ones).
-pub(crate) fn set_watched(names: BTreeSet<String>) {
+pub(crate) fn set_watched(names: BTreeSet<String>, apps: BTreeSet<String>) {
     let mut w = WATCH.lock().unwrap();
     for gone in w.difference(&names) {
         GUEST.lock().unwrap().remove(gone);
@@ -178,6 +185,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>) {
         close_ssh(gone);
     }
     *w = names;
+    *WATCH_APPS.lock().unwrap() = apps;
 }
 
 const STATS_SCRIPT: &str = r#"
@@ -224,6 +232,8 @@ fn parse_stats(text: &str, guest_ip: &str) -> GuestInfo {
             "kernel" => g.kernel = v.to_string(),
             "desktop" => g.desktop = v.trim() == "1",
             "debian_base" => g.debian_base = v == "1",
+            "screen_locked" => g.screen_locked = v == "1",
+            "locker_owner" => g.locker_owner = Some(v.to_string()),
             "plasma" => {
                 use crate::debian::Plasma;
                 g.plasma = match v {
@@ -707,11 +717,50 @@ fi
     }
 }
 
+/// Keep an idle-lock inhibitor alive for as long as its SSH input is open. This also
+/// covers guests whose preinstalled Apps helper tried to inhibit before Plasma was ready.
+struct AppsLockInhibitor {
+    owner: String,
+    ssh: std::process::Child,
+}
+
+impl AppsLockInhibitor {
+    fn start(cfg: &Config, owner: &str) -> std::io::Result<Self> {
+        let ssh = Command::new("ssh")
+            .args(["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no"])
+            .args(ssh_args(cfg))
+            .arg(r#"set -e
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+command -v kde-inhibit >/dev/null
+kde-inhibit --screenSaver tail --pid="$$" -f /dev/null </dev/null &
+inhibitor=$!
+trap 'kill "$inhibitor" 2>/dev/null || true; wait "$inhibitor" 2>/dev/null || true' EXIT
+cat >/dev/null
+"#)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self { owner: owner.into(), ssh })
+    }
+}
+
+impl Drop for AppsLockInhibitor {
+    fn drop(&mut self) {
+        self.ssh.stdin.take();
+        let _ = self.ssh.kill();
+        let _ = self.ssh.wait();
+    }
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
 /// forwards in step with what it listens on, and apply a pending hostname.
 pub(crate) fn start_monitor() {
-    std::thread::spawn(|| loop {
+    let mut inhibitors = BTreeMap::<String, AppsLockInhibitor>::new();
+    std::thread::spawn(move || loop {
         let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
+        inhibitors.retain(|name, _| WATCH_APPS.lock().unwrap().contains(name));
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
             let script = if cfg.distro == "debian" {
@@ -736,6 +785,20 @@ pub(crate) fn start_monitor() {
                 let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
                 for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
                     crate::vm_log(&cfg, line);
+                }
+            }
+            let should_inhibit = info.error.is_none() && !info.screen_locked
+                && WATCH_APPS.lock().unwrap().contains(&name);
+            let owner = info.locker_owner.as_deref().filter(|_| should_inhibit);
+            let current = inhibitors.get_mut(&name).is_some_and(|inhibitor| {
+                owner == Some(inhibitor.owner.as_str()) && matches!(inhibitor.ssh.try_wait(), Ok(None))
+            });
+            if !current {
+                inhibitors.remove(&name);
+                if let Some(owner) = owner {
+                    if let Ok(inhibitor) = AppsLockInhibitor::start(&cfg, owner) {
+                        inhibitors.insert(name.clone(), inhibitor);
+                    }
                 }
             }
             if info.error.is_none() {
