@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const PORT: u32 = 7101;
 const MAX_REQUEST: usize = 128 * 1024;
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
-const HELP: &str = "usage: deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]";
+const HELP: &str = "usage: deskvm sandbox run [--json] [--cancel-on-stdin-close] [--timeout SECONDS] -- PROGRAM [ARG ...]";
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn interrupted(_: libc::c_int) {
@@ -470,9 +470,11 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     let mut options = args[1..delimiter].iter();
     let mut timeout = 60;
     let mut capture = false;
+    let mut cancel_on_close = false;
     while let Some(option) = options.next() {
         match option.as_str() {
             "--json" => capture = true,
+            "--cancel-on-stdin-close" => cancel_on_close = true,
             "--timeout" => {
                 timeout = options
                     .next()
@@ -497,6 +499,12 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
             libc::SIGTERM,
             interrupted as *const () as libc::sighandler_t,
         );
+    }
+    if cancel_on_close {
+        std::thread::spawn(|| {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            INTERRUPTED.store(true, Ordering::Release);
+        });
     }
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;

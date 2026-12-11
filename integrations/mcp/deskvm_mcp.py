@@ -22,13 +22,16 @@ def server(binary: Path) -> FastMCP:
         if len("\0".join(argv).encode()) > 128 * 1024:
             raise ValueError("Command arguments exceed 128 KiB.")
         proc = await asyncio.create_subprocess_exec(
-            executable, "sandbox", "run", "--json", "--timeout", str(timeout), "--", *argv,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            executable, "sandbox", "run", "--json", "--cancel-on-stdin-close",
+            "--timeout", str(timeout), "--", *argv,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        read = asyncio.create_task(proc.communicate())
+        # Keep stdin open for the duration of the call. Kernel EOF also cancels
+        # the guest if the MCP server is forcibly terminated.
+        read = asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())
         try:
-            stdout, stderr = await asyncio.shield(read)
+            stdout, stderr, _ = await asyncio.shield(read)
         finally:
             # Let DeskVM stop Virtualization.framework and dispose of its guest disk.
             if proc.returncode is None:

@@ -978,9 +978,15 @@ fn pair(
         let _ = fs::remove_file(file);
         return Err(e);
     }
+    let profiles: &[&str] = if policy.outbound.is_some() {
+        &["offline", "approved_https"]
+    } else {
+        &["offline"]
+    };
     println!(
         "{}",
-        json!({"client":id,"project":project,"baseline":baseline,"profile":"offline","policy":policy})
+        json!({"client":id,"project":project,"baseline":baseline,"profile":"offline",
+               "available_profiles":profiles,"policy":policy})
     );
     Ok(())
 }

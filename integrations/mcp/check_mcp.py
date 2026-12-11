@@ -1,6 +1,8 @@
 """Exercise the public MCP client/server transport with a cached Debian fixture."""
 import argparse
 import asyncio
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +11,36 @@ import tempfile
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.shared.message import SessionMessage
+
+
+async def check_server_loss(settings, root):
+    process = await asyncio.create_subprocess_exec(
+        settings.command, *settings.args, env={**os.environ, **settings.env},
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+    )
+    async def send(method, params, request_id=None):
+        message=dict(jsonrpc="2.0",method=method,params=params)
+        if request_id is not None:
+            message["id"]=request_id
+        process.stdin.write(json.dumps(message).encode()+b"\n")
+        await process.stdin.drain()
+    try:
+        async with asyncio.timeout(20):
+            await send("initialize",dict(protocolVersion="2025-11-25",capabilities={},
+                                         clientInfo=dict(name="DeskVM interruption check",version="1")),1)
+            assert json.loads(await process.stdout.readline())["id"] == 1
+            await send("notifications/initialized",{})
+            await send("tools/call",dict(name="run_in_vm",arguments=dict(argv=["sleep","90"],timeout=110)),2)
+            while not list((root/".sandboxes").glob("run-*")):
+                await asyncio.sleep(.1)
+            process.kill()
+            await process.wait()
+            while list((root/".sandboxes").glob("run-*")):
+                await asyncio.sleep(.1)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 async def check_cancel(settings, root):
@@ -65,7 +97,8 @@ async def check(binary, template):
             assert invalid.isError
             assert not list((root/".sandboxes").glob("run-*"))
         await check_cancel(settings, root)
-        print("PASS: MCP discovery, two independent real Debian calls, exit 125 versus timeout, invalid input, cancel notification and disk cleanup.")
+        await check_server_loss(settings, root)
+        print("PASS: MCP discovery, independent real Debian calls, guest exit versus timeout, invalid input and cleanup after cancellation or server crash.")
 
 
 if __name__ == "__main__":

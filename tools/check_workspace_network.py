@@ -89,7 +89,9 @@ def check(lib):
         settings=lib.root/"policy.json"
         settings.write_text(json.dumps({"outbound":{"hosts":[HOST],"proxy":f"127.0.0.1:{port}","trusted_ca":pem}}))
         key=lib.root/"outbound.key"
-        lib.cli("workspace","pair","Dependency reader","pkg",key,"-",settings).check_returncode()
+        pairing=lib.cli("workspace","pair","Dependency reader","pkg",key,"-",settings)
+        pairing.check_returncode()
+        assert json.loads(pairing.stdout)["available_profiles"] == ["offline","approved_https"]
         req=dict(request_id="start",conversation="chat",project="pkg",profile="approved_https",ttl_seconds=180)
         def ready(s):
             ids={k:s[k] for k in ("session","run")}
