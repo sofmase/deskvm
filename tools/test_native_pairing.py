@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from mcp import StdioServerParameters
-from test_retained_mcp import SERVER, connect, lease, scope
+from test_retained_mcp import connect, lease, scope
 
 fixture = runpy.run_path(str(Path(__file__).with_name("test-workspaces.py")))
 Library, until = fixture["Library"], fixture["until"]
@@ -84,6 +84,10 @@ def check(lib):
         dialog = modal("Done")
         config = next(json.loads(t) for t in dialog["text"] if t.startswith("{\n"))
         assert "YOUR_CHAT_ID" in config["mcp_args"]
+        script = Path(config["mcp_script"])
+        assert script.is_absolute() and script.is_file()
+        if lib.binary.parent.name == "MacOS":
+            assert script.is_relative_to(lib.binary.parents[1] / "Resources")
         assert "io.deskvm/conversation" in "\n".join(dialog["text"])
         answer("Done")
         return config
@@ -91,7 +95,7 @@ def check(lib):
     def displayed_mcp(config):
         arguments = ["alpha" if value == "YOUR_CHAT_ID" else value for value in config["mcp_args"]]
         return StdioServerParameters(command=sys.executable,
-            args=[str(SERVER), *arguments], env=dict(os.environ, DESKVM_ROOT=config["DESKVM_ROOT"]))
+            args=["-B", config["mcp_script"], *arguments], env=dict(os.environ, DESKVM_ROOT=config["DESKVM_ROOT"]))
 
     lib.cli("activity").check_returncode()
     press("connect")

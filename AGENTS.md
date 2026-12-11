@@ -665,6 +665,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- **2026-12-12, self-contained harness setup** (Codex). The app includes its MCP and Deep Agents adapters alongside their shared helper. Native connection settings expose the installed MCP script path. The native pairing fixture launches that script from the displayed settings.
+
 - **2026-12-12, combined Mac apps and agent workspaces** (Codex). Merged personal app identities and persistent shortcuts from `ec504b7` with the Library and portable skill at `5ea9da4`. The integration fixture passed 71 Rust tests and native handoff. The included CLI passed the four-target installer matrix, an interrupted install and retry, preservation of offline local edits and repeat installation into an isolated account.
 
 ### 2026-12-12

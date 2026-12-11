@@ -50,16 +50,8 @@ fn copy_to(root: &Path) -> Result<String, String> {
 }
 
 fn bundled_source() -> Result<PathBuf, String> {
-    let executable = crate::cli::executable().map_err(|e| e.to_string())?;
-    let bin = executable
-        .parent()
-        .ok_or("Cannot locate the DeskVM executable.")?;
-    let candidates = [
-        bin.join("../Resources/skills/deskvm"),
-        bin.join("deskvm.app/Contents/Resources/skills/deskvm"),
-    ];
-    candidates.into_iter().find(|dir| fs::read(dir.join("SKILL.md")).is_ok_and(|b| b == SKILL.as_bytes()))
-        .and_then(|dir| dir.canonicalize().ok())
+    crate::cli::resource("skills/deskvm")
+        .filter(|dir| fs::read(dir.join("SKILL.md")).is_ok_and(|b| b == SKILL.as_bytes()))
         .ok_or_else(|| "Open the matching DeskVM app bundle, or use 'deskvm skill install --dir PATH' for a self-contained copy.".to_owned())
 }
 

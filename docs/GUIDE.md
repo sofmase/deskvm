@@ -213,14 +213,14 @@ timeouts return 125. Choose a retained workspace whenever the command needs proj
 
 ### Use the disposable tool from an MCP harness
 
-Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](../integrations/mcp/deskvm_mcp.py) over stdio. Replace the three paths with the absolute paths on that Mac.
+Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](../integrations/mcp/deskvm_mcp.py) over stdio. Set the Python path to that environment. The example uses the adapters bundled with DeskVM in Applications. Adjust both app paths if you installed it elsewhere.
 
 ```json
 {
   "mcpServers": {
     "deskvm": {
       "command": "/path/to/venv/bin/python",
-      "args": ["/path/to/deskvm_mcp.py", "--binary", "/Applications/deskvm.app/Contents/MacOS/deskvm"]
+      "args": ["-B", "/Applications/deskvm.app/Contents/Resources/integrations/mcp/deskvm_mcp.py", "--binary", "/Applications/deskvm.app/Contents/MacOS/deskvm"]
     }
   }
 }
@@ -244,7 +244,7 @@ A shared MCP server accepts a per-request conversation reference in `_meta["io.d
 
 Open **Activity → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
 
-After **Grant access**, Activity shows the private key path and adapter settings. Use the displayed `mcp_args` with `deskvm_mcp.py`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
+After **Grant access**, Activity shows the private key path and adapter settings. Launch Python with `-B`, the displayed `mcp_script` path and `mcp_args`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
 
 CLI pairing remains available. The command creates a new owner-readable key file. Keep its path in the harness configuration.
 
@@ -273,10 +273,10 @@ A one-shot disk expires when its command exits. Acquire a retained workspace bef
 
 ### Retained workspaces over MCP
 
-Add `--project` to the MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The source checkout supplies these files in `integrations/`. A downloaded adapter bundle places all three together.
+Add `--project` to the MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The app supplies these files under `Contents/Resources/integrations/`. A source checkout also includes them in `integrations/`.
 
 ```sh
-python integrations/mcp/deskvm_mcp.py \
+python -B /Applications/deskvm.app/Contents/Resources/integrations/mcp/deskvm_mcp.py \
   --binary /absolute/path/to/deskvm \
   --client-key /absolute/path/to/paired.key \
   --project demo --conversation chat-42

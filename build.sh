@@ -24,6 +24,11 @@ APP=target/release/deskvm.app.new
 rm -rf target/release/deskvm.app.new
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp -R skills "$APP/Contents/Resources/skills"
+adapters="$APP/Contents/Resources/integrations"
+mkdir -p "$adapters/mcp" "$adapters/langchain"
+cp integrations/deskvm_files.py "$adapters/"
+cp integrations/mcp/deskvm_mcp.py integrations/mcp/deskvm_workspaces.py "$adapters/mcp/"
+cp integrations/langchain/deskvm_backend.py integrations/langchain/deskvm_tool.py "$adapters/langchain/"
 cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
 [ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

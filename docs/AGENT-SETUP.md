@@ -26,6 +26,8 @@ deskvm skill install --dir ./.agents/skills
 
 ## Connect the VM tools
 
+The app includes its MCP and Deep Agents adapters in `deskvm.app/Contents/Resources/integrations/`. For MCP, use a Python environment with `mcp==1.30.0`. In the Library’s connection settings, copy the `mcp_script` path and use the displayed arguments for that chat. The guide below includes a complete configuration.
+
 A terminal-enabled harness can run `deskvm sandbox run -- uname -sm` with a workspace-capable build. For an MCP harness, follow the stdio setup for a [disposable command](GUIDE.md#use-the-disposable-tool-from-an-mcp-harness) or a [retained workspace](GUIDE.md#retained-workspaces-over-mcp). Retained access uses a connection, project policy and conversation binding. Keep the connection key in the trusted host configuration.
 
 A first end-to-end check is to ask your harness to run `uname -sm` in a disposable DeskVM guest. For a handoff test, use a paired retained workspace and ask the harness to wait for a choice. Open its link, return a note, and check that the same chat can read it and run another command.

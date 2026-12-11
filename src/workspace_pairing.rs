@@ -414,6 +414,7 @@ impl Manager {
     fn show_connection(&self, connection: &serde_json::Value) {
         let settings = serde_json::json!({
             "binary":std::env::current_exe().ok(), "client_key":connection["client_key"],
+            "mcp_script": crate::cli::resource("integrations/mcp/deskvm_mcp.py"),
             "project":connection["project"], "DESKVM_ROOT":crate::vms_root(),
             "client":connection["client"], "baseline":connection["baseline"], "policy":connection["policy"],
             "mcp_args": ["--binary",std::env::current_exe().ok(),"--client-key",connection["client_key"],"--project",connection["project"],"--conversation","YOUR_CHAT_ID"],
@@ -423,7 +424,7 @@ impl Manager {
         dialog.setInformativeText(&ns(if connection["client_key"].is_null() {
             "This connection was configured outside Activity. Use its original key file with the DeskVM adapter and this library."
         } else {
-            "Launch deskvm_mcp.py with mcp_args below, replacing YOUR_CHAT_ID with this chat's stable ID. For multiple chats, omit --conversation and supply io.deskvm/conversation metadata on each call. Deep Agents uses its Client.conversation setting. Defaults fit the granted limits. Keep the key file private. Settings and revocation remain in Activity."
+            "In your harness, launch Python with -B, the mcp_script path, and mcp_args. Replace YOUR_CHAT_ID with this chat's stable ID. For multiple chats, omit --conversation and supply io.deskvm/conversation metadata on each call. Deep Agents uses its Client.conversation setting. Keep the key file private. Manage this connection in the Library."
         }));
         dialog.setAccessoryView(Some(
             &self.pairing_text(&serde_json::to_string_pretty(&settings).unwrap(), 260.0),

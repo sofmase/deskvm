@@ -19,6 +19,21 @@ pub(crate) fn executable() -> io::Result<PathBuf> {
     std::env::current_exe()?.canonicalize()
 }
 
+/// Locate a companion to this executable in the app bundle or a Cargo build.
+pub(crate) fn resource(relative: &str) -> Option<PathBuf> {
+    let executable = executable().ok()?;
+    let bin = executable.parent()?;
+    if bin.ends_with("Contents/MacOS") {
+        return bin.join("../Resources").join(relative).canonicalize().ok();
+    }
+    let bundled = bin.join("deskvm.app/Contents/Resources").join(relative);
+    bundled.canonicalize().ok().or_else(|| {
+        let target = bin.parent()?;
+        if !target.ends_with("target") { return None; }
+        target.parent()?.join(relative).canonicalize().ok()
+    })
+}
+
 fn read_only_volume(path: &Path) -> io::Result<bool> {
     let path = CString::new(path.as_os_str().as_encoded_bytes())?;
     let mut info = MaybeUninit::<libc::statfs>::uninit();
