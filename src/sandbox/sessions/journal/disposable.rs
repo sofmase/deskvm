@@ -35,10 +35,9 @@ pub(in crate::sandbox) struct Recording<'a> {
 impl<'a> Recording<'a> {
     pub(in crate::sandbox) fn begin(
         id: &'a str,
-        slot: &Slot,
         context: Context<'_>,
         timeout: Option<Duration>,
-    ) -> Result<Self> {
+    ) -> Result<(Slot, Self)> {
         for value in [context.conversation, context.call_id]
             .into_iter()
             .flatten()
@@ -88,6 +87,7 @@ impl<'a> Recording<'a> {
         } else {
             None
         };
+        let slot = Slot::acquire(&vms_root().join(".sandboxes"), policy.memory_gib)?;
         tx.execute("UPDATE disposable_calls SET state='interrupted',finished=? WHERE slot=? AND finished IS NULL",
             params![now(), slot.index]).msg()?;
         fs::write(slot.dir.join("invocation"), id).map_err(|e| e.to_string())?;
@@ -102,12 +102,15 @@ impl<'a> Recording<'a> {
                     .min(policy.max_ttl_seconds),
             ))
         });
-        Ok(Self {
-            db,
-            id,
-            policy,
-            timeout,
-        })
+        Ok((
+            slot,
+            Self {
+                db,
+                id,
+                policy,
+                timeout,
+            },
+        ))
     }
 
     pub(in crate::sandbox) fn running(&self) -> Result<()> {

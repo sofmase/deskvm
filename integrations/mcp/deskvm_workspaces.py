@@ -93,7 +93,7 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         profile: Literal["offline", "approved_https"] = "offline",
         from_baseline_of: Lease | None = None,
     ) -> dict[str, Any]:
-        """Acquire a VM for project files, later calls, or human help. Reuse request_id to reconnect. Poll workspace_status until ready. A fork starts from the approved project baseline."""
+        """Acquire a VM for project files, later calls, or human help. Reuse request_id to reconnect. Keep the returned IDs and poll workspace_status through queued/preparing until ready. Waiting counts toward the deadline; release explicitly to cancel. A fork starts from the approved project baseline."""
         chat = conversation(ctx)
         if from_baseline_of is not None:
             await checked(ctx, from_baseline_of)

@@ -37,7 +37,7 @@ def click(lib, key):
                 profile="offline", ttl_seconds=150)
     ids = {k:s[k] for k in ("session", "run")}
     state = until(lambda:lib.rpc(key,"reconnect",**ids)["workspace"],
-                  lambda w:w["phase"]!="preparing",seconds=100)
+                  lambda w:w["phase"] not in ("queued", "preparing"),seconds=100)
     if state["phase"]!="ready":
         raise RuntimeError(state["detail"])
     ready = time.monotonic()
@@ -82,7 +82,7 @@ def group(lib, key, count):
         }
     finally:
         for session in lib.rpc(None, "activity"):
-            if session["phase"] in ("preparing", "ready", "lost"):
+            if session["phase"] in ("queued", "preparing", "ready", "lost"):
                 lib.rpc(None, "end", session=session["session"], version=session["version"])
 
 

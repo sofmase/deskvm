@@ -22,6 +22,13 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from deskvm_files import FILE as _FILE
 
 
+class WorkspacePending(RuntimeError):
+    """Readiness wait ended; this authorized workspace may still start later."""
+    def __init__(self, workspace):
+        self.workspace = workspace
+        super().__init__(f"Workspace {workspace['session']}/{workspace['run']} is {workspace['phase']}. It may still start; reconnect or explicitly release it to cancel.")
+
+
 @dataclass(frozen=True)
 class Client:
     """Trusted harness configuration, outside the model's tool schema."""
@@ -50,9 +57,11 @@ class Client:
                               from_baseline_of=from_baseline_of)
         backend = DeskVMSandbox(self, workspace)
         deadline = time.monotonic() + startup_timeout
-        while workspace["phase"] == "preparing" and time.monotonic() < deadline:
+        while workspace["phase"] in ("queued", "preparing") and time.monotonic() < deadline:
             time.sleep(.15)
             workspace = backend.status()["workspace"]
+        if workspace["phase"] in ("queued", "preparing"):
+            raise WorkspacePending(workspace)
         if workspace["phase"] != "ready" or workspace["owner"] != "agent":
             raise RuntimeError(workspace["detail"] or f"Workspace is {workspace['phase']}, controlled by {workspace['owner']}.")
         return backend

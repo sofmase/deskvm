@@ -37,7 +37,7 @@ def measure(lib, baseline, pair_count, solo_count):
         s=lib.rpc(key,"acquire",request_id=tag,conversation=tag,project="fixture",profile="offline",ttl_seconds=100)
         ids={k:s[k] for k in ("session","run")}
         try:
-            s=until(lambda:lib.rpc(key,"reconnect",**ids)["workspace"],lambda v:v["phase"]!="preparing",seconds=90)
+            s=until(lambda:lib.rpc(key,"reconnect",**ids)["workspace"],lambda v:v["phase"] not in ("queued", "preparing"),seconds=90)
             if s["phase"]!="ready":
                 raise RuntimeError(s["detail"])
             result=lib.rpc(key,"exec",**ids,version=s["version"],operation="first",

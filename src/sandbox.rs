@@ -25,74 +25,9 @@ extern "C" fn interrupted(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
-struct Slot {
-    index: u8,
-    dir: PathBuf,
-    lock: File,
-}
-
-impl Slot {
-    fn try_lock(path: &Path, create: bool) -> Result<Option<File>, String> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(create)
-            .truncate(false)
-            .open(path)
-            .map_err(|e| e.to_string())?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(Some(file));
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() == io::ErrorKind::WouldBlock {
-            Ok(None)
-        } else {
-            Err(e.to_string())
-        }
-    }
-    fn acquire(root: &Path) -> Result<Self, String> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root)
-            .map_err(|e| e.to_string())?;
-        for n in 0..2 {
-            let Some(lock) = Self::try_lock(&root.join(format!("slot-{n}.lock")), true)? else {
-                continue;
-            };
-            let dir = root.join(format!("run-{n}"));
-            // The previous process released its lock or exited. Reclaim its disposable disk.
-            match fs::remove_dir_all(&dir) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .map_err(|e| e.to_string())?;
-            return Ok(Self {
-                index: n,
-                dir,
-                lock,
-            });
-        }
-        Err("Both disposable workspaces are busy. Retry after a run finishes.".into())
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.dir) {
-            eprintln!(
-                "Could not remove disposable workspace {}: {e}",
-                self.dir.display()
-            );
-        }
-        unsafe {
-            libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN);
-        }
-    }
-}
+mod capacity;
+use capacity::Slot;
+pub(crate) use capacity::Limits;
 
 fn seed(
     dir: &Path,
@@ -626,8 +561,7 @@ fn execute(
     id: &str,
     context: disposable::Context<'_>,
 ) -> Result<GuestResult, String> {
-    let slot = Slot::acquire(&vms_root().join(".sandboxes"))?;
-    let call = disposable::Recording::begin(id, &slot, context, timeout)?;
+    let (slot, call) = disposable::Recording::begin(id, context, timeout)?;
     let result = (|| {
         let _watch = call.watch()?;
         let policy = &call.policy;
@@ -741,20 +675,29 @@ mod tests {
     #[test]
     fn simultaneous_runs_never_claim_each_others_disks() {
         let root =
-            std::env::temp_dir().join(format!("deskvm-slot-{:016x}", getrandom::u64().unwrap()));
-        let a = Slot::acquire(&root).unwrap();
-        let b = Slot::acquire(&root).unwrap();
+            std::env::temp_dir().join(format!("deskvm-slot-{:016x}", getrandom::u64().unwrap())).join(".sandboxes");
+        let acquire = || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(slot) = Slot::reserve(&root, 2, true).unwrap() { break slot; }
+                assert!(Instant::now() < deadline, "released reservation stayed occupied");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let a = acquire();
+        let b = acquire();
         assert_ne!(a.dir, b.dir);
         fs::write(a.dir.join("disk"), b"private").unwrap();
-        assert!(Slot::acquire(&root).is_err());
+        assert!(Slot::acquire(&root, 2).is_err());
         let reuse = a.dir.clone();
         drop(a);
-        let c = Slot::acquire(&root).unwrap();
+        // Parallel subprocess tests can inherit the descriptor until exec.
+        let c = acquire();
         assert_eq!(c.dir, reuse);
         assert!(!c.dir.join("disk").exists());
         assert!(b.dir.is_dir());
         drop(b);
         drop(c);
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 }

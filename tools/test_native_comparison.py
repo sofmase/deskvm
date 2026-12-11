@@ -43,7 +43,7 @@ def check(lib):
     def state(s):
         return lib.rpc(key, "reconnect", session=s["session"], run=s["run"])["workspace"]
     def ready(s):
-        result = until(lambda: state(s), lambda v: v["phase"] != "preparing")
+        result = until(lambda: state(s), lambda v: v["phase"] not in ("queued", "preparing"))
         assert result["phase"] == "ready", result
         return result
     a = ready(a)
@@ -273,7 +273,7 @@ def check(lib):
         other_key = lib.root / f"other-{index}.key"
         cli_json("workspace", "pair", "Same harness", "native-compare", other_key, *([base] if base else []))
         other = lib.rpc(other_key, "acquire", project="native-compare", request_id="other", conversation="same-chat", profile="offline", ttl_seconds=120)
-        other = until(lambda: lib.rpc(other_key, "reconnect", session=other["session"], run=other["run"])["workspace"], lambda s: s["phase"] != "preparing")
+        other = until(lambda: lib.rpc(other_key, "reconnect", session=other["session"], run=other["run"])["workspace"], lambda s: s["phase"] not in ("queued", "preparing"))
         assert other["phase"] == "ready"
         other = lib.rpc(None, "take", session=other["session"], version=other["version"])
         error = lib.rpc(None, "compare", left=a["session"], left_version=state(a)["version"], right=other["session"], right_version=other["version"], denied=True)

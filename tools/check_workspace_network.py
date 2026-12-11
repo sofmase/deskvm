@@ -96,7 +96,7 @@ def check(lib):
         def ready(s):
             ids={k:s[k] for k in ("session","run")}
             until=time.monotonic()+60
-            while s["phase"]=="preparing" and time.monotonic()<until:
+            while s["phase"] in ("queued", "preparing") and time.monotonic()<until:
                 time.sleep(.1)
                 s=lib.rpc(key,"reconnect",**ids)["workspace"]
             assert s["phase"]=="ready",s

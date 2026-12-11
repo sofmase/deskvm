@@ -20,7 +20,9 @@ pub(crate) fn parse(url: &str) -> Result<(&str, &str)> {
 }
 
 pub(super) fn url(session: &Session) -> Result<String> {
-    if session.expires <= now() || !matches!(session.phase.as_str(), "preparing" | "ready") {
+    if session.expires <= now()
+        || !matches!(session.phase.as_str(), "queued" | "preparing" | "ready")
+    {
         return Err(UNAVAILABLE.into());
     }
     Ok(format!(

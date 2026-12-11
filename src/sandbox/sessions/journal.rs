@@ -32,6 +32,7 @@ pub(crate) struct Session {
     pub policy: super::super::WorkspacePolicy,
     pub profile: String,
     pub network: Option<Grant>,
+    pub queue_position: Option<i64>,
 }
 fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
@@ -39,7 +40,7 @@ fn public_policy<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -70,6 +71,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
                     Box::new(e),
                 )
             })?,
+        queue_position: r.get(19)?,
         policy: match r.get::<_, Option<String>>(16)? {
             Some(config) => serde_json::from_str(&config).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -138,6 +140,7 @@ impl Journal {
            request_id TEXT NOT NULL,conversation TEXT NOT NULL,project TEXT NOT NULL,ttl INTEGER NOT NULL,expires INTEGER NOT NULL,
            owner TEXT NOT NULL DEFAULT 'agent',phase TEXT NOT NULL DEFAULT 'preparing',version INTEGER NOT NULL DEFAULT 1,
            active TEXT,pending TEXT,question TEXT,detail TEXT,UNIQUE(client,request_id));
+        CREATE TABLE IF NOT EXISTS acquisitions(client TEXT NOT NULL,key TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(client,key));
         CREATE TABLE IF NOT EXISTS ops(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,hash TEXT NOT NULL,
             status TEXT NOT NULL,reply TEXT,PRIMARY KEY(session,id));
         CREATE TABLE IF NOT EXISTS cancellations(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(session,id));
@@ -279,11 +282,12 @@ impl Journal {
         ttl: u32,
         parent: Option<&Session>,
         profile: &str,
+        fingerprint: Option<&str>,
     ) -> Result<(Session, bool)> {
         let tx = self.0.transaction().msg()?;
         let permitted: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clients c LEFT JOIN policies pc ON pc.client=c.id WHERE c.id=? AND project=? AND ? <= COALESCE(json_extract(pc.config,'$.max_ttl_seconds'),86400))",
+                "SELECT EXISTS(SELECT 1 FROM clients c LEFT JOIN policies pc ON pc.client=c.id WHERE c.id=? AND project=? AND c.key_digest!=('revoked-'||c.id) AND ? <= COALESCE(json_extract(pc.config,'$.max_ttl_seconds'),86400))",
                 params![client, project,ttl],
                 |r| r.get(0),
             )
@@ -322,19 +326,19 @@ impl Journal {
         }
         let count: i64 = tx
             .query_row(
-                "SELECT count(*) FROM sessions WHERE phase IN ('preparing','ready')",
+                "SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE phase IN ('queued','preparing','ready') AND expires>unixepoch() AND c.key_digest!=('revoked-'||c.id)",
                 [],
                 |r| r.get(0),
             )
             .msg()?;
-        if count >= 2 {
-            return Err("Two workspaces are already active.".into());
+        if count >= 32 {
+            return Err("32 workspaces are already queued or active.".into());
         }
         let id = unique()?;
         let run = unique()?;
         let deadline = now() + i64::from(ttl);
         let expires = parent.map_or(deadline, |p| deadline.min(p.expires));
-        tx.execute("INSERT INTO sessions (id,run,client,request_id,conversation,project,ttl,expires) VALUES(?,?,?,?,?,?,?,?)",
+        tx.execute("INSERT INTO sessions (id,run,client,request_id,conversation,project,ttl,expires,phase,detail) VALUES(?,?,?,?,?,?,?,?,'queued','Waiting for agent VM capacity.')",
             params![id,run,client,key,conversation,project,ttl,expires]).msg()?;
         if let Some(p) = parent {
             tx.execute("INSERT INTO forks VALUES(?,?)", params![id, p.session])
@@ -345,9 +349,34 @@ impl Journal {
             params![id, profile],
         )
         .msg()?;
+        if let Some(hash) = fingerprint {
+            tx.execute(
+                "INSERT INTO acquisitions VALUES(?,?,?)",
+                params![client, key, hash],
+            )
+            .msg()?;
+        }
         event(&tx, &id, "acquired", &json!({"profile":profile}))?;
         tx.commit().msg()?;
         Ok((self.get(&id)?, true))
+    }
+    pub(super) fn acquisition(
+        &self,
+        client: &str,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<Session>> {
+        let saved: Option<(String,String)> = self.0.query_row(
+            "SELECT s.id,a.hash FROM sessions s JOIN acquisitions a ON a.client=s.client AND a.key=s.request_id WHERE s.client=? AND s.request_id=?",
+            params![client,key], |r|Ok((r.get(0)?,r.get(1)?)),
+        ).optional().msg()?;
+        let Some((id, original)) = saved else {
+            return Ok(None);
+        };
+        if original != hash {
+            return Err("Acquisition key already used with different parameters.".into());
+        }
+        Ok(Some(self.get(&id)?))
     }
     pub(super) fn get(&self, id: &str) -> Result<Session> {
         self.0
@@ -370,18 +399,41 @@ impl Journal {
     pub(super) fn resolve_link(&self, url: &str) -> Result<Session> {
         let (session, run) = links::parse(url)?;
         let result = self.0.query_row(
-            &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('preparing','ready') AND c.key_digest!=('revoked-'||c.id)"),
+            &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('queued','preparing','ready') AND c.key_digest!=('revoked-'||c.id)"),
             params![session, run, now()], row,
         ).optional().msg()?;
         result.ok_or_else(|| links::UNAVAILABLE.into())
     }
+    pub(super) fn queued(&self) -> Result<Vec<Session>> {
+        let mut query = self.0.prepare(&format!("{SELECT} WHERE s.phase='queued' AND s.expires>unixepoch() AND c.key_digest!=('revoked-'||c.id) ORDER BY s.rowid LIMIT 32")).msg()?;
+        query
+            .query_map([], row)
+            .msg()?
+            .collect::<rusqlite::Result<_>>()
+            .msg()
+    }
+    pub(super) fn queue_detail(&self, id: &str, reason: &str) -> Result<()> {
+        self.0.execute("UPDATE sessions SET detail=? WHERE id=? AND phase='queued' AND COALESCE(detail,'')!=?",params![reason,id,reason]).msg()?;
+        Ok(())
+    }
+    pub(super) fn starting(&mut self, id: &str) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        if tx.execute("UPDATE sessions SET phase='preparing',detail=NULL WHERE id=? AND phase='queued' AND expires>unixepoch()",[id]).msg()? != 1 {
+            return Err("Queued workspace is no longer available.".into());
+        }
+        event(&tx, id, "starting", &Value::Null)?;
+        tx.commit().msg()
+    }
     pub(super) fn ready(&mut self, id: &str) -> Result<()> {
         let tx = self.0.transaction().msg()?;
-        tx.execute(
-            "UPDATE sessions SET phase='ready' WHERE id=? AND phase='preparing'",
+        let changed = tx.execute(
+            "UPDATE sessions SET phase='ready' WHERE id=? AND phase='preparing' AND expires>unixepoch()",
             [id],
         )
         .msg()?;
+        if changed != 1 {
+            return Err("Workspace ended before readiness was confirmed.".into());
+        }
         event(&tx, id, "ready", &Value::Null)?;
         tx.commit().msg()
     }
@@ -705,20 +757,28 @@ impl Journal {
             .collect::<rusqlite::Result<_>>()
             .msg()
     }
+    pub(super) fn revoked_sessions(&self) -> Result<Vec<String>> {
+        let mut query = self.0.prepare("SELECT s.id FROM sessions s JOIN clients c ON c.id=s.client WHERE c.key_digest=('revoked-'||c.id) AND s.phase NOT IN ('ended','expired')").msg()?;
+        query
+            .query_map([], |r| r.get(0))
+            .msg()?
+            .collect::<rusqlite::Result<_>>()
+            .msg()
+    }
     pub(super) fn reconcile(&self) -> Result<()> {
         let tx = self.0.unchecked_transaction().msg()?;
         tx.execute("UPDATE grants SET state=CASE WHEN state IN ('in_use','revoking') THEN 'interrupted' ELSE 'revoked' END WHERE state IN ('requested','approved','in_use','revoking')",[]).msg()?;
         tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
             .msg()?;
         tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;
-        tx.execute("UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail='Library restarted. Guest processes stopped; unfinished operations have unknown outcomes.' WHERE phase IN ('preparing','ready')",[]).msg()?;
+        tx.execute("UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail='Library restarted. Guest termination is unconfirmed; unfinished operations have unknown outcomes.' WHERE phase IN ('preparing','ready')",[]).msg()?;
         tx.commit().msg()
     }
     pub(super) fn activity(&self) -> Result<Vec<Session>> {
         let mut q = self
             .0
             .prepare(&format!(
-                "{SELECT} ORDER BY s.phase IN ('ready','preparing') DESC, s.rowid DESC LIMIT 100"
+                "{SELECT} ORDER BY s.phase IN ('ready','preparing','queued') DESC, s.rowid DESC LIMIT 100"
             ))
             .msg()?;
         q.query_map([], row)
@@ -731,6 +791,70 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_identity_survives_restart_and_late_readiness_cannot_revive_work() {
+        let path = std::env::temp_dir().join(unique().unwrap());
+        fs::create_dir(&path).unwrap();
+        let mut db = Journal::open(&path).unwrap();
+        db.pair(
+            "c",
+            "Client",
+            "repo",
+            &"a".repeat(64),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        let (queued, _) = db
+            .acquire(
+                "c",
+                "first",
+                "chat",
+                "repo",
+                600,
+                None,
+                "offline",
+                Some("original"),
+            )
+            .unwrap();
+        db.reconcile().unwrap();
+        let restored = db.acquisition("c", "first", "original").unwrap().unwrap();
+        assert_eq!(restored.phase, "queued");
+        assert_eq!(restored.expires, queued.expires);
+        assert!(db.acquisition("c", "first", "changed").is_err());
+        db.end(&queued.session, "ended").unwrap();
+        assert!(db.starting(&queued.session).is_err());
+        assert!(db.ready(&queued.session).is_err());
+        assert_eq!(
+            db.acquisition("c", "first", "original")
+                .unwrap()
+                .unwrap()
+                .phase,
+            "ended"
+        );
+        let (expiring, _) = db
+            .acquire(
+                "c",
+                "second",
+                "chat",
+                "repo",
+                600,
+                None,
+                "offline",
+                Some("second"),
+            )
+            .unwrap();
+        db.starting(&expiring.session).unwrap();
+        db.0.execute(
+            "UPDATE sessions SET expires=unixepoch()-1 WHERE id=?",
+            [&expiring.session],
+        )
+        .unwrap();
+        assert!(db.ready(&expiring.session).is_err());
+        assert_ne!(db.get(&expiring.session).unwrap().phase, "ready");
+        fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn concurrent_first_open_creates_one_usable_journal() {
@@ -766,8 +890,9 @@ mod tests {
         )
         .unwrap();
         let (workspace, _) = db
-            .acquire("c", "request", "chat", "repo", 600, None, "offline")
+            .acquire("c", "request", "chat", "repo", 600, None, "offline", None)
             .unwrap();
+        db.starting(&workspace.session).unwrap();
         db.ready(&workspace.session).unwrap();
         // Exercise migration from an existing library without the new table.
         db.0.execute("DROP TABLE cancellations", []).unwrap();
@@ -823,9 +948,10 @@ mod tests {
         )
         .unwrap();
         let (workspace, _) = db
-            .acquire("c", "acquire", "chat", "repo", 600, None, "offline")
+            .acquire("c", "acquire", "chat", "repo", 600, None, "offline", None)
             .unwrap();
         let id = &workspace.session;
+        db.starting(id).unwrap();
         db.ready(id).unwrap();
         db.begin(id, "one", "first-hash").unwrap();
         db.finish(id, "one", json!({"stdout":"done"}), false)

@@ -34,6 +34,72 @@ struct ActivityWindow {
 }
 
 impl Manager {
+    fn configure_workspace_capacity(&self) {
+        let snapshot = match sessions::human(OwnerCommand::Capacity { limits: None }) {
+            Ok(value) => value,
+            Err(error) => {
+                self.alert("VM capacity unavailable", &error);
+                return;
+            }
+        };
+        let dialog = NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns("Agent VM capacity"));
+        dialog.setInformativeText(&ns(&format!(
+            "This library uses {} VM(s) and {} GiB of guest RAM; {} workspace(s) are queued. These limits cover retained and disposable agent VMs. Personal VMs and other libraries are outside this pool. Guest RAM excludes host overhead. Waiting time counts toward each workspace's deadline.",
+            snapshot["used_vms"], snapshot["used_memory_gib"], snapshot["queued"]
+        )));
+        dialog.addButtonWithTitle(&ns("Save limits"));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        let content = flipped(self.mtm(), rect(0.0, 0.0, 460.0, 70.0));
+        let choice = |title: &str, values: Vec<String>, selected: u64, tag: isize, y: f64| {
+            let heading = label(title, 12.0, false, false, self.mtm());
+            heading.setFrame(rect(0.0, y + 3.0, 170.0, 24.0));
+            content.addSubview(&heading);
+            let popup = NSPopUpButton::initWithFrame_pullsDown(
+                NSPopUpButton::alloc(self.mtm()),
+                rect(175.0, y, 280.0, 28.0),
+                false,
+            );
+            for value in values {
+                popup.addItemWithTitle(&ns(&value));
+            }
+            popup.selectItemAtIndex(selected as isize);
+            popup.setTag(tag);
+            content.addSubview(&popup);
+            popup
+        };
+        let count = choice(
+            "Concurrent agent VMs",
+            vec!["1".into(), "2".into()],
+            snapshot["limits"]["max_vms"].as_u64().unwrap_or(2) - 1,
+            2201,
+            0.0,
+        );
+        let memory = choice(
+            "Total guest RAM",
+            (2..=snapshot["max_memory_gib"].as_u64().unwrap_or(2))
+                .map(|n| format!("{n} GiB"))
+                .collect(),
+            snapshot["limits"]["memory_gib"].as_u64().unwrap_or(2) - 2,
+            2202,
+            35.0,
+        );
+        dialog.setAccessoryView(Some(&content));
+        if dialog.runModal() != 1000 {
+            return;
+        }
+        let result = sessions::human(OwnerCommand::Capacity {
+            limits: Some(crate::sandbox::Limits {
+                max_vms: count.indexOfSelectedItem() as u8 + 1,
+                memory_gib: memory.indexOfSelectedItem() as u64 + 2,
+            }),
+        });
+        if let Err(error) = result {
+            self.alert("VM limits unchanged", &error);
+        }
+        self.refresh_activity();
+    }
+
     pub(crate) fn show_activity(&self) {
         self.show_activity_for(None);
     }
@@ -196,8 +262,13 @@ impl Manager {
             runtime.setEnabled(!self.ivars().pairing.get());
             runtime.setFrame(rect(202.0, y, 196.0, 28.0));
             panel.content.addSubview(&runtime);
+            let capacity = make_button("VM capacity…", sel!(workspaceAction:), self, self.mtm());
+            capacity.setTag(panel.actions.add((String::new(), 0, "capacity", None)));
+            capacity.setEnabled(!self.ivars().pairing.get());
+            capacity.setFrame(rect(405.0, y, 130.0, 28.0));
+            panel.content.addSubview(&capacity);
             if self.ivars().pairing.get() {
-                text("Preparing…", 12.0, false, true, 410.0, y + 3.0, w - 430.0);
+                text("Preparing…", 12.0, false, true, 540.0, y + 3.0, w - 550.0);
             }
             y += 40.0;
         }
@@ -272,6 +343,7 @@ impl Manager {
                 ("ready", _, true) => "Running a command",
                 ("ready", _, false) => "Ready",
                 ("preparing", _, _) => "Starting",
+                ("queued", _, _) => "Queued",
                 ("lost", _, _) => "Interrupted",
                 ("ended", _, _) => "Ended",
                 ("expired", _, _) => "Expired",
@@ -301,10 +373,22 @@ impl Manager {
                 w - 60.0,
             );
             y += 22.0;
-            if matches!(s.phase.as_str(), "ready" | "preparing" | "lost") {
+            if matches!(s.phase.as_str(), "queued" | "ready" | "preparing" | "lost") {
                 let deadline = ops::when(s.expires as u64);
                 text(
                     &format!("Run {}  ·  Deletes {deadline}", &s.run[..8]),
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+            }
+            if let Some(position) = s.queue_position {
+                text(
+                    &format!("Queue position {position} · No VM started"),
                     12.0,
                     false,
                     true,
@@ -376,6 +460,23 @@ impl Manager {
                     w - 60.0,
                 );
                 y += 22.0;
+            }
+            if matches!(s.phase.as_str(), "queued" | "preparing") {
+                let title = if s.phase == "queued" {
+                    "Cancel queued workspace…"
+                } else {
+                    "Stop starting workspace…"
+                };
+                let button = make_button(title, sel!(workspaceAction:), self, self.mtm());
+                button.setTag(panel.actions.add((
+                    s.session.clone(),
+                    s.version,
+                    "cancel_queued",
+                    None,
+                )));
+                button.setFrame(rect(24.0, y, 218.0, 28.0));
+                panel.content.addSubview(&button);
+                y += 34.0;
             }
             if s.phase == "ready" {
                 let mut x = 24.0;
@@ -554,6 +655,10 @@ impl Manager {
             self.connect_workspace();
             return;
         }
+        if action == "capacity" {
+            self.configure_workspace_capacity();
+            return;
+        }
         if action == "install_browser" {
             self.install_workspace_browser();
             return;
@@ -646,6 +751,17 @@ impl Manager {
                     "End this workspace?",
                     "DeskVM will stop this run and delete its working disk.",
                     "End run",
+                    true,
+                ) {
+                    return;
+                }
+                OwnerCommand::End { session, version }
+            }
+            "cancel_queued" => {
+                if !self.confirm(
+                    "Cancel this workspace?",
+                    "Remove it from the queue or stop its startup. Other workspaces continue.",
+                    "Cancel workspace",
                     true,
                 ) {
                     return;

@@ -48,7 +48,7 @@ def check(lib):
 
     def wait_ready(s):
         deadline = time.monotonic() + 75
-        while s["phase"] == "preparing" and time.monotonic() < deadline:
+        while s["phase"] in ("queued", "preparing") and time.monotonic() < deadline:
             time.sleep(.15)
             s = lib.rpc(key,"reconnect",session=s["session"],run=s["run"])["workspace"]
         assert s["phase"] == "ready", s
@@ -108,7 +108,7 @@ def check(lib):
     ids={k:s[k] for k in ("session","run")}
     def wait_policy(s):
         deadline=time.monotonic()+60
-        while s["phase"]=="preparing" and time.monotonic()<deadline:
+        while s["phase"] in ("queued", "preparing") and time.monotonic()<deadline:
             time.sleep(.15)
             s=lib.rpc(restricted,"reconnect",session=s["session"],run=s["run"])["workspace"]
         assert s["phase"]=="ready",s

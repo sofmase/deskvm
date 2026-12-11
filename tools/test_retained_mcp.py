@@ -49,7 +49,7 @@ class Harness:
 
     async def ready(self, state, chat="alpha"):
         deadline = time.monotonic() + 90
-        while state["phase"] == "preparing" and time.monotonic() < deadline:
+        while state["phase"] in ("queued", "preparing") and time.monotonic() < deadline:
             await asyncio.sleep(.1)
             state = (await self.call("workspace_status", workspace=scope(state), chat=chat))["workspace"]
         assert state["phase"] == "ready", state

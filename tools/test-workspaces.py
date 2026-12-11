@@ -100,7 +100,7 @@ def scenario(lib):
         return rpc(key,"reconnect",**scope)["workspace"]
 
     def ready(ids):
-        result = until(lambda:rpc(key,"reconnect",**ids)["workspace"], lambda s:s["phase"]!="preparing")
+        result = until(lambda:rpc(key,"reconnect",**ids)["workspace"], lambda s:s["phase"] not in ("queued", "preparing"))
         assert result["phase"] == "ready",result
 
     def agent(op, argv, version=1, **kwargs):

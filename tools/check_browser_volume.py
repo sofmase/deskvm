@@ -32,7 +32,7 @@ def check(lib, until):
                        profile="offline", ttl_seconds=160)
         ids = {k: info[k] for k in ("session", "run")}
         final = until(lambda: lib.rpc(key, "reconnect", **ids)["workspace"],
-                      lambda s: s["phase"] != "preparing", seconds=115)
+                      lambda s: s["phase"] not in ("queued", "preparing"), seconds=115)
         assert final["phase"] == phase, final
         return ids, final
 

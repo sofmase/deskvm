@@ -23,6 +23,7 @@ mod comparison;
 mod egress;
 mod journal;
 pub(crate) mod links;
+mod scheduler;
 pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
@@ -199,6 +200,9 @@ pub(crate) enum OwnerCommand {
         #[serde(default)]
         include_disposable: bool,
     },
+    Capacity {
+        limits: Option<super::Limits>,
+    },
     StopDisposable {
         invocation_id: String,
     },
@@ -286,19 +290,21 @@ enum WorkerRequest {
 }
 
 struct Worker {
+    _slot: Slot,
     window: Option<Arc<window::Link>>,
     child: Mutex<Child>,
     input: Mutex<ChildStdin>,
     output: Mutex<BufReader<ChildStdout>>,
 }
 impl Worker {
-    fn spawn(id: &str, browser: bool) -> Result<Self> {
+    fn spawn(id: &str, browser: bool, slot: Slot) -> Result<Self> {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command
             .args(["workspace", "worker", id])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        slot.attach(&mut command);
         let (window, child_socket) = if browser {
             let (parent, child) = UnixStream::pair().map_err(|e| e.to_string())?;
             window::transport::attach(&mut command, &child);
@@ -311,6 +317,7 @@ impl Worker {
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self {
+            _slot: slot,
             window,
             child: Mutex::new(child),
             input: Mutex::new(input),
@@ -349,7 +356,7 @@ fn worker(id: &str) -> Result<()> {
         .open(dir.join("launched"))
         .map_err(|e| format!("Workspace cannot be launched: {e}"))?;
     // Acquire the same machine budget as disposable commands.
-    let _slot = Slot::acquire(&vms_root().join(".sandboxes"))?;
+    let _slot = Slot::inherited(&vms_root().join(".sandboxes"))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -553,6 +560,14 @@ pub(crate) fn start() -> Result<()> {
                     }
                 }
             }
+            scheduler::reap(&mut b);
+            if let Ok(ids) = b.db.revoked_sessions() {
+                for id in ids {
+                    if let Err(error) = terminate(&mut b, &id, "ended") {
+                        eprintln!("Revoked workspace cleanup: {error}");
+                    }
+                }
+            }
             if let Err(e) = b.db.reconcile_network() {
                 eprintln!("Workspace grants: {e}");
             }
@@ -562,6 +577,9 @@ pub(crate) fn start() -> Result<()> {
                         eprintln!("Workspace expiry: {e}");
                     }
                 }
+            }
+            if let Err(e) = scheduler::admit(&sweeper, &mut b) {
+                eprintln!("Workspace queue: {e}");
             }
         }
     });
@@ -654,6 +672,25 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                     "Choose offline or approved_https and a lifetime of 10–86400 seconds.".into(),
                 );
             }
+            let fingerprint = digest(
+                &serde_json::to_vec(&(
+                    &conversation,
+                    &project,
+                    &profile,
+                    ttl_seconds,
+                    &from_baseline_of,
+                ))
+                .map_err(|e| e.to_string())?,
+            );
+            if let Some(previous) = b.db.acquisition(client, &request_id, &fingerprint)? {
+                if previous.expires <= now()
+                    && !matches!(previous.phase.as_str(), "ended" | "expired")
+                {
+                    terminate(&mut b, &previous.session, "expired")?;
+                }
+                scheduler::admit(shared, &mut b)?;
+                return Ok(json!(b.db.get(&previous.session)?));
+            }
             let parent = if let Some(source) = from_baseline_of {
                 let parent = b.db.authorized(client, &source.session, &source.run)?;
                 if parent.phase != "ready"
@@ -668,6 +705,14 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             } else {
                 None
             };
+            let limits = super::capacity::Limits::read(&vms_root().join(".sandboxes"))?;
+            let policy = b.db.client_policy(client)?;
+            if policy.memory_gib > limits.memory_gib {
+                return Err(format!(
+                    "This VM requires {} GiB; the library's agent RAM budget is {} GiB.",
+                    policy.memory_gib, limits.memory_gib
+                ));
+            }
             let (s, new) = b.db.acquire(
                 client,
                 &request_id,
@@ -676,56 +721,11 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                 ttl_seconds,
                 parent.as_ref(),
                 &profile,
+                Some(&fingerprint),
             )?;
-            if new {
-                let launch = fs::DirBuilder::new()
-                    .mode(0o700)
-                    .create(root().join(&s.session))
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| Worker::spawn(&s.session, s.policy.browser));
-                match launch {
-                    Err(e) => {
-                        lost(&mut b, &s.session, &e)?;
-                        return Err(e);
-                    }
-                    Ok(worker) => {
-                        let worker = Arc::new(worker);
-                        b.workers.insert(s.session.clone(), worker.clone());
-                        let broker = shared.clone();
-                        let id = s.session.clone();
-                        thread::spawn(move || {
-                            let result = worker.receive().and_then(|reply| {
-                                if reply["ready"] == true
-                                    && let Some(link) = &worker.window
-                                {
-                                    link.start()?;
-                                }
-                                Ok(reply)
-                            });
-                            let mut b = broker.lock().unwrap();
-                            if !b.workers.contains_key(&id) {
-                                return;
-                            }
-                            match result {
-                                Ok(r) if r["ready"] == true => {
-                                    if let Err(e) = b.db.ready(&id) {
-                                        if let Err(failure) = lost(&mut b, &id, &e) {
-                                            eprintln!("Workspace readiness: {failure}");
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = lost(&mut b, &id, &e);
-                                }
-                                _ => {
-                                    let _ = lost(&mut b, &id, "Guest readiness check failed.");
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-            Ok(json!(s))
+            let _ = new;
+            scheduler::admit(shared, &mut b)?;
+            Ok(json!(b.db.get(&s.session)?))
         }
         Request::Reconnect {
             session,
@@ -1087,6 +1087,11 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
         OwnerCommand::Activity {
             include_disposable: false,
         } => Ok(json!(b.db.activity()?)),
+        OwnerCommand::Capacity { limits } => {
+            // The regular sweep admits waiting work. Return the atomic settings
+            // result without reporting a later admission failure as a failed save.
+            super::capacity::configure(&vms_root().join(".sandboxes"), limits)
+        }
         OwnerCommand::StopDisposable { invocation_id } => {
             b.db.stop_call(&invocation_id)?;
             Ok(json!({"stop_requested":true}))

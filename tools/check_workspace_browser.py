@@ -46,7 +46,7 @@ def check(lib, until):
     scope={k:sess[k] for k in ("session","run")}
     target={"session":sess["session"]}
     def status():return lib.rpc(key,"reconnect",**scope)["workspace"]
-    ready=until(status,lambda s:s["phase"]!="preparing",seconds=155)
+    ready=until(status,lambda s:s["phase"] not in ("queued", "preparing"),seconds=155)
     assert ready["phase"]=="ready",ready
     def look(key_or_owner,version,**kw):
         return lib.rpc(key_or_owner,"window_observe",version=version,**(scope if key_or_owner else target),**kw)
