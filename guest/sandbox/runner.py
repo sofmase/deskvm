@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Broker one host command into a separate, restricted systemd cgroup."""
+import json
 import os
 import selectors
 import struct
@@ -11,7 +12,7 @@ import uuid
 sink = sys.stdout.buffer
 MAX_REQUEST = 128 * 1024
 PROPERTIES = (
-    "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/workspace",
+    "NoNewPrivileges=yes", "ProtectSystem=strict",
     "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "PrivateNetwork=yes",
     "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes",
     "ProtectProc=invisible", "RestrictSUIDSGID=yes", "CapabilityBoundingSet=",
@@ -66,7 +67,12 @@ def run():
     command = ["/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
                "--expand-environment=no", "--service-type=exec", "--unit=" + unit,
                "--uid=deskvm-runner", "--gid=deskvm-runner", "--working-directory=/workspace"]
-    command.extend("--property=" + prop for prop in PROPERTIES)
+    with open("/etc/deskvm-workspace-policy.json", encoding="utf-8") as policy_file:
+        policy = json.load(policy_file)
+    if not isinstance(policy.get("read_only"), bool):
+        raise ValueError("Missing workspace write policy")
+    path_policy = "ReadOnlyPaths=/workspace" if policy["read_only"] else "ReadWritePaths=/workspace"
+    command.extend("--property=" + prop for prop in (*PROPERTIES, path_policy))
     command.extend(["--", "/usr/bin/env", "-i", "--", "PATH=/usr/local/bin:/usr/bin:/bin",
                     "HOME=/workspace", "LANG=C.UTF-8"])
     canceled = False

@@ -1,5 +1,7 @@
 //! Offline Debian VM execution shared by disposable commands and retained workspaces.
+mod policy;
 pub(super) mod projects;
+use policy::WorkspacePolicy;
 pub(super) mod sessions;
 use super::*;
 use objc2_foundation::{NSDate, NSRunLoop};
@@ -78,7 +80,12 @@ impl Drop for Slot {
     }
 }
 
-fn seed(dir: &Path, mac: &str, baseline: Option<&str>) -> Result<(), String> {
+fn seed(
+    dir: &Path,
+    mac: &str,
+    baseline: Option<&str>,
+    policy: &WorkspacePolicy,
+) -> Result<(), String> {
     let seed = dir.join("seed");
     fs::create_dir(&seed).map_err(|e| e.to_string())?;
     if let Some(id) = baseline {
@@ -111,9 +118,14 @@ fn seed(dir: &Path, mac: &str, baseline: Option<&str>) -> Result<(), String> {
             crate::indent(contents)
         ));
     }
+    let encoded = serde_json::to_string(policy).map_err(|e| e.to_string())?;
+    data.push_str(&format!("  - path: /etc/deskvm-workspace-policy.json\n    permissions: '0444'\n    content: |\n      {encoded}\n"));
     data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
-    if baseline.is_some() {
+    if let Some(id) = baseline {
         data.push_str("  - [mkdir, -p, /run/deskvm-source]\n  - [mount, -t, iso9660, -o, 'ro,nodev,nosuid,noexec', /dev/vdb, /run/deskvm-source]\n  - [install, -m, '0444', /run/deskvm-source/baseline.gz, /run/deskvm-import.gz]\n  - [umount, /run/deskvm-source]\n");
+        // Only root can create the readiness marker. The digest is validated
+        // before insertion and the extractor always runs as the workspace user.
+        data.push_str(&format!("  - [sh, -ec, 'runuser -u deskvm-runner -- /usr/bin/python3 -I /usr/local/lib/deskvm/import_project.py {id} && touch /run/deskvm-import-ready']\n"));
     }
     data.push_str(
         "  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, deskvm-run.socket]\n",
@@ -154,8 +166,9 @@ fn seed(dir: &Path, mac: &str, baseline: Option<&str>) -> Result<(), String> {
 fn configuration(
     dir: &Path,
     mac: &str,
+    policy: &WorkspacePolicy,
 ) -> Result<(Retained<VZVirtualMachineConfiguration>, UnixDatagram), String> {
-    let conf = boot_configuration(dir, 2, 2)?;
+    let conf = boot_configuration(dir, policy.cpus, policy.memory_gib)?;
     // Debian's cloud-init requires a configured carrier. The peer has no relay,
     // network stack, forwarding loop, or host listener. All frames stay in this pair.
     let (link, isolated_peer) = UnixDatagram::pair().map_err(|e| e.to_string())?;
@@ -293,8 +306,8 @@ struct Machine {
 }
 
 impl Machine {
-    fn boot(dir: &Path, mac: &str) -> Result<Self, String> {
-        let (conf, isolated_peer) = configuration(dir, mac)?;
+    fn boot(dir: &Path, mac: &str, policy: &WorkspacePolicy) -> Result<Self, String> {
+        let (conf, isolated_peer) = configuration(dir, mac, policy)?;
         let vm =
             unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
         let (tx, rx) = mpsc::channel();
@@ -479,14 +492,15 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
 fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestResult, String> {
     let root = vms_root();
     let slot = Slot::acquire(&root.join(".sandboxes"))?;
-    let mac = prepare(&slot.dir, None)?;
-    let machine = Machine::boot(&slot.dir, &mac)?;
+    let policy = WorkspacePolicy::default();
+    let mac = prepare(&slot.dir, None, &policy)?;
+    let machine = Machine::boot(&slot.dir, &mac, &policy)?;
     let result = machine.execute(request, timeout, capture);
     machine.stop()?;
     result
 }
 
-fn prepare(dir: &Path, baseline: Option<&str>) -> Result<String, String> {
+fn prepare(dir: &Path, baseline: Option<&str>, policy: &WorkspacePolicy) -> Result<String, String> {
     let root = vms_root();
     let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
     template_disk::create(
@@ -498,7 +512,7 @@ fn prepare(dir: &Path, baseline: Option<&str>) -> Result<String, String> {
     )?;
     create_platform_identity(dir)?;
     let mac = random_mac();
-    seed(dir, &mac, baseline)?;
+    seed(dir, &mac, baseline, policy)?;
     Ok(mac)
 }
 

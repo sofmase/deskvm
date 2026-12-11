@@ -98,4 +98,36 @@ def check(lib):
     print("PASS: reviewed export reproduced binary changes, deletion, filename with a space and executable mode in a fresh checkout",flush=True)
     for s in [child,parent]:
         lib.rpc(key,"release",session=s["session"],run=s["run"],version=s["version"])
+    policy=lib.root/"read-only.json"
+    policy.write_text(json.dumps(dict(read_only=True,cpus=1,memory_gib=2,max_command_seconds=5,max_ttl_seconds=120)))
+    restricted=lib.root/"restricted.key"
+    cmd("workspace","pair","Read-only guest","sample",restricted,saved["baseline"],policy)
+    assert "grant" in lib.rpc(restricted,"acquire",denied=True,**acquire)
+    constrained=dict(acquire,ttl_seconds=100,request_id="read-only")
+    s=lib.rpc(restricted,"acquire",**constrained)
+    ids={k:s[k] for k in ("session","run")}
+    def wait_policy(s):
+        deadline=time.monotonic()+60
+        while s["phase"]=="preparing" and time.monotonic()<deadline:
+            time.sleep(.15)
+            s=lib.rpc(restricted,"reconnect",session=s["session"],run=s["run"])["workspace"]
+        assert s["phase"]=="ready",s
+        return s
+    s=wait_policy(s)
+    assert s["policy"]["read_only"] and s["policy"]["cpus"]==1
+    def call(s,op,argv,timeout=4,**kwargs):
+        return lib.rpc(restricted,"exec",session=s["session"],run=s["run"],version=s["version"],
+                       operation=op,timeout=timeout,argv=argv,**kwargs)
+    assert call(s,"initial",["sh","-c",'cat hello && nproc'])["stdout"]=="baseline\n1\n"
+    assert call(s,"write",["sh","-c","echo forbidden > hello"])["exit_code"] != 0
+    assert "limits commands" in call(s,"over-budget",["true"],timeout=6,denied=True)
+    c=wait_policy(lib.rpc(restricted,"acquire",**dict(constrained,request_id="read-only-copy",
+                 conversation="other-chat",from_baseline_of={k:s[k] for k in ("session","run","version")})))
+    assert c["policy"]==s["policy"] and call(c,"write",["touch","new-file"])["exit_code"]!=0
+    held=lib.rpc(None,"take",session=s["session"],version=s["version"])
+    assert lib.rpc(None,"exec",session=s["session"],version=held["version"],operation="human-write",
+                   argv=["touch","human-file"],timeout=3)["exit_code"]!=0
+    for live in (held,c):
+        lib.rpc(None,"end",session=live["session"],version=live["version"])
+    print("PASS: configured read-only mount, virtual CPUs, TTL and command caps were enforced across human takeover and a fork",flush=True)
     print("PASS: reviewed Git selection, omitted files, preserved personal edits, verified import, independent baseline fork and bounded expiry",flush=True)

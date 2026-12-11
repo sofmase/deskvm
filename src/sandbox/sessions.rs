@@ -279,22 +279,18 @@ fn worker(id: &str) -> Result<()> {
         }
         super::INTERRUPTED.store(true, Ordering::Relaxed);
     });
-    let baseline = Journal::open(&root())?.get(id)?.baseline;
-    let mac = super::prepare(&dir, baseline.as_deref())?;
+    let session = Journal::open(&root())?.get(id)?;
+    let baseline = session.baseline;
+    session.policy.validate()?;
+    let mac = super::prepare(&dir, baseline.as_deref(), &session.policy)?;
     if super::INTERRUPTED.load(Ordering::Acquire) {
         return Err("The workspace library disconnected during preparation.".into());
     }
-    let machine = Machine::boot(&dir, &mac)?;
-    let probe = match baseline {
-        None => b"/usr/bin/true".to_vec(),
-        Some(id) => [
-            "/usr/bin/python3",
-            "-I",
-            "/usr/local/lib/deskvm/import_project.py",
-            &id,
-        ]
-        .join("\0")
-        .into_bytes(),
+    let machine = Machine::boot(&dir, &mac, &session.policy)?;
+    let probe = if baseline.is_some() {
+        b"/usr/bin/test\0-f\0/run/deskvm-import-ready".to_vec()
+    } else {
+        b"/usr/bin/true".to_vec()
     };
     let ready = machine.execute(probe, Duration::from_secs(30), true)?;
     if ready.code != 0 {
@@ -626,6 +622,12 @@ fn execute(
     job: Job,
     human: bool,
 ) -> Result<Value> {
+    if job.timeout > s.policy.max_command_seconds {
+        return Err(format!(
+            "The paired policy limits commands to {} seconds.",
+            s.policy.max_command_seconds
+        ));
+    }
     let actor = if human { "human" } else { "agent" };
     let fingerprint =
         digest(&serde_json::to_vec(&(actor, &job, version)).map_err(|e| e.to_string())?);
@@ -689,7 +691,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                     "-c".into(),
                     include_str!("../../guest/sandbox/export_project.py").into(),
                 ],
-                timeout: 30,
+                timeout: 30.min(current.policy.max_command_seconds),
             };
             let captured = execute(shared, b, current, &operation, version, job, true)?;
             if captured["exit_code"] != 0 {
@@ -841,7 +843,14 @@ fn call(token: &str, request: Request) -> Result<()> {
     Ok(())
 }
 
-fn pair(label: &str, project: &str, file: &str, baseline: Option<&str>) -> Result<()> {
+fn pair(
+    label: &str,
+    project: &str,
+    file: &str,
+    baseline: Option<&str>,
+    policy: &super::WorkspacePolicy,
+) -> Result<()> {
+    policy.validate()?;
     if let Some(id) = baseline {
         super::projects::checked_path(id)?;
     }
@@ -862,14 +871,14 @@ fn pair(label: &str, project: &str, file: &str, baseline: Option<&str>) -> Resul
     let saved = writeln!(keyfile, "{token}")
         .and_then(|_| keyfile.sync_all())
         .map_err(|e| e.to_string())
-        .and_then(|_| db.pair(&id, label, project, &token, baseline));
+        .and_then(|_| db.pair(&id, label, project, &token, baseline, policy));
     if let Err(e) = saved {
         let _ = fs::remove_file(file);
         return Err(e);
     }
     println!(
         "{}",
-        json!({"client":id,"project":project,"profile":"offline"})
+        json!({"client":id,"project":project,"baseline":baseline,"profile":"offline","policy":policy})
     );
     Ok(())
 }
@@ -893,8 +902,13 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
             let _ = send(&mut io::stdout().lock(), &json!({"error":e}));
         }),
-        [cmd, label, project, file] if cmd == "pair" => pair(label, project, file,None),
-        [cmd,label,project,file,baseline] if cmd=="pair"=>pair(label,project,file,Some(baseline)),
+        [cmd, label, project, file] if cmd == "pair" => pair(label,project,file,None,&Default::default()),
+        [cmd,label,project,file,baseline] if cmd=="pair"=>pair(label,project,file,if baseline=="-"{None}else{Some(baseline)},&Default::default()),
+        [cmd,label,project,file,base,config] if cmd=="pair"=>{
+            let policy=serde_json::from_slice(&fs::read(config).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            let baseline=if base=="-"{None}else{Some(base.as_str())};
+            pair(label,project,file,baseline,&policy)
+        }
         [cmd, file] if cmd == "call" => {
             let token = fs::read_to_string(file).map_err(|e|e.to_string())?;
             call(&token,cli_input()?)
@@ -903,6 +917,6 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
             let token = fs::read_to_string(root().join("owner.key")).map_err(|e|e.to_string())?;
             call(&token,Request::Owner{command:cli_input()?})
         }
-        _ => Err("usage: deskvm workspace pair CLIENT PROJECT NEW_KEY_FILE | call KEY_FILE | owner (JSON request on stdin)".into())
+        _ => Err("usage: deskvm workspace pair CLIENT PROJECT NEW_KEY_FILE [BASELINE|- [POLICY_JSON]] | call KEY_FILE | owner (JSON request on stdin)".into())
     }
 }

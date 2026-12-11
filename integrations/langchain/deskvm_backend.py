@@ -124,6 +124,7 @@ class DeskVMSandbox(BaseSandbox):
         self.client = client
         self._scope = {k: workspace[k] for k in ("session", "run")}
         self._version = workspace["version"]
+        self._default_timeout=min(60,workspace.get("policy",{}).get("max_command_seconds",60))
 
     @property
     def id(self):
@@ -175,7 +176,9 @@ class DeskVMSandbox(BaseSandbox):
                                     operation=operation_id(), question=question)
         return ask_human
 
-    def _run(self, argv, timeout=60):
+    def _run(self, argv, timeout=None):
+        if timeout is None:
+            timeout=self._default_timeout
         result = self.client.call("exec", **self._scope, version=self._version,
                                   operation=operation_id(), argv=argv, timeout=timeout)
         if result["outcome"] != "exited":
@@ -183,7 +186,7 @@ class DeskVMSandbox(BaseSandbox):
         return result
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
-        reply = self._run(["/bin/sh", "-c", command], timeout=60 if timeout is None else timeout)
+        reply = self._run(["/bin/sh", "-c", command], timeout=timeout)
         return ExecuteResponse(output=reply["stdout"] + reply["stderr"], exit_code=reply["exit_code"])
 
     def upload_files(self, files):

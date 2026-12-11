@@ -28,8 +28,9 @@ pub(crate) struct Session {
     pub detail: Option<String>,
     pub baseline: Option<String>,
     pub parent: Option<String>,
+    pub policy: super::super::WorkspacePolicy,
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -48,6 +49,16 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         detail: r.get(13)?,
         baseline: r.get(14)?,
         parent: r.get(15)?,
+        policy: match r.get::<_, Option<String>>(16)? {
+            Some(config) => serde_json::from_str(&config).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    16,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
+            None => Default::default(),
+        },
     })
 }
 impl Session {
@@ -88,6 +99,7 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL,payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS client_baselines(client TEXT PRIMARY KEY REFERENCES clients(id),baseline TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS forks(child TEXT PRIMARY KEY REFERENCES sessions(id), parent TEXT NOT NULL REFERENCES sessions(id));
+        CREATE TABLE IF NOT EXISTS policies(client TEXT PRIMARY KEY REFERENCES clients(id),config TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);").msg()?;
         Ok(Self(db))
@@ -99,11 +111,20 @@ impl Journal {
         project: &str,
         token: &str,
         baseline: Option<&str>,
+        policy: &super::super::WorkspacePolicy,
     ) -> Result<()> {
         let tx = self.0.unchecked_transaction().msg()?;
         tx.execute(
             "INSERT INTO clients VALUES(?,?,?,?)",
             params![id, label, project, digest(token.as_bytes())],
+        )
+        .msg()?;
+        tx.execute(
+            "INSERT INTO policies VALUES(?,?)",
+            params![
+                id,
+                serde_json::to_string(policy).map_err(|e| e.to_string())?
+            ],
         )
         .msg()?;
         if let Some(id_baseline) = baseline {
@@ -166,13 +187,13 @@ impl Journal {
         let tx = self.0.transaction().msg()?;
         let permitted: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clients WHERE id=? AND project=?)",
-                params![client, project],
+                "SELECT EXISTS(SELECT 1 FROM clients c LEFT JOIN policies pc ON pc.client=c.id WHERE c.id=? AND project=? AND ? <= COALESCE(json_extract(pc.config,'$.max_ttl_seconds'),86400))",
+                params![client, project,ttl],
                 |r| r.get(0),
             )
             .msg()?;
         if !permitted {
-            return Err("Project outside this client's grant.".into());
+            return Err("Project or lifetime outside this client's grant.".into());
         }
         let previous: Option<(String, String, String, u32)> = tx
             .query_row(
@@ -522,8 +543,15 @@ mod tests {
         let path = std::env::temp_dir().join(unique().unwrap());
         fs::create_dir(&path).unwrap();
         let mut db = Journal::open(&path).unwrap();
-        db.pair("c", "Client", "repo", &"a".repeat(64), None)
-            .unwrap();
+        db.pair(
+            "c",
+            "Client",
+            "repo",
+            &"a".repeat(64),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         let (workspace, _) = db
             .acquire("c", "acquire", "chat", "repo", 600, None)
             .unwrap();

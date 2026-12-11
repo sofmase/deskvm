@@ -142,7 +142,16 @@ impl Manager {
                 _ => "Unavailable",
             };
             text(
-                &format!("{}  ·  VM {}  ·  Offline", state, &s.session[..8]),
+                &format!(
+                    "{}  ·  VM {}  ·  Offline  ·  {}",
+                    state,
+                    &s.session[..8],
+                    if s.policy.read_only {
+                        "Read-only files"
+                    } else {
+                        "Writable copy"
+                    }
+                ),
                 12.0,
                 false,
                 true,
@@ -243,6 +252,10 @@ impl Manager {
         let Some((session, version, action)) = target else {
             return;
         };
+        let max_seconds = sessions::activity()
+            .ok()
+            .and_then(|all| all.into_iter().find(|s| s.session == session))
+            .map_or(60, |s| s.policy.max_command_seconds.min(60));
         let review_session = session.clone();
         let command = match action {
             "review" => OwnerCommand::Review { session, version },
@@ -295,7 +308,7 @@ impl Manager {
                     version,
                     operation: format!("human-{id:016x}"),
                     argv: vec!["/bin/sh".into(), "-c".into(), cmd],
-                    timeout: 60,
+                    timeout: max_seconds,
                 }
             }
             _ => return,

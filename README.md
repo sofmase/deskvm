@@ -258,6 +258,14 @@ The host stores the approved baseline under the DeskVM root until the owner remo
 
 Take control in **Activity** and select **Review patch…** to compare the workspace to its approved starting files, including additions, deletions, executable bits and binary changes. **Save patch…** writes a new file. Check it against a checkout with `git apply --check path/to/result.patch`. Applying a patch to a source checkout is a separate user decision. CLI integrations on the trusted Mac can use the owner actions `review` and `export` with the session, version and reviewed digest. File reviews support up to 4096 regular files, 4 MiB per file and 32 MiB total, with a 6 MiB compressed guest result and a 16 MiB patch ceiling.
 
+An owner can set limits while pairing. Add a JSON policy file after the baseline ID, or use `-` for an empty workspace. For example, `deskvm workspace pair Reviewer demo ./review.key REVIEWED_BASELINE_ID ./limits.json` can use the following limits.
+
+```json
+{"cpus":1,"memory_gib":2,"read_only":true,"max_command_seconds":30,"max_ttl_seconds":900}
+```
+
+The Mac applies the CPU, memory, command and session limits. The guest mounts the project read-only for each command if requested. Takeover and baseline forks inherit these restrictions. Unknown policy fields or invalid limits reject pairing. Existing clients keep the default writable offline configuration.
+
 The retained workspace currently supports the Offline profile and command handoff. Same-window graphical handoff and destination approvals have separate release tests.
 
 ## Status
