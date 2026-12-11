@@ -94,6 +94,13 @@ impl Manager {
         // patch bytes whose human lease ended while the result was in flight.
         for key in ["left", "right"] {
             let side = &mut comparison[key];
+            if let Some(id) = side["saved_result"].as_str() {
+                *side = match sessions::human(OwnerCommand::SavedResult { result: id.into() }) {
+                    Ok(current) => current,
+                    Err(error) => serde_json::json!({"error":error}),
+                };
+                continue;
+            }
             let s = &side["workspace"];
             if !sessions::review_available(
                 s["session"].as_str().unwrap_or(""),
@@ -107,7 +114,7 @@ impl Manager {
         let complete = ["left", "right"]
             .iter()
             .all(|key| comparison[key].get("review").is_some());
-        dialog.setInformativeText(&ns(&format!("{} Both diffs use baseline {}. Captures are taken separately; background services can still change files. Later edits require another review. Operation outcomes are not test verdicts.",
+        dialog.setInformativeText(&ns(&format!("{} Both diffs use baseline {}. Each patch represents its capture time. Saved results survive stopped VMs until their separate retention deadline. Live captures can change on another review. Operation outcomes are not test verdicts.",
             if complete { "Two snapshots captured." } else { "Comparison incomplete. Any available snapshot can still be saved." },
             comparison["baseline"].as_str().unwrap_or("").get(..12).unwrap_or("unknown"))));
         let content = flipped(self.mtm(), rect(0.0, 0.0, 1050.0, 455.0));
@@ -155,9 +162,14 @@ impl Manager {
                     "No changes from the approved baseline.".to_string()
                 }
                 Some(r) => format!(
-                    "{} changed files\nReview {}\n\n{}",
+                    "{} changed files\nReview {}\n{}\n{}",
                     r["files"].as_array().map_or(0, Vec::len),
                     r["review"].as_str().unwrap_or(""),
+                    if side["saved_result"].is_string() {
+                        format!("Kept until {}", result_time(&side["retained_until"]))
+                    } else {
+                        String::new()
+                    },
                     r["patch"].as_str().unwrap_or("")
                 ),
                 None => format!(

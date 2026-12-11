@@ -242,6 +242,29 @@ pub(crate) enum OwnerCommand {
         session: String,
         version: i64,
     },
+    Finalize {
+        session: String,
+        version: i64,
+        capture: String,
+        review: String,
+        retention_seconds: u32,
+    },
+    SavedResults,
+    SavedResult {
+        result: String,
+    },
+    CompareSaved {
+        left: String,
+        right: String,
+    },
+    DeleteResult {
+        result: String,
+    },
+    ExportResult {
+        result: String,
+        review: String,
+        path: PathBuf,
+    },
     Compare {
         left: String,
         left_version: i64,
@@ -586,6 +609,7 @@ pub(crate) fn start() -> Result<()> {
                     }
                 }
             }
+            let _ = b.db.expire_results();
             scheduler::reap(&mut b);
             if let Ok(ids) = b.db.revoked_sessions() {
                 for id in ids {
@@ -754,7 +778,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             );
             if let Some(previous) = b.db.acquisition(client, &request_id, &fingerprint)? {
                 if previous.expires <= now()
-                    && !matches!(previous.phase.as_str(), "ended" | "expired")
+                    && !matches!(previous.phase.as_str(), "ended" | "expired" | "finalized")
                 {
                     terminate(&mut b, &previous.session, "expired")?;
                 }
@@ -803,7 +827,8 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             after,
         } => {
             let mut s = b.db.authorized(client, &session, &run)?;
-            if s.expires <= now() && !matches!(s.phase.as_str(), "ended" | "expired") {
+            if s.expires <= now() && !matches!(s.phase.as_str(), "ended" | "expired" | "finalized")
+            {
                 terminate(&mut b, &session, "expired")?;
                 s = b.db.get(&session)?;
             }
@@ -899,7 +924,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             version,
         } => {
             let s = b.db.authorized(client, &session, &run)?;
-            if matches!(s.phase.as_str(), "ended" | "expired") {
+            if matches!(s.phase.as_str(), "ended" | "expired" | "finalized") {
                 return Ok(json!(s));
             }
             if s.version != version || s.owner != "agent" {
@@ -1223,9 +1248,77 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             drop(b);
             comparison::capture(shared, &left, left_version, &right, right_version)
         }
+        OwnerCommand::Finalize {
+            session,
+            version,
+            capture,
+            review,
+            retention_seconds,
+        } => {
+            let mut result =
+                b.db.finalize(&session, version, &capture, &review, retention_seconds)?;
+            // The durable result and revoked VM access are already committed. Report
+            // that success even if disk cleanup must be retried by the sweeper.
+            if let Some(worker) = b.workers.remove(&session) {
+                worker.kill();
+            }
+            if let Err(error) = remove_workspace_disk(&session).and_then(|_| b.db.cleaned(&session))
+            {
+                eprintln!("Finalized workspace cleanup: {error}");
+                result["cleanup_pending"] = json!(true);
+            } else {
+                result["cleanup_pending"] = json!(false);
+            }
+            Ok(result)
+        }
+        OwnerCommand::SavedResults => Ok(json!(b.db.saved_results()?)),
+        OwnerCommand::SavedResult { result } => b.db.saved_result(&result),
+        OwnerCommand::DeleteResult { result } => b.db.delete_result(&result),
+        OwnerCommand::CompareSaved { left, right } => {
+            let a = b.db.saved_result(&left)?;
+            let z = b.db.saved_result(&right)?;
+            let x = &a["workspace"];
+            let y = &z["workspace"];
+            if left == right
+                || x["session"] == y["session"]
+                || x["client"] != y["client"]
+                || x["project"] != y["project"]
+                || !x["baseline"].is_string()
+                || x["baseline"] != y["baseline"]
+            {
+                return Err("Choose distinct saved copies of the same approved project for the same harness.".into());
+            }
+            Ok(json!({"baseline":x["baseline"],"complete":true,"left":a,"right":z}))
+        }
+        OwnerCommand::ExportResult {
+            result,
+            review,
+            path,
+        } => {
+            let side = b.db.saved_result(&result)?;
+            if side["review"]["review"] != review {
+                return Err("This patch differs from the selected review.".into());
+            }
+            let data = side["review"]["patch"]
+                .as_str()
+                .ok_or("Invalid stored patch.")?
+                .as_bytes()
+                .to_vec();
+            if digest(&data) != review {
+                return Err("Stored patch checksum does not match.".into());
+            }
+            drop(b);
+            let staged = super::projects::review::stage(&path, &data)?;
+            let broker = shared.lock().unwrap();
+            broker
+                .db
+                .commit_result_export(&result, &review, &staged, &path)?;
+            Ok(json!({"result":result,"review":review,"bytes":data.len(),"path":path}))
+        }
         OwnerCommand::Review { session, version } => {
             let current = b.db.get(&session)?;
             let baseline = current.baseline.clone();
+            let mut side = json!({"workspace":current,"last_harness_result":b.db.latest_harness_result(&session)?,"capture_started":now()});
             let operation = format!("review-{}", unique()?);
             let job = Job {
                 argv: vec![
@@ -1250,31 +1343,13 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                     .as_str()
                     .ok_or("Incomplete workspace archive.")?,
             )?;
-            // A concurrent handback or expiry invalidates in-progress reviews.
             let b = shared.lock().unwrap();
             b.db.get(&session)?.admit("human", version)?;
-            let id = digest(&changes.patch);
-            let destination = root().join(&session).join("review.patch");
-            let temp = root()
-                .join(&session)
-                .join(format!("review-{}.tmp", unique()?));
-            let write = (|| -> io::Result<()> {
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&temp)?;
-                f.write_all(&changes.patch)?;
-                f.sync_all()?;
-                fs::rename(&temp, destination)
-            })();
-            if let Err(e) = write {
-                let _ = fs::remove_file(&temp);
-                return Err(e.to_string());
-            }
-            Ok(
-                json!({"review":id,"files":changes.paths,"patch":String::from_utf8_lossy(&changes.patch),"bytes":changes.patch.len()}),
-            )
+            let review = json!({"capture":unique()?,"review":digest(&changes.patch),"files":changes.paths,"patch":String::from_utf8_lossy(&changes.patch),"bytes":changes.patch.len(),"captured_at":now(),"last_harness_result":side["last_harness_result"]});
+            side["capture_finished"] = json!(now());
+            side["review"] = review.clone();
+            b.db.save_capture(&session, &side)?;
+            Ok(review)
         }
         OwnerCommand::Export {
             session,
@@ -1282,16 +1357,19 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             review,
             path,
         } => {
-            b.db.get(&session)?.admit("human", version)?;
-            let data =
-                fs::read(root().join(&session).join("review.patch")).map_err(|e| e.to_string())?;
+            let side = b.db.capture(&session, version, &review)?;
+            let data = side["review"]["patch"]
+                .as_str()
+                .ok_or("Invalid captured patch.")?
+                .as_bytes()
+                .to_vec();
             if digest(&data) != review {
-                return Err("This patch differs from the selected review.".into());
+                return Err("Captured patch checksum does not match.".into());
             }
             drop(b);
             let staged = super::projects::review::stage(&path, &data)?;
             let broker = shared.lock().unwrap();
-            broker.db.get(&session)?.admit("human", version)?;
+            broker.db.capture(&session, version, &review)?;
             staged.commit(&path)?;
             Ok(json!({"review":review,"bytes":data.len(),"path":path}))
         }

@@ -3706,6 +3706,7 @@ fn _unused(_: Duration) {}
 include!("workspace_activity.rs");
 include!("workspace_pairing.rs");
 include!("workspace_comparison.rs");
+include!("workspace_results.rs");
 include!("workspace_adoption.rs");
 include!("workspace_browser.rs");
 include!("workspace_ui_test.rs");

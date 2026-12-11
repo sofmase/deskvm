@@ -1,5 +1,6 @@
 use super::*;
 mod adoption;
+mod results;
 
 pub(super) struct Journal(Connection);
 trait Db<T> {
@@ -133,6 +134,21 @@ fn event(tx: &Connection, id: &str, kind: &str, payload: &Value) -> Result<()> {
     Ok(())
 }
 
+fn end_session(tx: &Connection, id: &str, phase: &str) -> Result<()> {
+    tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
+        .msg()?;
+    tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
+    tx.execute("DELETE FROM grants WHERE session=?", [id])
+        .msg()?;
+    tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
+    tx.execute("DELETE FROM events WHERE session=?", [id])
+        .msg()?;
+    tx.execute("UPDATE sessions SET phase=?,version=version+1,active=NULL,pending=NULL,question=NULL,detail=NULL WHERE id=?",params![phase,id]).msg()?;
+    event(tx, id, phase, &Value::Null)?;
+    tx.execute("DELETE FROM captured_reviews WHERE session=?", [id]).msg()?;
+    Ok(())
+}
+
 impl Journal {
     pub(super) fn open(dir: &Path) -> Result<Self> {
         let db = Connection::open(dir.join("workspaces.sqlite")).msg()?;
@@ -178,6 +194,8 @@ impl Journal {
             state TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0, exit_code INTEGER);
         CREATE INDEX IF NOT EXISTS disposable_live ON disposable_calls(finished,started);
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
+        CREATE TABLE IF NOT EXISTS captured_reviews(session TEXT PRIMARY KEY REFERENCES sessions(id),body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS saved_reviews(id TEXT PRIMARY KEY,session TEXT NOT NULL UNIQUE REFERENCES sessions(id),fingerprint TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,body TEXT,summary TEXT);
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq); COMMIT;").msg()?;
         Ok(Self(db))
     }
@@ -284,7 +302,7 @@ impl Journal {
         let ids = {
             let mut q = tx
                 .prepare(
-                    "SELECT id FROM sessions WHERE client=? AND phase NOT IN ('expired','ended')",
+                    "SELECT id FROM sessions WHERE client=? AND phase NOT IN ('expired','ended','finalized')",
                 )
                 .msg()?;
             q.query_map([client], |r| r.get(0))
@@ -481,7 +499,7 @@ impl Journal {
         ).optional().msg()
     }
     pub(super) fn replay(&self, s: &Session, id: &str, hash: &str) -> Result<Option<Value>> {
-        if s.expires <= now() || matches!(s.phase.as_str(), "ended" | "expired") {
+        if s.expires <= now() || matches!(s.phase.as_str(), "ended" | "expired" | "finalized") {
             return Err("Workspace access ended.".into());
         }
         let op: Option<(String, String, Option<String>)> = self
@@ -739,21 +757,14 @@ impl Journal {
             params![reason, id],
         )
         .msg()?;
+        tx.execute("DELETE FROM captured_reviews WHERE session=?", [id]).msg()?;
         event(&tx, id, "lost", &json!({"reason":reason}))?;
         tx.commit().msg()
     }
     pub(super) fn end(&mut self, id: &str, phase: &str) -> Result<()> {
+        if self.get(id)?.phase == "finalized" { return Ok(()); }
         let tx = self.0.transaction().msg()?;
-        tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
-            .msg()?;
-        tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
-        tx.execute("DELETE FROM grants WHERE session=?", [id])
-            .msg()?;
-        tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
-        tx.execute("DELETE FROM events WHERE session=?", [id])
-            .msg()?;
-        tx.execute("UPDATE sessions SET phase=?,version=version+1,active=NULL,pending=NULL,question=NULL,detail=NULL WHERE id=?",params![phase,id]).msg()?;
-        event(&tx, id, phase, &Value::Null)?;
+        end_session(&tx, id, phase)?;
         tx.commit().msg()
     }
     pub(super) fn queue_cleanup(&self, id: &str) -> Result<()> {
@@ -782,7 +793,7 @@ impl Journal {
         let mut q = self
             .0
             .prepare(
-                "SELECT id FROM sessions WHERE expires<=? AND phase NOT IN ('ended','expired')",
+                "SELECT id FROM sessions WHERE expires<=? AND phase NOT IN ('ended','expired','finalized')",
             )
             .msg()?;
         q.query_map([when], |r| r.get(0))
@@ -791,7 +802,7 @@ impl Journal {
             .msg()
     }
     pub(super) fn revoked_sessions(&self) -> Result<Vec<String>> {
-        let mut query = self.0.prepare("SELECT s.id FROM sessions s JOIN clients c ON c.id=s.client WHERE c.key_digest=('revoked-'||c.id) AND s.phase NOT IN ('ended','expired')").msg()?;
+        let mut query = self.0.prepare("SELECT s.id FROM sessions s JOIN clients c ON c.id=s.client WHERE c.key_digest=('revoked-'||c.id) AND s.phase NOT IN ('ended','expired','finalized')").msg()?;
         query
             .query_map([], |r| r.get(0))
             .msg()?
@@ -799,6 +810,7 @@ impl Journal {
             .msg()
     }
     pub(super) fn reconcile(&self) -> Result<()> {
+        self.expire_results()?;
         let tx = self.0.unchecked_transaction().msg()?;
         tx.execute("UPDATE grants SET state=CASE WHEN state IN ('in_use','revoking') THEN 'interrupted' ELSE 'revoked' END WHERE state IN ('requested','approved','in_use','revoking')",[]).msg()?;
         tx.execute(
@@ -806,6 +818,7 @@ impl Journal {
             [],
         )
         .msg()?;
+        tx.execute("DELETE FROM captured_reviews", []).msg()?;
         tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
             .msg()?;
         tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;

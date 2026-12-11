@@ -76,7 +76,7 @@ def check(lib):
 
     lib.cli("activity").check_returncode()
     native_limits(1, 2)
-    assert capacity()["limits"] == dict(max_vms=1, memory_gib=2)
+    until(capacity, lambda snapshot: snapshot["limits"] == dict(max_vms=1, memory_gib=2))
     first = ready(acquire("first"))
     queued = acquire("queued")
     assert queued["phase"] == "queued" and queued["queue_position"] == 1

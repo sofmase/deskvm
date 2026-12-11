@@ -203,6 +203,11 @@ impl Manager {
         } else {
             Vec::new()
         };
+        let saved_results = if panel.link.is_none() {
+            sessions::human(OwnerCommand::SavedResults).ok()
+        } else {
+            Some(serde_json::json!([]))
+        };
         sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
         let signature = serde_json::to_string(&(
             &sessions,
@@ -210,6 +215,7 @@ impl Manager {
             &personal,
             &error,
             &connections,
+            &saved_results,
             &panel.link,
             w as i64,
             self.ivars().pairing.get(),
@@ -270,6 +276,11 @@ impl Manager {
             if self.ivars().pairing.get() {
                 text("Preparing…", 12.0, false, true, 540.0, y + 3.0, w - 550.0);
             }
+            y += 34.0;
+            let saved = make_button("Saved results…", sel!(workspaceAction:), self, self.mtm());
+            saved.setTag(panel.actions.add((String::new(), 0, "saved_results", None)));
+            saved.setFrame(rect(20.0, y, 140.0, 28.0));
+            panel.content.addSubview(&saved);
             y += 40.0;
         }
         if !connections.is_empty() {
@@ -361,6 +372,7 @@ impl Manager {
                 ("queued", _, _) => "Queued",
                 ("lost", _, _) => "Interrupted",
                 ("ended", _, _) => "Ended",
+                ("finalized", _, _) => "Workspace access ended · Review finalized",
                 ("expired", _, _) => "Expired",
                 _ => "Unavailable",
             };
@@ -399,6 +411,32 @@ impl Manager {
                     y,
                     w - 60.0,
                 );
+                y += 22.0;
+            }
+            if s.phase == "finalized" {
+                let kept = saved_results
+                    .as_ref()
+                    .and_then(|value| value.as_array())
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|row| row["workspace"]["session"] == s.session)
+                    });
+                let status = kept.map_or_else(
+                    || {
+                        if saved_results.is_none() {
+                            "Saved-result status unavailable.".to_string()
+                        } else {
+                            "Saved result is no longer retained.".to_string()
+                        }
+                    },
+                    |row| {
+                        format!(
+                            "Saved result available until {} · Open Saved results",
+                            result_time(&row["retained_until"])
+                        )
+                    },
+                );
+                text(&status, 12.0, false, true, 29.0, y, w - 60.0);
                 y += 22.0;
             }
             if let Some(position) = s.queue_position {
@@ -708,6 +746,10 @@ impl Manager {
         let Some((session, version, action, network_request)) = target else {
             return;
         };
+        if action == "saved_results" {
+            self.show_saved_results();
+            return;
+        }
         if action == "connect" {
             self.connect_workspace();
             return;
@@ -763,7 +805,7 @@ impl Manager {
                 invocation_id: session,
             },
             "disconnect" => {
-                if !self.confirm("Revoke this harness?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export any needed results first.", "Revoke access", true) { return; }
+                if !self.confirm("Revoke this harness?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export or keep reviewed results first. Kept results remain on this Mac until their own retention deadline or deletion.", "Revoke access", true) { return; }
                 OwnerCommand::Revoke { client: session }
             }
             "copies" => {
@@ -932,17 +974,18 @@ impl Manager {
     }
     fn review_export(&self, session: &str, version: i64, review: &serde_json::Value) {
         let files = review["files"].as_array().map_or(0, Vec::len);
-        if files == 0 {
-            self.alert(
-                "No project changes",
-                "The workspace matches its starting files.",
-            );
-            return;
-        }
         let panel = NSAlert::new(self.mtm());
-        panel.setMessageText(&ns("Review workspace changes"));
+        let saved = review["saved_result"].is_string();
+        panel.setMessageText(&ns(if saved {
+            "Saved project result"
+        } else {
+            "Review workspace changes"
+        }));
         panel.setInformativeText(&ns(&format!(
-            "{files} changed files. Save this patch to bring the changes back to the Mac."
+            "{files} changed files. Captured {}. {} Last recorded harness operation: {}. This is not a test verdict.",
+            result_time(&review["captured_at"]),
+            if saved { format!("Kept until {}. Workspace access has ended.", result_time(&review["retained_until"])) } else { "You can keep this exact reviewed capture and stop the VM to free its slot. Later changes and browser/runtime state will be discarded.".into() },
+            review["last_harness_result"]
         )));
         let preview = NSTextView::scrollableTextView(self.mtm());
         preview.setFrame(rect(0.0, 0.0, 560.0, 310.0));
@@ -958,16 +1001,27 @@ impl Manager {
             text.setString(&ns(review["patch"].as_str().unwrap_or("")));
         }
         panel.setAccessoryView(Some(&preview));
-        panel.addButtonWithTitle(&ns("Save patch…"));
-        panel.addButtonWithTitle(&ns("Close"));
-        if panel.runModal() != 1000 {
-            return;
+        panel
+            .addButtonWithTitle(&ns("Save patch…"))
+            .setEnabled(files > 0);
+        if !saved {
+            panel.addButtonWithTitle(&ns("Keep reviewed result & stop…"));
         }
-        self.save_review_patch(session, version, review);
+        panel.addButtonWithTitle(&ns("Close"));
+        match panel.runModal() {
+            1000 => self.save_review_patch(session, version, review),
+            1001 if !saved => self.keep_result(session, version, review),
+            _ => {}
+        }
     }
 
     fn save_review_patch(&self, session: &str, version: i64, review: &serde_json::Value) {
-        if !sessions::review_available(session, version) {
+        let saved = review["saved_result"].as_str();
+        let available = saved.map_or_else(
+            || sessions::review_available(session, version),
+            |id| sessions::human(OwnerCommand::SavedResult { result: id.into() }).is_ok(),
+        );
+        if !available {
             self.alert(
                 "Review is no longer available",
                 "Control changed or the workspace ended. Take control and review again.",
@@ -986,11 +1040,20 @@ impl Manager {
         else {
             return;
         };
-        let command = OwnerCommand::Export {
-            session: session.into(),
-            version,
-            path,
-            review: review["review"].as_str().unwrap_or("").into(),
+        let digest = review["review"].as_str().unwrap_or("").to_owned();
+        let command = if let Some(id) = saved {
+            OwnerCommand::ExportResult {
+                result: id.into(),
+                review: digest,
+                path,
+            }
+        } else {
+            OwnerCommand::Export {
+                session: session.into(),
+                version,
+                path,
+                review: digest,
+            }
         };
         std::thread::spawn(move || {
             let reply = match sessions::human(command) {
