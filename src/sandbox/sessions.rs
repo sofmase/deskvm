@@ -90,15 +90,24 @@ struct Envelope {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-struct ForkSource {
-    session: String,
-    run: String,
-    version: i64,
+pub(crate) struct ForkSource {
+    pub session: String,
+    pub run: String,
+    pub version: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Offers {
+        project: String,
+        conversation: String,
+    },
+    AcceptOffer {
+        offer: String,
+        project: String,
+        conversation: String,
+    },
     ActivityLink {
         session: String,
         run: String,
@@ -178,6 +187,23 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    CreateCopies {
+        request_id: String,
+        client: String,
+        names: Vec<String>,
+        ttl_seconds: u32,
+        from_baseline_of: Option<ForkSource>,
+    },
+    Offer {
+        session: String,
+        version: i64,
+        conversation: String,
+        seconds: u32,
+    },
+    CancelOffer {
+        session: String,
+        version: i64,
+    },
     ResolveLink {
         url: String,
     },
@@ -626,6 +652,50 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
     match req {
+        Request::Offers {
+            project,
+            conversation,
+        } => {
+            name(&project)?;
+            name(&conversation)?;
+            b.db.offers(client, &project, &conversation)
+        }
+        Request::AcceptOffer {
+            offer,
+            project,
+            conversation,
+        } => {
+            name(&offer)?;
+            name(&project)?;
+            name(&conversation)?;
+            if let Some(reply) =
+                b.db.accepted_offer(client, &offer, &project, &conversation)?
+            {
+                return Ok(reply);
+            }
+            let s =
+                b.db.begin_adoption(client, &offer, &project, &conversation)?;
+            let result = (|| -> Result<Value> {
+                let link = if s.policy.browser {
+                    Some(graphical(&b, &s.session)?)
+                } else {
+                    None
+                };
+                // Agent input is fenced at the next epoch before the durable
+                // grant becomes visible. Any failure leaves admission closed.
+                b.db.complete_adoption(&s, &offer, |version, owner| {
+                    link.as_ref()
+                        .ok_or("Missing window endpoint.")?
+                        .fence(version, owner)
+                })?;
+                b.db.accepted_offer(client, &offer, &project, &conversation)?
+                    .ok_or("Adoption result unavailable.".into())
+            })();
+            if let Err(error) = &result {
+                let _ = lost(&mut b, &s.session, error);
+            }
+            result
+        }
         Request::ActivityLink { session, run } => {
             let s = b.db.authorized(client, &session, &run)?;
             Ok(json!({"url":links::url(&s)?}))
@@ -914,6 +984,9 @@ fn input_window(
     s.admit(actor, version)?;
     let link = graphical(&b, &s.session)?;
     link.validate(window, event)?;
+    if human {
+        b.db.invalidate_offer(&s.session)?;
+    }
     b.db.begin(&s.session, op, &hash)?;
     drop(b);
     let result = link.input(version, actor, window, event);
@@ -968,6 +1041,9 @@ fn execute(
         .as_deref()
         .map(|id| b.db.authorized_network(&s, id, op))
         .transpose()?;
+    if human {
+        b.db.invalidate_offer(&s.session)?;
+    }
     b.db.begin(&s.session, op, &fingerprint)?;
     let submit = worker.issue(&WorkerRequest::Execute {
         operation: op.to_owned(),
@@ -1059,6 +1135,39 @@ pub(crate) fn review_available(session: &str, version: i64) -> bool {
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
+        OwnerCommand::CreateCopies {
+            request_id,
+            client,
+            names,
+            ttl_seconds,
+            from_baseline_of,
+        } => {
+            let copies = b.db.create_copies(
+                &request_id,
+                &client,
+                &names,
+                ttl_seconds,
+                from_baseline_of.as_ref(),
+            )?;
+            // Creation is committed. The sweeper admits these copies; a later
+            // scheduling failure must not disguise a successful creation.
+            Ok(json!(copies))
+        }
+        OwnerCommand::Offer {
+            session,
+            version,
+            conversation,
+            seconds,
+        } => {
+            let s = b.db.get(&session)?;
+            b.db.offer(&s, version, &conversation, seconds)
+        }
+        OwnerCommand::CancelOffer { session, version } => {
+            let s = b.db.get(&session)?;
+            s.admit("human", version)?;
+            b.db.invalidate_offer(&session)?;
+            Ok(json!(b.db.get(&session)?))
+        }
         OwnerCommand::ResolveLink { url } => Ok(json!(b.db.resolve_link(&url)?)),
         OwnerCommand::WindowObserve {
             session,

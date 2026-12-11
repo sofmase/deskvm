@@ -61,7 +61,7 @@ pub(super) fn admit(shared: &Shared, b: &mut Broker) -> Result<()> {
                 if reply["ready"] == true
                     && let Some(link) = &worker.window
                 {
-                    link.start()?;
+                    link.start(s.version, &s.owner)?;
                 }
                 Ok(reply)
             });

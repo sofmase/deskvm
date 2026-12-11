@@ -144,7 +144,7 @@ async def check(lib):
     async with connect(config) as harness:
         tools = (await harness.client.list_tools()).tools
         names = {tool.name for tool in tools}
-        assert len(names) == 15 and {"acquire_workspace", "ask_workspace_human", "observe_workspace_window"} <= names
+        assert len(names) == 17 and {"acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer"} <= names
         assert not any("owner" in name or "pair" in name for name in names)
         assert all("key" not in tool.inputSchema.get("properties", {}) for tool in tools)
         first, second = await asyncio.gather(

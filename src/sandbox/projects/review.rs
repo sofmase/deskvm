@@ -168,6 +168,15 @@ pub(crate) struct Review {
     pub patch: Vec<u8>,
     pub paths: Vec<String>,
 }
+pub(crate) fn manifest(baseline: &str) -> Result<String, String> {
+    let files = unpack(File::open(checked_path(baseline)?).map_err(|e| e.to_string())?)?;
+    Ok(files
+        .iter()
+        .map(|(path, contents)| format!("{path}  ({} bytes)", contents.data.len()))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 pub(crate) fn build(baseline: Option<&str>, hex: &str) -> Result<Review, String> {
     let before = match baseline {
         Some(id) => unpack(File::open(checked_path(id)?).map_err(|e| e.to_string())?)?,

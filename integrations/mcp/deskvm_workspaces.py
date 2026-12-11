@@ -87,6 +87,16 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
                          timeout=timeout, network_grant=network_grant, cancel_on_interrupt=True)
 
     @app.tool(structured_output=True)
+    async def offered_workspaces(ctx: Context) -> dict[str, Any]:
+        """List minimal metadata for human-created copies explicitly offered to this configured chat. An offer does not grant access to files or windows."""
+        return await rpc("offers", project=project, conversation=conversation(ctx))
+
+    @app.tool(structured_output=True)
+    async def accept_workspace_offer(offer: Identifier, ctx: Context) -> dict[str, Any]:
+        """Explicitly accept a human's copy for this chat. Continue only if outcome is ready; save the returned workspace/run/version. Replays after changed control report superseded and never re-grant access."""
+        return await rpc("accept_offer", offer=offer, project=project, conversation=conversation(ctx))
+
+    @app.tool(structured_output=True)
     async def acquire_workspace(
         request_id: Identifier, ctx: Context,
         ttl_seconds: Annotated[int, Field(ge=10, le=86400)] | None = None,

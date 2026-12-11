@@ -51,6 +51,16 @@ class Client:
             raise RuntimeError(envelope["error"])
         return envelope["result"]
 
+    def offers(self):
+        """Metadata only; accepting the intended offer is a separate action."""
+        return self.call("offers", project=self.project, conversation=self.conversation)["offers"]
+
+    def accept_offer(self, offer):
+        result = self.call("accept_offer", offer=offer, project=self.project, conversation=self.conversation)
+        if result["outcome"] != "ready":
+            raise RuntimeError("This acceptance was superseded. Reconnect and check current control; it does not grant control again.")
+        return DeskVMSandbox(self, result["workspace"])
+
     def acquire(self, request_id, ttl_seconds=None, startup_timeout=120, *, from_baseline_of=None, profile="offline"):
         workspace = self.call("acquire", project=self.project, conversation=self.conversation,
                               request_id=request_id, profile=profile, ttl_seconds=ttl_seconds,

@@ -285,15 +285,18 @@ impl Manager {
                     &id[..id.len().min(8)],
                     if revoked { " · Revoked" } else { "" }
                 );
-                text(&description, 12.0, false, revoked, 29.0, y, w - 230.0);
+                text(&description, 12.0, false, revoked, 29.0, y, w - 350.0);
                 for (title, key, x, width) in [
+                    ("New copies…", "copies", w - 320.0, 118.0),
                     ("Settings…", "connection", w - 198.0, 93.0),
                     ("Revoke…", "disconnect", w - 102.0, 82.0),
                 ] {
                     let button = make_button(title, sel!(workspaceAction:), self, self.mtm());
                     button.setTag(panel.actions.add((id.into(), 0, key, None)));
                     button.setFrame(rect(x, y - 3.0, width, 27.0));
-                    button.setEnabled(!revoked);
+                    button.setEnabled(
+                        !revoked && (key != "copies" || client["baseline"].is_string()),
+                    );
                     panel.content.addSubview(&button);
                 }
                 y += 32.0;
@@ -327,7 +330,19 @@ impl Manager {
                 y += 30.0;
             }
             text(
-                &format!("{}  ·  {}", s.label, s.conversation),
+                &if let Some(origin) = &s.origin {
+                    format!(
+                        "Me · {}{}",
+                        origin.label,
+                        if origin.adopted {
+                            format!(" · {} · {}", s.label, s.conversation)
+                        } else {
+                            " · Not connected to a chat".into()
+                        }
+                    )
+                } else {
+                    format!("{}  ·  {}", s.label, s.conversation)
+                },
                 14.0,
                 true,
                 false,
@@ -389,6 +404,34 @@ impl Manager {
             if let Some(position) = s.queue_position {
                 text(
                     &format!("Queue position {position} · No VM started"),
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+            }
+            if let Some(offer) = s.origin.as_ref().and_then(|h| h.offer.as_ref()) {
+                let status = if offer["state"] == "offered"
+                    && offer["expires"].as_i64().unwrap_or(0)
+                        <= std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64
+                {
+                    "expired"
+                } else {
+                    offer["state"].as_str().unwrap_or("unavailable")
+                };
+                text(
+                    &format!(
+                        "Offer to {} · {} · Expires {}",
+                        offer["conversation"].as_str().unwrap_or(""),
+                        status,
+                        ops::when(offer["expires"].as_u64().unwrap_or(0))
+                    ),
                     12.0,
                     false,
                     true,
@@ -520,7 +563,21 @@ impl Manager {
                     if s.baseline.is_some() {
                         button("Compare copies…", "compare", 141.0, s.active.is_none());
                     }
-                    button("Return to agent…", "return", 143.0, s.active.is_none());
+                    if s.baseline.is_some() {
+                        button("Try on a copy…", "fork_copy", 128.0, s.active.is_none());
+                    }
+                    if s.origin.as_ref().is_some_and(|h| !h.adopted) {
+                        button("Offer to harness…", "offer", 145.0, s.active.is_none());
+                        if s.origin
+                            .as_ref()
+                            .and_then(|h| h.offer.as_ref())
+                            .is_some_and(|o| o["state"] == "offered")
+                        {
+                            button("Cancel offer", "cancel_offer", 108.0, true);
+                        }
+                    } else {
+                        button("Return to agent…", "return", 143.0, s.active.is_none());
+                    }
                 } else {
                     button("Take control", "take", 112.0, s.owner != "taking");
                     if s.owner == "waiting" {
@@ -709,6 +766,52 @@ impl Manager {
                 if !self.confirm("Revoke this harness?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export any needed results first.", "Revoke access", true) { return; }
                 OwnerCommand::Revoke { client: session }
             }
+            "copies" => {
+                let Some(command) = self.copy_form(&session, None) else {
+                    return;
+                };
+                command
+            }
+            "fork_copy" => {
+                let Some(source) = sessions::activity().ok().and_then(|all| {
+                    all.into_iter()
+                        .find(|s| s.session == session && s.version == version)
+                }) else {
+                    return;
+                };
+                let Some(command) = self.copy_form(&source.client, Some(&source)) else {
+                    return;
+                };
+                command
+            }
+            "offer" => {
+                let Some(s) = sessions::activity().ok().and_then(|all| {
+                    all.into_iter()
+                        .find(|s| s.session == session && s.version == version)
+                }) else {
+                    return;
+                };
+                let prompt = format!(
+                    "Enter the exact chat ID configured in {} (connection {}). Acceptance shares this copy's current files and Firefox state, including your edits and signed-in sessions. Background services may still change files. You keep control until acceptance. Human input or commands cancel this offer. It expires within five minutes or at the workspace deadline.",
+                    s.label,
+                    &s.client[..8]
+                );
+                let Some(chat) = self.ask(
+                    "Offer this copy to a harness chat",
+                    &prompt,
+                    "Offer copy",
+                    "",
+                ) else {
+                    return;
+                };
+                OwnerCommand::Offer {
+                    session,
+                    version,
+                    conversation: chat.trim().into(),
+                    seconds: 300,
+                }
+            }
+            "cancel_offer" => OwnerCommand::CancelOffer { session, version },
             "review" => OwnerCommand::Review { session, version },
             "compare" => {
                 let Some((right, right_version)) = self.choose_comparison(&session, version) else {

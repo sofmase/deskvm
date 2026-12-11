@@ -1,4 +1,5 @@
 use super::*;
+mod adoption;
 
 pub(super) struct Journal(Connection);
 trait Db<T> {
@@ -10,6 +11,12 @@ impl<T> Db<T> for rusqlite::Result<T> {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct HumanOrigin {
+    pub label: String,
+    pub adopted: bool,
+    pub offer: Option<Value>,
+}
 #[derive(Debug, Serialize)]
 pub(crate) struct Session {
     pub session: String,
@@ -33,6 +40,7 @@ pub(crate) struct Session {
     pub profile: String,
     pub network: Option<Grant>,
     pub queue_position: Option<i64>,
+    pub origin: Option<HumanOrigin>,
 }
 fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
@@ -40,7 +48,7 @@ fn public_policy<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -72,6 +80,17 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
                 )
             })?,
         queue_position: r.get(19)?,
+        origin: r
+            .get::<_, Option<String>>(20)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    20,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
         policy: match r.get::<_, Option<String>>(16)? {
             Some(config) => serde_json::from_str(&config).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -140,6 +159,9 @@ impl Journal {
            request_id TEXT NOT NULL,conversation TEXT NOT NULL,project TEXT NOT NULL,ttl INTEGER NOT NULL,expires INTEGER NOT NULL,
            owner TEXT NOT NULL DEFAULT 'agent',phase TEXT NOT NULL DEFAULT 'preparing',version INTEGER NOT NULL DEFAULT 1,
            active TEXT,pending TEXT,question TEXT,detail TEXT,UNIQUE(client,request_id));
+        CREATE TABLE IF NOT EXISTS native_creations(key TEXT PRIMARY KEY,hash TEXT NOT NULL,ids TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS human_origins(session TEXT PRIMARY KEY REFERENCES sessions(id),label TEXT NOT NULL,adopted INTEGER NOT NULL DEFAULT 0,creation TEXT NOT NULL REFERENCES native_creations(key));
+        CREATE TABLE IF NOT EXISTS adoption_offers(id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),client TEXT NOT NULL,project TEXT NOT NULL,conversation TEXT NOT NULL,version INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,accepted_version INTEGER);
         CREATE TABLE IF NOT EXISTS acquisitions(client TEXT NOT NULL,key TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(client,key));
         CREATE TABLE IF NOT EXISTS ops(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,hash TEXT NOT NULL,
             status TEXT NOT NULL,reply TEXT,PRIMARY KEY(session,id));
@@ -317,6 +339,11 @@ impl Journal {
             }
             drop(tx);
             let existing = self.get(&id)?;
+            if existing.origin.is_some() {
+                return Err(
+                    "Use the explicit adoption contract for a human-created workspace.".into(),
+                );
+            }
             if existing.profile != profile
                 || existing.parent.as_deref() != parent.map(|p| p.session.as_str())
             {
@@ -388,7 +415,7 @@ impl Journal {
     pub(super) fn authorized(&self, client: &str, id: &str, run: &str) -> Result<Session> {
         self.0
             .query_row(
-                &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.client=?"),
+                &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.client=? AND NOT EXISTS(SELECT 1 FROM human_origins h WHERE h.session=s.id AND h.adopted=0)"),
                 params![id, run, client],
                 row,
             )
@@ -659,6 +686,11 @@ impl Journal {
         if s.version != version || s.phase != "ready" || s.expires <= now() || s.active.is_some() {
             return Err("Workspace is busy, expired, or control has changed.".into());
         }
+        if target == "agent" && s.origin.as_ref().is_some_and(|h| !h.adopted) {
+            return Err(
+                "This human-created copy requires an explicit offer and harness acceptance.".into(),
+            );
+        }
         if note.len() > 2048 {
             return Err("Keep the decision under 2048 bytes.".into());
         }
@@ -714,6 +746,7 @@ impl Journal {
         let tx = self.0.transaction().msg()?;
         tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
             .msg()?;
+        tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
         tx.execute("DELETE FROM grants WHERE session=?", [id])
             .msg()?;
         tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
@@ -768,6 +801,11 @@ impl Journal {
     pub(super) fn reconcile(&self) -> Result<()> {
         let tx = self.0.unchecked_transaction().msg()?;
         tx.execute("UPDATE grants SET state=CASE WHEN state IN ('in_use','revoking') THEN 'interrupted' ELSE 'revoked' END WHERE state IN ('requested','approved','in_use','revoking')",[]).msg()?;
+        tx.execute(
+            "UPDATE adoption_offers SET state='interrupted' WHERE state IN ('offered','adopting')",
+            [],
+        )
+        .msg()?;
         tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
             .msg()?;
         tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;

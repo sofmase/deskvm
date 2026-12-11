@@ -2,6 +2,7 @@
 use super::sessions::digest;
 use super::*;
 pub(super) mod review;
+pub(crate) use review::manifest;
 mod working;
 use flate2::{Compression, write::GzEncoder};
 use serde::Serialize;

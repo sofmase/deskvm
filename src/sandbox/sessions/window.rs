@@ -197,7 +197,7 @@ impl Link {
             self.changed.notify_all();
         }
     }
-    pub(super) fn start(&self) -> Result<()> {
+    pub(super) fn start(&self, version: i64, owner: &str) -> Result<()> {
         let (s, _) = self
             .changed
             .wait_timeout_while(self.state.lock().unwrap(), Duration::from_secs(70), |s| {
@@ -214,7 +214,7 @@ impl Link {
             ));
         }
         drop(s);
-        self.fence(1, "agent")
+        self.fence(version, owner)
     }
     pub(super) fn observe(&self, after: Option<u64>, image: bool) -> Result<Value> {
         let s = self.state.lock().unwrap();
