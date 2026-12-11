@@ -816,10 +816,10 @@ pub(crate) fn start_monitor() {
         inhibitors.retain(|name, _| WATCH_APPS.lock().unwrap().contains(name));
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
-            let script = if cfg.distro == "debian" {
-                format!("{STATS_SCRIPT}{}", crate::debian::PLASMA_STATS)
-            } else {
-                format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT)
+            let script = match cfg.distro.as_str() {
+                "debian" => format!("{STATS_SCRIPT}{}", crate::debian::PLASMA_STATS),
+                "omarchy" => STATS_SCRIPT.into(),
+                _ => format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT),
             };
             // Before the stats: this is what brings a dead session back, and without a session
             // the stats can fail too.
@@ -834,7 +834,7 @@ pub(crate) fn start_monitor() {
                     old
                 }
             };
-            if cfg.distro != "debian" {
+            if !matches!(cfg.distro.as_str(), "debian" | "omarchy") {
                 let answer = if info.error.is_none() { Ok((info.install.clone(), info.desktop)) } else { Err(()) };
                 for line in crate::firstboot::observe(&name, answer, || crate::firstboot::read_console(&cfg)) {
                     crate::vm_log(&cfg, line);
@@ -860,12 +860,12 @@ pub(crate) fn start_monitor() {
                     sync_forwards(&cfg, &info.ports);
                     refresh_net(&cfg, &info.ports);
                 }
-                if !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
+                if cfg.supports_apps() && !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());
                 }
                 // Not while the first install runs: its package upgrades restart sshd, which
                 // cut these sessions ("not installed: exit status 255") and they waited anyway.
-                if info.install.is_none() && !crate::firstboot::settling(&name) {
+                if cfg.supports_apps() && info.install.is_none() && !crate::firstboot::settling(&name) {
                     ensure_guest_audio(&cfg, &info.kernel);
                     if WATCH.lock().unwrap().contains(&name) {
                         if let Ok(current) = Config::load(&name) {

@@ -1,0 +1,52 @@
+#!/bin/bash
+# Seed the pinned Omarchy factory's regular first-boot provisioner.
+set -euo pipefail
+program=/usr/bin/omarchy-provision-owner
+[[ $(tail -n 1 "$program") == main ]] || { echo "Unsupported Omarchy provisioner" >&2; exit 1; }
+source <(sed '$d' "$program")
+
+username=deskvm
+full_name=DeskVM
+email_address=
+hostname=omarchy
+language=en
+keyboard_label='English (US)'
+timezone=${OMARCHY_FORM_TIMEZONE_DEFAULT:-UTC}
+secret="$PROVISIONING_DIR/deskvm-initial-password"
+if [[ ! -s $secret ]]; then
+  (umask 077; openssl rand -hex 16 >"$secret")
+fi
+password=$(<"$secret")
+trap 'printf "\nDeskVM: automatic Omarchy setup failed (see /var/log/omarchy-provision-owner.log)\n" >/dev/hvc0' ERR
+
+# DeskVM exposes only the public key via the read-only metadata share.
+mkdir -p /run/deskvm-meta
+if mount -t virtiofs -o ro deskvm-meta /run/deskvm-meta; then
+  if [[ -s /run/deskvm-meta/ssh_key.pub ]]; then
+    install -m 0600 /run/deskvm-meta/ssh_key.pub "$PROVISIONING_DIR/authorized_keys"
+  fi
+  umount /run/deskvm-meta
+fi
+
+touch "$LOG_FILE"
+chmod 600 "$LOG_FILE"
+platform_ready >>"$LOG_FILE" 2>&1
+rm -f "$FINALIZE_WARNING_FLAG"
+echo account >"$STATE_FILE"
+run_provisioning >>"$LOG_FILE" 2>&1
+credential_dir="/home/$username/.config/deskvm"
+install -d -m 700 -o "$username" -g "$username" "$credential_dir"
+install -m 0600 -o "$username" -g "$username" "$secret" "$credential_dir/initial-password"
+rm -f "$secret"
+if [[ -s /home/$username/.ssh/authorized_keys ]]; then
+  install -d -m 0755 /etc/ssh/sshd_config.d
+  printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+    >/etc/ssh/sshd_config.d/00-deskvm.conf
+  # The stock firewall drops inbound SSH. DeskVM forwards it from the gateway.
+  gateway=$(ip -4 route show default | awk '$1 == "default" && $2 == "via" { print $3; exit }')
+  ufw allow in proto tcp from "${gateway:-192.168.127.1}" to any port 22 comment deskvm-ssh >>"$LOG_FILE" 2>&1
+  systemctl enable --now --no-block sshd.service >>"$LOG_FILE" 2>&1
+fi
+# A separate root account password is unnecessary in this guest.
+passwd -l root >>"$LOG_FILE" 2>&1
+printf '\nDeskVM: automatic Omarchy account setup complete\n' >/dev/hvc0 || true

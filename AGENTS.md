@@ -97,6 +97,9 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   (2026-12-10).
 - **Overview fits without scrolling at the library window's minimum size** (2026-12-11).
 - **The standard Plasma panel includes Konsole** (2026-12-11).
+- **Omarchy is a full Desktop pilot with unattended first-boot setup** (2026-12-11).
+  Download the ARM64 factory on demand, open its Hyprland desktop automatically,
+  and use DeskVM's normal per-VM WARP default. The approved pilot is Desktop mode.
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - **Craterline online matches** can start with CPU opponents before friends arrive.
@@ -148,6 +151,14 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- **Omarchy in Apple Virtualization**: the stock Try Omarchy factory boots but its
+  kmscon wizard can stay black on VZ. The Desktop pilot verifies the exact ARM64
+  factory before applying the small provisioning delta in `guest/omarchy/`. The
+  unattended setup reaches a full Hyprland session using the VZ display. Omarchy
+  enables UFW by default. Its initial setup must admit port 22 from the VM
+  gateway in addition to enabling key-only SSH. Keep the factory digest, delta,
+  and cache key in sync when updating the upstream image.
 
 - **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
   HUD controls from the active font and verify text in the guest as well as on the Mac.
@@ -373,6 +384,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Registration is kept in `overlay-state/cloudflare.json`. Free WARP verified live; team
   enrollment not yet (needs a Cloudflare One team).
 ### Engines
+- `done (2026-12-11)` **Omarchy Desktop pilot**: download the pinned ARM64 factory,
+  provision the guest automatically, and open the Hyprland desktop in Apple Virtualization.
 - `todo` **GPU for Linux guests**: research spike done (2026-12-09), see `docs/GPU.md`.
   Recommendation changed from "embed libkrun-efi": macOS 27's `VZCustomVirtioDevice` lets
   deskvm add its own virtio-gpu inside VZ (keeps suspend, Rosetta, sound, virtiofs, vsock);
@@ -566,6 +579,14 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Omarchy Desktop pilot** (Dev 24): added the ARM64 factory as a New VM choice
+  and a CLI distro. The one-time 3.3 GB download is verified before unpacking.
+  The sparse prepared disk is cloned for new VMs. In isolated QA, the factory
+  download resumed from a partial file, unattended boot reached Hyprland on
+  Wayland, key-only SSH worked through the guest firewall, and HTTPS from the
+  guest reported `warp=on`. The disk grew to the requested 24 GB and a second
+  VM cloned the cached base without downloading. The guest detected a PipeWire
+  output. Audible playback was not tested. All 22 Rust tests passed.
 - **Debian Apps Mode lock recovery** (`2b3538c`): wait for Plasma to register its
   screen locker before acquiring an idle-lock inhibitor, then release it on return
   to Desktop Mode. If the guest is locked, reveal the desktop and keep Quick Launch

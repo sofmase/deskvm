@@ -17,6 +17,7 @@ mod cli;
 mod debian;
 mod firstboot;
 mod login;
+mod omarchy;
 mod ops;
 mod qcow2;
 mod template_disk;
@@ -143,8 +144,13 @@ impl Config {
         match self.distro.as_str() {
             "debian" => "Debian 13",
             "fedora" => "Fedora 43",
+            "omarchy" => "Omarchy",
             _ => "Ubuntu 24.04",
         }
+    }
+
+    fn supports_apps(&self) -> bool {
+        self.distro != "omarchy"
     }
 
     fn load(name: &str) -> Result<Config, String> {
@@ -767,18 +773,30 @@ fn guest_password_hash_uses_linux_compatible_salt() {
 }
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
-    let distro = if distro.eq_ignore_ascii_case("debian") {
+    let is_omarchy = distro.eq_ignore_ascii_case("omarchy");
+    let distro = if is_omarchy {
+        "omarchy"
+    } else if distro.eq_ignore_ascii_case("debian") {
         "debian"
     } else if distro.eq_ignore_ascii_case("fedora") {
         "fedora"
     } else {
         "ubuntu"
     };
-    // KDE Plasma on Wayland only: Apps mode mirrors KWin's windows, and deskvm has no X11.
-    if !desktop.eq_ignore_ascii_case("kde") {
-        return Err(format!("desktop {desktop} is not offered: deskvm VMs run KDE Plasma on Wayland"));
-    }
-    let desktop = "kde";
+    let desktop = if is_omarchy {
+        if !desktop.eq_ignore_ascii_case("hyprland") {
+            return Err("Omarchy uses its Hyprland desktop.".into());
+        }
+        if disk_gib < omarchy::DISK_GIB {
+            return Err(format!("Omarchy needs at least {} GB of disk space.", omarchy::DISK_GIB));
+        }
+        "hyprland"
+    } else {
+        if !desktop.eq_ignore_ascii_case("kde") {
+            return Err(format!("desktop {desktop} is not offered: this template uses KDE Plasma on Wayland"));
+        }
+        "kde"
+    };
     if !valid_name(name) {
         return Err("use letters, digits, - or _ for the name".into());
     }
@@ -789,13 +807,16 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
         return Err(format!("{}: {e}", dir.display()));
     }
     let result = (|| -> Result<(), String> {
-        let img = base_image(name, distro)?;
         let disk = dir.join("disk");
-        if distro == "debian" {
+        if is_omarchy {
+            omarchy::create(&disk, disk_gib, |message| set_progress(name, message))?;
+        } else if distro == "debian" {
+            let img = base_image(name, distro)?;
             set_progress(name, "preparing the template disk");
             let cache = vms_root().join(".cache/template-disks-v1");
             template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
         } else {
+            let img = base_image(name, distro)?;
             set_progress(name, "unpacking the disk image");
             qcow2::convert_to_raw(&img, &disk, disk_gib << 30)?;
         }
@@ -814,7 +835,7 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             ssh_port: if use_helper { next_free_ssh_port() } else { 0 },
             width: DEFAULT_VIEW_WIDTH * 2,
             height: DEFAULT_VIEW_HEIGHT * 2,
-            ssh_user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
+            ssh_user: if is_omarchy { "deskvm".into() } else { std::env::var("USER").unwrap_or_else(|_| "user".into()) },
             desktop: desktop.to_string(),
             distro: distro.to_string(),
             autoforward: true,
@@ -825,8 +846,8 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             overlay: if bundled_network { "warp".into() } else { String::new() },
             overlay_url: String::new(),
             overlay_paused: false,
-            games: true,
-            mac_audio: true,
+            games: !is_omarchy,
+            mac_audio: !is_omarchy,
             autostart: false,
         };
         cfg.save().map_err(|e| e.to_string())?;
@@ -837,19 +858,21 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             .arg(format!("deskvm-{name}"))
             .arg("-f")
             .arg(dir.join("ssh_key")))?;
-        let pubkey = std::fs::read_to_string(dir.join("ssh_key.pub")).map_err(|e| e.to_string())?;
-        let pw_hash = guest_password_hash()?;
-        let (user_data, meta, net) = cloud_init(&cfg, desktop, pubkey.trim(), pw_hash.as_str());
-        let seed_dir = dir.join(".seed");
-        std::fs::create_dir_all(&seed_dir).map_err(|e| e.to_string())?;
-        std::fs::write(seed_dir.join("user-data"), user_data).map_err(|e| e.to_string())?;
-        std::fs::write(seed_dir.join("meta-data"), meta).map_err(|e| e.to_string())?;
-        std::fs::write(seed_dir.join("network-config"), net).map_err(|e| e.to_string())?;
-        run(Command::new("hdiutil")
-            .args(["makehybrid", "-quiet", "-iso", "-joliet", "-default-volume-name", "cidata", "-o"])
-            .arg(dir.join("seed.iso"))
-            .arg(&seed_dir))?;
-        let _ = std::fs::remove_dir_all(&seed_dir);
+        if !is_omarchy {
+            let pubkey = std::fs::read_to_string(dir.join("ssh_key.pub")).map_err(|e| e.to_string())?;
+            let pw_hash = guest_password_hash()?;
+            let (user_data, meta, net) = cloud_init(&cfg, desktop, pubkey.trim(), pw_hash.as_str());
+            let seed_dir = dir.join(".seed");
+            std::fs::create_dir_all(&seed_dir).map_err(|e| e.to_string())?;
+            std::fs::write(seed_dir.join("user-data"), user_data).map_err(|e| e.to_string())?;
+            std::fs::write(seed_dir.join("meta-data"), meta).map_err(|e| e.to_string())?;
+            std::fs::write(seed_dir.join("network-config"), net).map_err(|e| e.to_string())?;
+            run(Command::new("hdiutil")
+                .args(["makehybrid", "-quiet", "-iso", "-joliet", "-default-volume-name", "cidata", "-o"])
+                .arg(dir.join("seed.iso"))
+                .arg(&seed_dir))?;
+            let _ = std::fs::remove_dir_all(&seed_dir);
+        }
 
         // Platform identity and EFI variable store.
         unsafe {
@@ -1053,6 +1076,9 @@ fn write_guest_settings(cfg: &Config) -> Result<PathBuf, String> {
     let dir = cfg.dir.join("guest");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("display-scale"), format!("{}\n", cfg.display_scale)).map_err(|e| e.to_string())?;
+    if cfg.distro == "omarchy" {
+        std::fs::copy(cfg.dir.join("ssh_key.pub"), dir.join("ssh_key.pub")).map_err(|e| e.to_string())?;
+    }
     Ok(dir)
 }
 
@@ -1570,6 +1596,9 @@ impl VmWindow {
             ("Full screen  ⌃⌘F", sel!(fullScreen:), 150.0),
             ("Apps  ⌃⌘C", sel!(appsMode:), 110.0),
         ] {
+            if action == sel!(appsMode:) && !cfg.supports_apps() {
+                continue;
+            }
             let b = make_button(title, action, self, mtm);
             b.setFrame(NSRect::new(NSPoint::new(x, 6.0), NSSize::new(width, 28.0)));
             bar.addSubview(&b);
@@ -1712,6 +1741,10 @@ impl VmWindow {
         self.ivars().fullscreen.get()
     }
 
+    pub(crate) fn supports_apps(&self) -> bool {
+        self.ivars().cfg.supports_apps()
+    }
+
     pub(crate) fn apps_mode(&self) -> bool {
         self.ivars().apps_mode.get()
     }
@@ -1790,7 +1823,8 @@ impl VmWindow {
         let handler = RcBlock::new(move |err: *mut NSError| {
             match unsafe { err.as_ref() } {
                 Some(err) => vm_log(&this.ivars().cfg, &format!("start failed: {}", err.localizedDescription())),
-                None => apps::listen(this.vm(), &this.ivars().cfg.name, this.mtm()),
+                None if this.supports_apps() => apps::listen(this.vm(), &this.ivars().cfg.name, this.mtm()),
+                None => {}
             }
         });
         unsafe { self.vm().startWithCompletionHandler(&handler) };
@@ -1800,7 +1834,13 @@ impl VmWindow {
     fn after_resume(&self) {
         let cfg = self.ivars().cfg.clone();
         vm_log(&cfg, "resumed from suspend");
-        apps::listen(self.vm(), &cfg.name, self.mtm());
+        if cfg.supports_apps() {
+            apps::listen(self.vm(), &cfg.name, self.mtm());
+        }
+        if cfg.distro == "omarchy" {
+            // This guest keeps its hardware clock synced and requires a password for sudo.
+            return;
+        }
         std::thread::spawn(move || {
             for _ in 0..20 {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -1981,7 +2021,12 @@ impl VmWindow {
         if self.ivars().close_when_stopped.get() {
             text = "shutting down…".into();
         } else if self.raw_state() == VZVirtualMachineState::Running {
-            text = firstboot::status_line(&self.ivars().cfg.name).unwrap_or(text);
+            let cfg = &self.ivars().cfg;
+            text = if cfg.distro == "omarchy" {
+                omarchy::setup_status(cfg).map_or(text, String::from)
+            } else {
+                firstboot::status_line(&cfg.name).unwrap_or(text)
+            };
         }
         if let Some(l) = self.ivars().status.get() {
             l.setStringValue(&ns(&text));
@@ -1997,7 +2042,9 @@ impl VmWindow {
             b[1].setEnabled(up && unsafe { self.vm().canRequestStop() });
             b[2].setEnabled(up);
             b[3].setEnabled(up);
-            b[4].setEnabled(up);
+            if let Some(apps) = b.get(4) {
+                apps.setEnabled(up);
+            }
         }
     }
 }
@@ -2332,16 +2379,16 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(300));
                 }
             });
-            let desktop = args
-                .windows(2)
-                .find(|w| w[0] == "--desktop")
-                .map(|w| w[1].clone())
-                .unwrap_or_else(|| "kde".into());
             let distro = args
                 .windows(2)
                 .find(|w| w[0] == "--distro")
                 .map(|w| w[1].clone())
                 .unwrap_or_else(|| "ubuntu".into());
+            let desktop = args
+                .windows(2)
+                .find(|w| w[0] == "--desktop")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| if distro.eq_ignore_ascii_case("omarchy") { "hyprland".into() } else { "kde".into() });
             let r = create_vm(&name, cpus, mem, disk, &desktop, &distro);
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = watcher.join();
@@ -2544,7 +2591,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

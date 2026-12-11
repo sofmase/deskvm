@@ -1764,7 +1764,8 @@ impl AppsMenu {
                 self.autostart_item(menu, vm);
                 continue;
             };
-            let up = connected(vm);
+            let supports_apps = Config::load(vm).is_ok_and(|cfg| cfg.supports_apps());
+            let up = supports_apps && connected(vm);
             let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
             let mode = if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop mode" };
             self.item(menu, &format!("● {vm} — {mode}"), None);
@@ -1773,7 +1774,7 @@ impl AppsMenu {
             } else {
                 Action::Show(vm.clone())
             }));
-            if !apps_mode {
+            if supports_apps && !apps_mode {
                 if up {
                     self.item(menu, "Switch to Apps mode   ⌃⌘C", Some(Action::Mode(vm.clone(), true)));
                 } else if !base_ready {
@@ -1873,11 +1874,12 @@ impl AppsMenu {
                 controls.setSubmenu(Some(&sub));
                 continue;
             };
-            let up = connected(vm);
+            let supports_apps = Config::load(vm).is_ok_and(|cfg| cfg.supports_apps());
+            let up = supports_apps && connected(vm);
             let base_ready = !up && ops::guest_info(vm).is_some_and(|guest| guest.debian_base && guest.error.is_none());
             let mode = if ops::guest_screen_locked(vm) { "Locked" } else if apps_mode { "Apps mode" } else if base_ready { "Console" } else { "Desktop" };
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&format!("{vm} · {mode}")), mtm));
-            if !up && !base_ready {
+            if supports_apps && !up && !base_ready {
                 let item = self.item(menu, "Starting…", None);
                 symbol(&item, "hourglass");
             } else if up {
@@ -1911,9 +1913,11 @@ impl AppsMenu {
             symbol(&controls, "gearshape");
             let sub = NSMenu::new(mtm);
             sub.setAutoenablesItems(false);
-            let toggle = self.item(&sub, "Apps Mode", connected(vm).then(|| Action::Mode(vm.clone(), !apps_mode)));
-            toggle.setState(if apps_mode { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
-            toggle.setToolTip(Some(&ns("Each program in its own Mac window. ⌃⌘C switches from any DeskVM window.")));
+            if supports_apps {
+                let toggle = self.item(&sub, "Apps Mode", connected(vm).then(|| Action::Mode(vm.clone(), !apps_mode)));
+                toggle.setState(if apps_mode { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+                toggle.setToolTip(Some(&ns("Each program in its own Mac window. ⌃⌘C switches from any DeskVM window.")));
+            }
             if !apps_mode {
                 self.item(&sub, "Show Desktop", Some(Action::Show(vm.clone())));
             }
@@ -2087,6 +2091,9 @@ pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
 fn set_mode_inner(vm: &str, apps_mode: bool, mtm: MainThreadMarker, show_menu_when_empty: bool) {
     let win = MANAGER.with(|m| m.get().and_then(|m| m.ivars().running.borrow().get(vm).cloned()));
     let Some(win) = win else { return };
+    if apps_mode && !win.supports_apps() {
+        return;
+    }
     if apps_mode && ops::guest_screen_locked(vm) {
         show_desktop(vm, mtm);
         return;
@@ -2133,7 +2140,7 @@ pub(crate) fn toggle_front(mtm: MainThreadMarker) -> bool {
         let running = m.ivars().running.borrow();
         running
             .iter()
-            .find(|(_, w)| key.as_deref().map(|k| std::ptr::eq(k, w.window())).unwrap_or(false))
+            .find(|(_, w)| w.supports_apps() && key.as_deref().map(|k| std::ptr::eq(k, w.window())).unwrap_or(false))
             .map(|(n, w)| (n.clone(), w.apps_mode()))
     });
     match front {
