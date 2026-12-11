@@ -503,12 +503,12 @@ fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestRe
 fn prepare(dir: &Path, baseline: Option<&str>, policy: &WorkspacePolicy) -> Result<String, String> {
     let root = vms_root();
     let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
-    template_disk::create(
+    template_disk::create_pinned(
         &image,
         &root.join(".cache/template-disks-v1"),
         &dir.join("disk"),
         6 << 30,
-        |_| {},
+        debian::command_image_sha256(),
     )?;
     create_platform_identity(dir)?;
     let mac = random_mac();
