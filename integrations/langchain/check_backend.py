@@ -17,6 +17,35 @@ class ScriptedModel(FakeMessagesListChatModel):
         return self
 
 
+def check_network(client, session, run):
+    from deskvm_backend import DeskVMSandbox
+    state = client.call("reconnect", session=session, run=run)["workspace"]
+    workspace = DeskVMSandbox(client, state)
+    def call(name, args, call_id):
+        return AIMessage(content="", tool_calls=[dict(name=name, args=args, id=call_id, type="tool_call")])
+    def turn(responses, messages):
+        graph = create_deep_agent(model=ScriptedModel(responses=responses),
+                                  backend=workspace, middleware=[DeskVMToolCalls()],
+                                  tools=workspace.https_tools(), subagents=[])
+        return graph.invoke({"messages":messages})["messages"]
+    ask = call("request_https_access", {"host":"example.com"}, "ask-origin")
+    history = turn([ask], [("user", "Read the approved text from example.com.")])
+    assert isinstance(history[-1], ToolMessage) and history[-1].name == "request_https_access"
+    request_id = json.loads(history[-1].content)["request"]
+    decision = dict(action="network_decision", session=session, version=state["version"],
+                    request=request_id, decision="allow")
+    proc = subprocess.run([client.binary,"workspace","owner"], input=json.dumps(decision),
+                          text=True,capture_output=True,check=True)
+    assert json.loads(proc.stdout)["result"]["state"] == "approved"
+    assert workspace.await_https_decision(request_id,timeout=3)["state"] == "approved"
+    read = call("fetch_approved_text", {"request_id":request_id, "path":"/model"}, "read-origin")
+    result = turn([read, AIMessage(content="Received the text.")], history + [("user", "Approval received.")])
+    assert isinstance(result[-2], ToolMessage) and result[-2].tool_call_id == "read-origin"
+    reply=json.loads(result[-2].content)
+    assert reply["exit_code"] == 0 and reply["stdout"] == "approved bytes",reply
+    print("PASS: external Deep Agents graph yielded for a Mac HTTPS approval and read the approved response in the same VM.")
+
+
 def check(client):
     workspace = client.acquire(uuid.uuid4().hex, ttl_seconds=180)
     try:
@@ -82,5 +111,11 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("key", type=Path)
     parser.add_argument("project")
+    parser.add_argument("--network-session",nargs=3,metavar=("CONVERSATION","SESSION","RUN"))
     args=parser.parse_args()
-    check(Client(args.binary.resolve(),args.key.resolve(),args.project,"backend-test"))
+    conversation = args.network_session[0] if args.network_session else "backend-test"
+    client = Client(args.binary.resolve(),args.key.resolve(),args.project,conversation)
+    if args.network_session:
+        check_network(client, *args.network_session[1:])
+    else:
+        check(client)

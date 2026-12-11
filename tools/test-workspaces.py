@@ -186,6 +186,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",type=Path,required=True)
     parser.add_argument("--template",type=Path,required=True)
+    parser.add_argument("--network-only",action="store_true")
     parser.add_argument("--projects-only",action="store_true")
     parser.add_argument("--activity-png",type=Path)
     parser.add_argument("--deepagents-python",type=Path)
@@ -194,7 +195,10 @@ if __name__ == "__main__":
         library = Library(options,Path(directory))
         try:
             library.start()
-            if options.projects_only:
+            if options.network_only:
+                from check_workspace_network import check
+                check(library)
+            elif options.projects_only:
                 from check_project_forks import check
                 check(library)
             else:

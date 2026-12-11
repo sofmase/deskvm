@@ -85,6 +85,7 @@ fn seed(
     mac: &str,
     baseline: Option<&str>,
     policy: &WorkspacePolicy,
+    outbound: bool,
 ) -> Result<(), String> {
     let seed = dir.join("seed");
     fs::create_dir(&seed).map_err(|e| e.to_string())?;
@@ -118,7 +119,38 @@ fn seed(
             crate::indent(contents)
         ));
     }
-    let encoded = serde_json::to_string(policy).map_err(|e| e.to_string())?;
+    if outbound {
+        for (path, mode, contents) in [
+            (
+                "/usr/local/bin/deskvm-get",
+                "0755",
+                include_str!("../guest/sandbox/deskvm-get.py"),
+            ),
+            (
+                "/usr/local/lib/deskvm/network_relay.py",
+                "0644",
+                include_str!("../guest/sandbox/network_relay.py"),
+            ),
+            (
+                "/etc/systemd/system/deskvm-https.socket",
+                "0644",
+                include_str!("../guest/sandbox/deskvm-https.socket"),
+            ),
+            (
+                "/etc/systemd/system/deskvm-https@.service",
+                "0644",
+                include_str!("../guest/sandbox/deskvm-https@.service"),
+            ),
+        ] {
+            data.push_str(&format!(
+                "  - path: {path}\n    permissions: '{mode}'\n    content: |\n{}",
+                crate::indent(contents)
+            ));
+        }
+    }
+    // The command supervisor only needs the writable-workspace setting.
+    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only}))
+        .map_err(|e| e.to_string())?;
     data.push_str(&format!("  - path: /etc/deskvm-workspace-policy.json\n    permissions: '0444'\n    content: |\n      {encoded}\n"));
     data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
     if let Some(id) = baseline {
@@ -130,6 +162,9 @@ fn seed(
     data.push_str(
         "  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, deskvm-run.socket]\n",
     );
+    if outbound {
+        data.push_str("  - [systemctl, enable, --now, deskvm-https.socket]\n");
+    }
     let instance = getrandom::u64().map_err(|e| e.to_string())?;
     for (file, body) in [
         ("user-data", data),
@@ -493,14 +528,19 @@ fn execute(request: Vec<u8>, timeout: Duration, capture: bool) -> Result<GuestRe
     let root = vms_root();
     let slot = Slot::acquire(&root.join(".sandboxes"))?;
     let policy = WorkspacePolicy::default();
-    let mac = prepare(&slot.dir, None, &policy)?;
+    let mac = prepare(&slot.dir, None, &policy, false)?;
     let machine = Machine::boot(&slot.dir, &mac, &policy)?;
     let result = machine.execute(request, timeout, capture);
     machine.stop()?;
     result
 }
 
-fn prepare(dir: &Path, baseline: Option<&str>, policy: &WorkspacePolicy) -> Result<String, String> {
+fn prepare(
+    dir: &Path,
+    baseline: Option<&str>,
+    policy: &WorkspacePolicy,
+    outbound: bool,
+) -> Result<String, String> {
     let root = vms_root();
     let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
     template_disk::create_pinned(
@@ -512,7 +552,7 @@ fn prepare(dir: &Path, baseline: Option<&str>, policy: &WorkspacePolicy) -> Resu
     )?;
     create_platform_identity(dir)?;
     let mac = random_mac();
-    seed(dir, &mac, baseline, policy)?;
+    seed(dir, &mac, baseline, policy, outbound)?;
     Ok(mac)
 }
 

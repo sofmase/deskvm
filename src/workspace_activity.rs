@@ -3,7 +3,7 @@ use crate::sandbox::sessions::{self, OwnerCommand};
 struct ActivityWindow {
     window: Retained<NSWindow>,
     content: Retained<FlippedView>,
-    actions: Vec<(String, i64, &'static str)>,
+    actions: Vec<(String, i64, &'static str, Option<String>)>,
     signature: String,
 }
 
@@ -143,9 +143,14 @@ impl Manager {
             };
             text(
                 &format!(
-                    "{}  ·  VM {}  ·  Offline  ·  {}",
+                    "{}  ·  VM {}  ·  {}  ·  {}",
                     state,
                     &s.session[..8],
+                    if s.profile == "approved_https" {
+                        "HTTPS by approval"
+                    } else {
+                        "Offline"
+                    },
                     if s.policy.read_only {
                         "Read-only files"
                     } else {
@@ -197,6 +202,45 @@ impl Manager {
                 panel.content.addSubview(&field);
                 y += 45.0;
             }
+            if let Some(grant) = &s.network {
+                let state = match grant.state.as_str() {
+                    "requested" => "Approval requested",
+                    "approved" => "Approved for one request",
+                    "in_use" => "Downloading",
+                    "revoking" => "Closing connection",
+                    "revoked" => "Revoked",
+                    "interrupted" => "Interrupted",
+                    "completed" => "Completed",
+                    "expired" => "Expired",
+                    "denied" => "Denied",
+                    _ => "Unavailable",
+                };
+                text(
+                    &format!(
+                        "{}  ·  GET https://{}:443  ·  Expires {}",
+                        state,
+                        grant.host,
+                        ops::when(grant.expires as u64)
+                    ),
+                    12.0,
+                    true,
+                    false,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+                text(
+                    &format!("Operation {}", grant.operation),
+                    12.0,
+                    false,
+                    true,
+                    29.0,
+                    y,
+                    w - 60.0,
+                );
+                y += 22.0;
+            }
             if s.phase == "ready" {
                 let mut x = 24.0;
                 let mut button = |title: &str, key: &'static str, width: f64, enabled: bool| {
@@ -204,10 +248,28 @@ impl Manager {
                     btn.setTag(panel.actions.len() as isize);
                     btn.setEnabled(enabled);
                     btn.setFrame(rect(x, y, width, 28.0));
-                    panel.actions.push((s.session.clone(), s.version, key));
+                    panel.actions.push((
+                        s.session.clone(),
+                        s.version,
+                        key,
+                        s.network.as_ref().map(|g| g.request.clone()),
+                    ));
                     panel.content.addSubview(&btn);
                     x += width + 4.0;
                 };
+                if let Some(g) = &s.network
+                    && s.version == g.version
+                    && s.owner == "agent"
+                {
+                    match g.state.as_str() {
+                        "requested" => {
+                            button("Allow GET once", "allow", 138.0, true);
+                            button("Deny", "deny", 65.0, true);
+                        }
+                        "approved" | "in_use" => button("Revoke HTTPS", "revoke", 129.0, true),
+                        _ => {}
+                    }
+                }
                 if s.owner == "human" {
                     button("Run command…", "exec", 126.0, s.active.is_none());
                     button("Review patch…", "review", 116.0, s.active.is_none());
@@ -249,7 +311,7 @@ impl Manager {
             .as_ref()
             .and_then(|p| p.actions.get(tag))
             .cloned();
-        let Some((session, version, action)) = target else {
+        let Some((session, version, action, network_request)) = target else {
             return;
         };
         let max_seconds = sessions::activity()
@@ -258,6 +320,17 @@ impl Manager {
             .map_or(60, |s| s.policy.max_command_seconds.min(60));
         let review_session = session.clone();
         let command = match action {
+            "allow" | "deny" | "revoke" => {
+                let Some(request) = network_request else {
+                    return;
+                };
+                OwnerCommand::NetworkDecision {
+                    session,
+                    version,
+                    request,
+                    decision: action.into(),
+                }
+            }
             "review" => OwnerCommand::Review { session, version },
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {

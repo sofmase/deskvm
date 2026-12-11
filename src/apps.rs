@@ -1934,7 +1934,7 @@ impl AppsMenu {
             controls.setSubmenu(Some(&sub));
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let pending=crate::sandbox::sessions::activity().unwrap_or_default().iter().filter(|s|s.phase=="ready" && s.owner=="waiting").count();
+        let pending=crate::sandbox::sessions::activity().unwrap_or_default().iter().filter(|s|s.phase=="ready" && (s.owner=="waiting" || s.network.as_ref().is_some_and(|g|g.state=="requested" && g.version==s.version))).count();
         let activity=if pending==0 { "Workspace Activity…".into() } else { format!("Workspace Activity · {pending} waiting for you") };
         self.item(menu,&activity,Some(Action::WorkspaceActivity));
         self.item(menu, "Open Library", Some(Action::Library));

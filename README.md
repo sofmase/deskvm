@@ -266,7 +266,19 @@ An owner can set limits while pairing. Add a JSON policy file after the baseline
 
 The Mac applies the CPU, memory, command and session limits. The guest mounts the project read-only for each command if requested. Takeover and baseline forks inherit these restrictions. Unknown policy fields or invalid limits reject pairing. Existing clients keep the default writable offline configuration.
 
-The retained workspace currently supports the Offline profile and command handoff. Same-window graphical handoff and destination approvals have separate release tests.
+### Approve a guest HTTPS request from Activity
+
+Offline is the default. To give a retained workspace the option to request an outbound read, pair its client with a policy listing exact public hostnames and your designated loopback HTTP CONNECT proxy. Replace the example address with the port of your own configured proxy.
+
+```json
+{"outbound":{"hosts":["example.com"],"proxy":"127.0.0.1:8080"}}
+```
+
+Acquire with `profile="approved_https"` and register `tools=[workspace.human_help_tool(), *workspace.https_tools()]` on the Deep Agents graph. When it calls `request_https_access`, the graph yields. Show the request in **Workspace Activity**. The person sees the conversation, VM, host, method, operation and expiry. **Allow GET once** authorizes one read on that host, on port 443, for the named command. The harness waits with `workspace.await_https_decision(request_id)` and returns the decision to the originating conversation. The agent can then call `fetch_approved_text(request_id, path)`. Denial, revocation and expiry have distinct states.
+
+The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS answers on the Mac, asks the proxy for a single numeric address, and verifies TLS for the approved hostname. It rejects local destinations, redirects and responses over 4 MiB. An owner can supply a public PEM root certificate in `outbound.trusted_ca` for the chosen route. The guest gets a scoped `deskvm-get` helper. General network access, credentials and browser traffic require separate integrations. A grant expires within 300 seconds and belongs to a single VM, control version and command. If an active grant is revoked, the transfer stops. A request already received by a remote service can have effects there.
+
+Command-level handoff is available. Graphical handoff of the same guest window still requires its own release test.
 
 ## Status
 

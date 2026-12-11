@@ -39,9 +39,9 @@ class Client:
             raise RuntimeError(envelope["error"])
         return envelope["result"]
 
-    def acquire(self, request_id, ttl_seconds=1800, startup_timeout=120, *, from_baseline_of=None):
+    def acquire(self, request_id, ttl_seconds=1800, startup_timeout=120, *, from_baseline_of=None, profile="offline"):
         workspace = self.call("acquire", project=self.project, conversation=self.conversation,
-                              request_id=request_id, profile="offline", ttl_seconds=ttl_seconds,
+                              request_id=request_id, profile=profile, ttl_seconds=ttl_seconds,
                               from_baseline_of=from_baseline_of)
         backend = DeskVMSandbox(self, workspace)
         deadline = time.monotonic() + startup_timeout
@@ -123,6 +123,7 @@ class DeskVMSandbox(BaseSandbox):
             raise ValueError("This workspace belongs to another conversation or project.")
         self.client = client
         self._scope = {k: workspace[k] for k in ("session", "run")}
+        self.profile = workspace.get("profile","offline")
         self._version = workspace["version"]
         self._default_timeout=min(60,workspace.get("policy",{}).get("max_command_seconds",60))
 
@@ -144,7 +145,60 @@ class DeskVMSandbox(BaseSandbox):
         """Start an independent guest using the source files the Mac owner approved."""
         client = replace(self.client, conversation=conversation)
         return client.acquire(request_id, ttl_seconds,
-                              from_baseline_of=dict(self._scope, version=self._version))
+                              from_baseline_of=dict(self._scope, version=self._version),profile=self.profile)
+
+    def request_https(self, request_id, operation, host, seconds=120):
+        """Request one guest HTTPS GET within the paired project policy."""
+        return self.client.call("request_network", **self._scope, version=self._version,
+                                request_id=request_id, operation=operation, host=host, seconds=seconds)
+
+    def run_approved(self, request_id, operation, argv, timeout=None):
+        """Retry with the same operation ID to recover the journaled outcome."""
+        return self.client.call("exec", **self._scope, version=self._version, operation=operation,
+                                network_grant=request_id, argv=argv,
+                                timeout=self._default_timeout if timeout is None else timeout)
+
+    def await_https_decision(self, request_id, *, timeout=300):
+        """The harness resumes the originating conversation when the owner decides."""
+        deadline = time.monotonic() + timeout
+        while True:
+            state = self.status()["workspace"]
+            grant = state.get("network")
+            if state["phase"] != "ready" or state["version"] != self._version:
+                raise RuntimeError("The workspace ended or changed controller.")
+            if grant is None or grant["request"] != request_id:
+                raise RuntimeError("This network request is no longer current.")
+            if grant["state"] != "requested":
+                return grant
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("The network decision is still pending.")
+            time.sleep(min(.25, remaining))
+
+    def https_tools(self):
+        """Expose destination approval only on sessions configured for this capability."""
+        if self.profile != "approved_https":
+            return []
+
+        @tool(return_direct=True)
+        def request_https_access(host: str) -> dict:
+            """Ask the Mac owner to allow one HTTPS GET to this exact public hostname."""
+            request_id = operation_id()
+            operation = hashlib.sha256(f"deskvm-get:{request_id}".encode()).hexdigest()
+            return self.request_https(request_id, operation, host)
+
+        @tool
+        def fetch_approved_text(request_id: str, path: str) -> dict:
+            """Fetch text from an approved host. Supply an absolute path and its request ID."""
+            grant = self.status()["workspace"].get("network")
+            if grant is None or grant["request"] != request_id:
+                raise ValueError("No matching network request in this workspace.")
+            if not path.startswith("/") or path.startswith("//") or "#" in path:
+                raise ValueError("Choose an absolute path on the approved host.")
+            return self.run_approved(request_id, grant["operation"],
+                                     ["/usr/local/bin/deskvm-get", f"https://{grant['host']}{path}"])
+
+        return [request_https_access, fetch_approved_text]
 
     def release(self):
         return self.client.call("release", **self._scope, version=self._version)

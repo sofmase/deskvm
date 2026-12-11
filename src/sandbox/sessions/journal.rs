@@ -28,9 +28,18 @@ pub(crate) struct Session {
     pub detail: Option<String>,
     pub baseline: Option<String>,
     pub parent: Option<String>,
+    #[serde(serialize_with = "public_policy")]
     pub policy: super::super::WorkspacePolicy,
+    pub profile: String,
+    pub network: Option<Grant>,
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id";
+fn public_policy<S: serde::Serializer>(
+    p: &super::super::WorkspacePolicy,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
+}
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -49,6 +58,18 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         detail: r.get(13)?,
         baseline: r.get(14)?,
         parent: r.get(15)?,
+        profile: r.get(17)?,
+        network: r
+            .get::<_, Option<String>>(18)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    18,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
         policy: match r.get::<_, Option<String>>(16)? {
             Some(config) => serde_json::from_str(&config).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -100,6 +121,8 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS client_baselines(client TEXT PRIMARY KEY REFERENCES clients(id),baseline TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS forks(child TEXT PRIMARY KEY REFERENCES sessions(id), parent TEXT NOT NULL REFERENCES sessions(id));
         CREATE TABLE IF NOT EXISTS policies(client TEXT PRIMARY KEY REFERENCES clients(id),config TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS network_profiles(session TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS grants(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,host TEXT NOT NULL,operation TEXT NOT NULL,version INTEGER NOT NULL,expires INTEGER NOT NULL,seconds INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(session,id));
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);").msg()?;
         Ok(Self(db))
@@ -183,6 +206,7 @@ impl Journal {
         project: &str,
         ttl: u32,
         parent: Option<&Session>,
+        profile: &str,
     ) -> Result<(Session, bool)> {
         let tx = self.0.transaction().msg()?;
         let permitted: bool = tx
@@ -194,6 +218,14 @@ impl Journal {
             .msg()?;
         if !permitted {
             return Err("Project or lifetime outside this client's grant.".into());
+        }
+        if profile == "approved_https" {
+            let enabled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM policies WHERE client=? AND json_type(config,'$.outbound')='object')",[client],|r|r.get(0)).msg()?;
+            if !enabled || parent.is_some_and(|p| p.profile != "approved_https") {
+                return Err("Outbound profile outside this grant.".into());
+            }
+        } else if profile != "offline" {
+            return Err("Unknown workspace network profile.".into());
         }
         let previous: Option<(String, String, String, u32)> = tx
             .query_row(
@@ -209,7 +241,9 @@ impl Journal {
             }
             drop(tx);
             let existing = self.get(&id)?;
-            if existing.parent.as_deref() != parent.map(|p| p.session.as_str()) {
+            if existing.profile != profile
+                || existing.parent.as_deref() != parent.map(|p| p.session.as_str())
+            {
                 return Err("Acquisition key already used with a different source.".into());
             }
             return Ok((existing, false));
@@ -234,7 +268,12 @@ impl Journal {
             tx.execute("INSERT INTO forks VALUES(?,?)", params![id, p.session])
                 .msg()?;
         }
-        event(&tx, &id, "acquired", &json!({"profile":"offline"}))?;
+        tx.execute(
+            "INSERT INTO network_profiles VALUES(?,?)",
+            params![id, profile],
+        )
+        .msg()?;
+        event(&tx, &id, "acquired", &json!({"profile":profile}))?;
         tx.commit().msg()?;
         Ok((self.get(&id)?, true))
     }
@@ -471,6 +510,8 @@ impl Journal {
         let tx = self.0.transaction().msg()?;
         tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
             .msg()?;
+        tx.execute("DELETE FROM grants WHERE session=?", [id])
+            .msg()?;
         tx.execute("DELETE FROM ops WHERE session=?", [id]).msg()?;
         tx.execute("DELETE FROM events WHERE session=?", [id])
             .msg()?;
@@ -514,6 +555,7 @@ impl Journal {
     }
     pub(super) fn reconcile(&self) -> Result<()> {
         let tx = self.0.unchecked_transaction().msg()?;
+        tx.execute("UPDATE grants SET state=CASE WHEN state IN ('in_use','revoking') THEN 'interrupted' ELSE 'revoked' END WHERE state IN ('requested','approved','in_use','revoking')",[]).msg()?;
         tx.execute("UPDATE ops SET status='unknown' WHERE status='pending'", [])
             .msg()?;
         tx.execute("INSERT INTO events(session,kind,payload) SELECT id,'lost','{}' FROM sessions WHERE phase IN ('preparing','ready')",[]).msg()?;
@@ -553,7 +595,7 @@ mod tests {
         )
         .unwrap();
         let (workspace, _) = db
-            .acquire("c", "acquire", "chat", "repo", 600, None)
+            .acquire("c", "acquire", "chat", "repo", 600, None, "offline")
             .unwrap();
         let id = &workspace.session;
         db.ready(id).unwrap();
@@ -589,3 +631,6 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 }
+
+mod network;
+pub(crate) use network::Grant;

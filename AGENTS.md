@@ -73,7 +73,7 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. Same-window graphical handoff and scoped egress remain.
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS and external harness decisions verified. Same-window graphical handoff remains.
 
 ### Owner decisions
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -411,7 +411,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `in progress (2026-12-11)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
-  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Reviewed project baselines, independent copies and patch export verified. Next: same-window graphical transfer and scoped egress.
+  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Reviewed project baselines, independent copies and patch export verified. Activity authorizes one named HTTPS read. Next: same-window graphical transfer.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
@@ -569,6 +569,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **External harness HTTPS approvals.** An opt-in project policy permits one GET at an approved public host via the owner-selected proxy. The Deep Agents graph yielded, resumed in the same VM and read the result. Real Debian guests exercised denial, fork isolation, replay, redirect refusal, revocation and expiry of active transfers, and a broker crash. Native Activity displayed the decision. The fixture served TLS locally after CONNECT. The graphical transfer and native button click-through remain open.
 - **Cached sandbox template verification and personal desktop regression** (`11b79f9`). On cache creation the sandbox verifies the pinned input through the same open file used for conversion. A bad cached fixture was rejected before a disk was created. 28 Rust tests passed. In an isolated personal VM, the native Wayland terminal opened, and both the same Linux boot and a running process survived suspend/resume with the saved file intact. The personal-VM recovery dialog still needs an interaction test.
 - **Workspace hardening** (`97e8fa6`). Pairing supports a read-only project, CPU and RAM settings, command timeouts and a hard session deadline. Verified on real Debian that a one-vCPU guest could read a reviewed file, rejected writes by the agent and human, and passed its limits to a fork. Writable Deep Agents handoff and project export still pass. Destination approval and same-window graphical handoff remain in progress.
 - **Reviewed project copies and patch export** (`adbfeb7`). A revision or `WORKTREE` file preview pins bytes before import. Two VMs used the same starting files and kept independent edits. A reviewed export included binary content, an executable change, a deletion and a spaced name. The patch applied in a disposable checkout and the original uncommitted edit survived. Verified stale preview, denied export and no-overwrite. 27 Rust tests passed. The scripted Deep Agents model yielded to a real human-control operation and then read the chosen value in the same Linux VM. Benchmarked 20 cached single and 20 paired launches (p95 3.63 s for one and 4.07 s for both on this M5). A live browser handoff and approved guest egress remain open.

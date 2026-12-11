@@ -1,0 +1,12 @@
+[Unit]
+Description=DeskVM workspace HTTPS requests
+
+[Socket]
+ListenStream=/run/deskvm-https.sock
+SocketUser=deskvm-runner
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

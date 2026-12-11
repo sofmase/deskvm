@@ -77,6 +77,10 @@ type options struct {
 const defaultGuestIP = "192.168.127.2"
 
 func main() {
+    if len(os.Args)==2 && os.Args[1]=="workspace-https" {
+        if err:=workspaceHTTPS();err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1)}
+        return
+    }
 	var o options
 	flag.StringVar(&o.listenQemu, "listen-qemu", "", "unix:///path QEMU stream socket for the VM's network")
 	flag.StringVar(&o.services, "services", "", "unix:///path gvproxy services API (port forwarding)")

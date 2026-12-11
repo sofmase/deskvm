@@ -1,0 +1,214 @@
+use super::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Grant {
+    pub request: String,
+    pub operation: String,
+    pub host: String,
+    pub version: i64,
+    pub expires: i64,
+    pub state: String,
+}
+impl Journal {
+    pub(in super::super) fn reconcile_network(&mut self) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        let changed = {
+            let mut q=tx.prepare("SELECT g.session,g.id,CASE WHEN g.expires<=? THEN 'expired' ELSE 'revoked' END FROM grants g JOIN sessions s ON s.id=g.session WHERE g.state IN ('requested','approved') AND (g.expires<=? OR s.version!=g.version OR s.phase!='ready' OR s.owner!='agent')").msg()?;
+            q.query_map(params![now(), now()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .msg()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .msg()?
+        };
+        for (session, id, state) in changed {
+            tx.execute(
+                "UPDATE grants SET state=? WHERE session=? AND id=?",
+                params![state, session, id],
+            )
+            .msg()?;
+            event(
+                &tx,
+                &session,
+                "network_closed",
+                &json!({"request":id,"state":state}),
+            )?;
+        }
+        tx.commit().msg()
+    }
+    pub(crate) fn request_network(
+        &mut self,
+        s: &Session,
+        version: i64,
+        id: &str,
+        op: &str,
+        host: &str,
+        seconds: u32,
+    ) -> Result<Value> {
+        if s.profile != "approved_https"
+            || !s
+                .policy
+                .outbound
+                .as_ref()
+                .is_some_and(|c| c.hosts.iter().any(|h| h == host))
+        {
+            return Err("This destination is outside the workspace network policy.".into());
+        }
+        if !(1..=300).contains(&seconds) {
+            return Err("A grant may last 1–300 seconds.".into());
+        }
+        s.admit("agent", version)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        let existing: Option<(String, String, i64, u32, String, i64)> = tx
+            .query_row(
+                "SELECT host,operation,version,seconds,CASE WHEN state IN ('requested','approved') AND expires<=? THEN 'expired' ELSE state END,expires FROM grants WHERE session=? AND id=?",
+                params![now(), s.session, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()
+            .msg()?;
+        if let Some((h, o, v, t, state, expires)) = existing {
+            if h != host || o != op || v != version || t != seconds {
+                return Err("Network request ID already used with other parameters.".into());
+            }
+            return Ok(json!({"request":id,"state":state,"expires":expires}));
+        }
+        let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM grants WHERE session=? AND version=? AND expires>? AND state IN ('requested','approved','in_use','revoking'))",params![s.session,version,now()],|r|r.get(0)).msg()?;
+        if busy {
+            return Err("Resolve the current network request first.".into());
+        }
+        let count: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM grants WHERE session=?",
+                [&s.session],
+                |r| r.get(0),
+            )
+            .msg()?;
+        if count >= 256 {
+            return Err("Network request history limit reached.".into());
+        }
+        let expires = (now() + i64::from(seconds)).min(s.expires);
+        tx.execute(
+            "INSERT INTO grants VALUES(?,?,?,?,?,?,?,'requested')",
+            params![s.session, id, host, op, version, expires, seconds],
+        )
+        .msg()?;
+        event(
+            &tx,
+            &s.session,
+            "network_requested",
+            &json!({"request":id,"operation":op,"host":host,"method":"GET","port":443,"expires":expires}),
+        )?;
+        tx.commit().msg()?;
+        Ok(json!({"request":id,"state":"requested","expires":expires}))
+    }
+
+    pub(crate) fn decide_network(
+        &mut self,
+        s: &Session,
+        version: i64,
+        id: &str,
+        decision: &str,
+    ) -> Result<Value> {
+        if s.version != version || s.owner != "agent" || s.phase != "ready" || s.expires <= now() {
+            return Err("Network request expired or control changed.".into());
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        let state: String = tx
+            .query_row(
+                "SELECT state FROM grants WHERE session=? AND id=? AND version=? AND expires>?",
+                params![s.session, id, version, now()],
+                |r| r.get(0),
+            )
+            .optional()
+            .msg()?
+            .ok_or("No matching live network request.")?;
+        let next = match (decision, state.as_str()) {
+            ("allow", "requested") => "approved",
+            ("deny", "requested") => "denied",
+            ("revoke", "approved") => "revoked",
+            ("revoke", "in_use") => "revoking",
+            ("revoke", "revoking" | "revoked") => return Ok(json!({"state":state})),
+            _ => return Err("Network request already resolved or unavailable.".into()),
+        };
+        tx.execute(
+            "UPDATE grants SET state=? WHERE session=? AND id=?",
+            params![next, s.session, id],
+        )
+        .msg()?;
+        event(
+            &tx,
+            &s.session,
+            "network_decision",
+            &json!({"request":id,"state":next}),
+        )?;
+        tx.commit().msg()?;
+        Ok(json!({"request":id,"state":next}))
+    }
+
+    pub(crate) fn authorized_network(&self, s: &Session, id: &str, op: &str) -> Result<Grant> {
+        let grant = s.network.as_ref().ok_or("No network grant.")?;
+        if s.profile != "approved_https"
+            || s.phase != "ready"
+            || s.owner != "agent"
+            || s.version != grant.version
+            || grant.operation != op
+            || grant.request != id
+            || grant.state != "approved"
+            || grant.expires <= now()
+            || s.expires <= now()
+        {
+            return Err("Network grant unavailable for this operation.".into());
+        }
+        Ok(grant.clone())
+    }
+
+    pub(crate) fn consume_network(&mut self, session: &str, g: &Grant) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        let changed=tx.execute("UPDATE grants SET state='in_use' WHERE session=? AND id=? AND version=? AND host=? AND operation=? AND state='approved' AND expires>? AND EXISTS(SELECT 1 FROM sessions s JOIN clients c ON c.id=s.client WHERE s.id=grants.session AND s.version=grants.version AND s.active=grants.operation AND s.owner='agent' AND s.phase='ready' AND s.expires>? AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,g.version,g.host,g.operation,now(),now()]).msg()?;
+        if changed != 1 {
+            return Err("Destination grant expired, revoked or already consumed.".into());
+        }
+        event(
+            &tx,
+            session,
+            "network_started",
+            &json!({"request":g.request,"operation":g.operation,"host":g.host}),
+        )?;
+        tx.commit().msg()
+    }
+    pub(crate) fn network_live(&self, session: &str, g: &Grant) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM grants g JOIN sessions s ON s.id=g.session JOIN clients c ON c.id=s.client WHERE g.session=? AND g.id=? AND g.state='in_use' AND g.expires>? AND s.expires>? AND s.version=g.version AND s.active=g.operation AND s.phase='ready' AND s.owner='agent' AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,now(),now()],|r|r.get(0)).msg()
+    }
+    pub(crate) fn finish_network(
+        &mut self,
+        session: &str,
+        g: &Grant,
+        succeeded: bool,
+    ) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        if tx.execute("UPDATE grants SET state=CASE WHEN state='revoking' THEN 'revoked' WHEN expires<=? THEN 'expired' ELSE ? END WHERE session=? AND id=? AND state IN ('in_use','revoking')",params![now(),if succeeded{"completed"}else{"interrupted"},session,g.request]).msg()?==1{
+            event(&tx,session,"network_finished",&json!({"request":g.request,"result":if succeeded{"received"}else{"interrupted; remote effects uncertain"}}))?;
+        }
+        tx.commit().msg()
+    }
+}

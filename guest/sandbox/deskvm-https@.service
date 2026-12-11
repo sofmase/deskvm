@@ -1,0 +1,15 @@
+[Unit]
+Description=DeskVM isolated HTTPS relay
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/network_relay.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_VSOCK
+RuntimeMaxSec=40

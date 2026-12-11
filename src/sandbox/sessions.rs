@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod egress;
 mod journal;
 use journal::Journal;
 pub(crate) use journal::Session;
@@ -110,7 +111,17 @@ enum Request {
         #[serde(default)]
         after: i64,
     },
+    RequestNetwork {
+        session: String,
+        run: String,
+        version: i64,
+        request_id: String,
+        operation: String,
+        host: String,
+        seconds: u32,
+    },
     Exec {
+        network_grant: Option<String>,
         session: String,
         run: String,
         version: i64,
@@ -136,6 +147,12 @@ enum Request {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
     Activity,
+    NetworkDecision {
+        session: String,
+        version: i64,
+        request: String,
+        decision: String,
+    },
     Review {
         session: String,
         version: i64,
@@ -180,6 +197,8 @@ pub(crate) enum OwnerCommand {
 struct Job {
     argv: Vec<String>,
     timeout: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
 }
 fn validate_job(job: &Job) -> Result<()> {
     if !(1..=600).contains(&job.timeout)
@@ -195,8 +214,14 @@ fn validate_job(job: &Job) -> Result<()> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum WorkerRequest {
-    Execute { operation: String, job: Job },
-    Cancel { operation: String },
+    Execute {
+        operation: String,
+        job: Job,
+        network: Option<journal::Grant>,
+    },
+    Cancel {
+        operation: String,
+    },
 }
 
 struct Worker {
@@ -260,10 +285,14 @@ fn worker(id: &str) -> Result<()> {
         let mut active: Option<(String, Arc<super::AtomicBool>)> = None;
         while let Ok(bytes) = frame(&mut input, REQUEST_LIMIT) {
             match serde_json::from_slice::<WorkerRequest>(&bytes) {
-                Ok(WorkerRequest::Execute { operation, job }) => {
+                Ok(WorkerRequest::Execute {
+                    operation,
+                    job,
+                    network,
+                }) => {
                     let flag = Arc::new(super::AtomicBool::new(false));
                     active = Some((operation, flag.clone()));
-                    if tx.send((job, flag)).is_err() {
+                    if tx.send((job, flag, network)).is_err() {
                         break;
                     }
                 }
@@ -280,13 +309,23 @@ fn worker(id: &str) -> Result<()> {
         super::INTERRUPTED.store(true, Ordering::Relaxed);
     });
     let session = Journal::open(&root())?.get(id)?;
-    let baseline = session.baseline;
+    let baseline = session.baseline.as_deref();
     session.policy.validate()?;
-    let mac = super::prepare(&dir, baseline.as_deref(), &session.policy)?;
+    let mac = super::prepare(
+        &dir,
+        baseline,
+        &session.policy,
+        session.profile == "approved_https",
+    )?;
     if super::INTERRUPTED.load(Ordering::Acquire) {
         return Err("The workspace library disconnected during preparation.".into());
     }
     let machine = Machine::boot(&dir, &mac, &session.policy)?;
+    let network = if session.profile == "approved_https" {
+        Some(egress::Endpoint::install(&machine, &session)?)
+    } else {
+        None
+    };
     let probe = if baseline.is_some() {
         b"/usr/bin/test\0-f\0/run/deskvm-import-ready".to_vec()
     } else {
@@ -306,15 +345,31 @@ fn worker(id: &str) -> Result<()> {
     send(&mut output, &json!({"ready":true}))?;
     loop {
         match rx.try_recv() {
-            Ok((job, flag)) => {
+            Ok((mut job, flag, grant)) => {
                 validate_job(&job)?;
+                if let Some(g) = grant {
+                    let ticket = network
+                        .as_ref()
+                        .ok_or("Missing HTTPS endpoint.")?
+                        .begin(g)?;
+                    job.argv.splice(
+                        0..0,
+                        [
+                            "/usr/bin/env".into(),
+                            format!("DESKVM_HTTPS_TICKET={ticket}"),
+                        ],
+                    );
+                }
                 let result = machine.execute_cancelable(
                     job.argv.join("\0").into_bytes(),
                     Duration::from_secs(job.timeout.into()),
                     true,
                     Some(&flag),
-                )?;
-                send(&mut output, &guest_result(result))?;
+                );
+                if let Some(endpoint) = &network {
+                    endpoint.close();
+                }
+                send(&mut output, &guest_result(result?))?;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -423,6 +478,9 @@ pub(crate) fn start() -> Result<()> {
                     }
                 }
             }
+            if let Err(e) = b.db.reconcile_network() {
+                eprintln!("Workspace grants: {e}");
+            }
             if let Ok(ids) = b.db.expired(now()) {
                 for id in ids {
                     if let Err(e) = terminate(&mut b, &id, "expired") {
@@ -487,8 +545,12 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             for v in [&request_id, &conversation, &project] {
                 name(v)?;
             }
-            if profile != "offline" || !(10..=86400).contains(&ttl_seconds) {
-                return Err("Choose offline and a lifetime of 10–86400 seconds.".into());
+            if !matches!(profile.as_str(), "offline" | "approved_https")
+                || !(10..=86400).contains(&ttl_seconds)
+            {
+                return Err(
+                    "Choose offline or approved_https and a lifetime of 10–86400 seconds.".into(),
+                );
             }
             let parent = if let Some(source) = from_baseline_of {
                 let parent = b.db.authorized(client, &source.session, &source.run)?;
@@ -511,6 +573,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                 &project,
                 ttl_seconds,
                 parent.as_ref(),
+                &profile,
             )?;
             if new {
                 let launch = fs::DirBuilder::new()
@@ -567,7 +630,22 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             }
             Ok(json!({"workspace":s,"events":b.db.events(&session,after)?}))
         }
+        Request::RequestNetwork {
+            session,
+            run,
+            version,
+            request_id,
+            operation,
+            host,
+            seconds,
+        } => {
+            name(&request_id)?;
+            name(&operation)?;
+            let s = b.db.authorized(client, &session, &run)?;
+            b.db.request_network(&s, version, &request_id, &operation, &host, seconds)
+        }
         Request::Exec {
+            network_grant,
             session,
             run,
             version,
@@ -575,7 +653,11 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             argv,
             timeout,
         } => {
-            let job = Job { argv, timeout };
+            let job = Job {
+                argv,
+                timeout,
+                grant: network_grant,
+            };
             validate_job(&job)?;
             name(&operation)?;
             let s = b.db.authorized(client, &session, &run)?;
@@ -640,10 +722,16 @@ fn execute(
         .get(&s.session)
         .ok_or("Workspace VM unavailable.")?
         .clone();
+    let network = job
+        .grant
+        .as_deref()
+        .map(|id| b.db.authorized_network(&s, id, op))
+        .transpose()?;
     b.db.begin(&s.session, op, &fingerprint)?;
     let submit = worker.issue(&WorkerRequest::Execute {
         operation: op.to_owned(),
         job,
+        network,
     });
     drop(b);
     let result = submit.and_then(|_| worker.receive());
@@ -680,6 +768,15 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
         OwnerCommand::Activity => Ok(json!(b.db.activity()?)),
+        OwnerCommand::NetworkDecision {
+            session,
+            version,
+            request,
+            decision,
+        } => {
+            let s = b.db.get(&session)?;
+            b.db.decide_network(&s, version, &request, &decision)
+        }
         OwnerCommand::Review { session, version } => {
             let current = b.db.get(&session)?;
             let baseline = current.baseline.clone();
@@ -692,6 +789,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                     include_str!("../../guest/sandbox/export_project.py").into(),
                 ],
                 timeout: 30.min(current.policy.max_command_seconds),
+                grant: None,
             };
             let captured = execute(shared, b, current, &operation, version, job, true)?;
             if captured["exit_code"] != 0 {
@@ -810,7 +908,11 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             timeout,
         } => {
             name(&operation)?;
-            let job = Job { argv, timeout };
+            let job = Job {
+                argv,
+                timeout,
+                grant: None,
+            };
             validate_job(&job)?;
             let s = b.db.get(&session)?;
             execute(shared, b, s, &operation, version, job, true)
