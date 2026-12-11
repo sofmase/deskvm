@@ -14,7 +14,7 @@ one click instead of a config file.
 - **Private networks without touching the guest**: join Tailscale (or Headscale), NetBird,
   Cloudflare WARP (free) or Cloudflare One, or any WireGuard VPN (Surfshark, Mullvad, Proton…) per VM. `deskvm-net` runs the client on the
   Mac; the VM shows up under its own name and is reachable on every port.
-- **Craterline**, an original turn-based artillery game, comes installed in every VM (Games
+- **Craterline**, an original turn-based artillery game, comes installed in the Ubuntu, Fedora and Debian guests (Games
   menu and desktop icon; `games=0` in `vm.conf` to skip it).
 - **Disks** grow with one button, even while running; APFS snapshots and clones are instant.
 - **Shared folders** from the Mac, live, at `/mnt/mac/<name>`.
@@ -50,6 +50,19 @@ or turn it off from the **Network** tab. For a VM using macOS NAT, choose **Enab
 WARP** in its **Network** tab. A running VM asks you to approve a restart. The VM keeps its guest
 IP and disk, and DeskVM assigns a local SSH port.
 
+### Omarchy Desktop pilot
+
+Choose **New VM → Omarchy · Desktop Pilot**. The first use downloads and verifies about
+3.3 GB from the [Try Omarchy ARM64 release](https://github.com/omacom/try-omarchy/releases/tag/v1.5.0).
+DeskVM prepares a reusable sparse disk and clones it for new VMs on APFS. Allow at least
+20 GB for the VM disk. Omarchy completes setup and signs in to the Hyprland desktop
+automatically. The pilot runs in the VM window.
+
+DeskVM starts the pilot with Cloudflare WARP when the bundled network helper is available.
+Use `deskvm ssh NAME` to connect as `deskvm` with the VM's SSH key. If you need to use
+`sudo`, the generated first-boot password is in `~/.config/deskvm/initial-password` inside
+the guest. Use `passwd` to change it.
+
 ### Debian quick launch
 
 Click the **DeskVM icon on the right side of the macOS menu bar**, or **Quick Launch** next to
@@ -75,6 +88,8 @@ For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskV
 **Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
 When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
 application menu, file manager and System Settings. Quick Launch is available in either session.
+In Apps Mode, DeskVM prevents Plasma from locking automatically when idle. If Debian is already
+locked, DeskVM shows its desktop and continues Quick Launch after you unlock it.
 Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The desktop image includes SSH, deskvm-coherence, and Craterline's dependencies. DeskVM
@@ -170,7 +185,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 
 ```
 deskvm [gui]                      open the library window
-deskvm create NAME [--distro ubuntu|fedora|debian] [--cpus N --memory GB --disk GB]
+deskvm create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]
 deskvm quick-app firefox|chrome|terminal|dolphin|craterline  open a Debian app on the Mac
 deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]
 deskvm list | start | stop | kill | status | ip | ssh NAME

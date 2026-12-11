@@ -100,6 +100,9 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   (2026-12-10).
 - **Overview fits without scrolling at the library window's minimum size** (2026-12-11).
 - **The standard Plasma panel includes Konsole** (2026-12-11).
+- **Omarchy is a full Desktop pilot with unattended first-boot setup** (2026-12-11).
+  Download the ARM64 factory on demand, open its Hyprland desktop automatically,
+  and use DeskVM's normal per-VM WARP default. The approved pilot is Desktop mode.
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - **Craterline online matches** can start with CPU opponents before friends arrive.
@@ -153,6 +156,14 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 ## Gotchas (learned the hard way)
 
 - A VZ restore failure can leave a damaged backend. Release the failed VM and its view on the main queue. Calling stop on a failed restore produced a macOS virtualization service crash on this test host.
+
+- **Omarchy in Apple Virtualization**: the stock Try Omarchy factory boots but its
+  kmscon wizard can stay black on VZ. The Desktop pilot verifies the exact ARM64
+  factory before applying the small provisioning delta in `guest/omarchy/`. The
+  unattended setup reaches a full Hyprland session using the VZ display. Omarchy
+  enables UFW by default. Its initial setup must admit port 22 from the VM
+  gateway in addition to enabling key-only SSH. Keep the factory digest, delta,
+  and cache key in sync when updating the upstream image.
 
 - **Craterline HUD fonts**: the Mac fallback font is narrower than Debian's DejaVu Sans. Size
   HUD controls from the active font and verify text in the guest as well as on the Mac.
@@ -378,6 +389,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   Registration is kept in `overlay-state/cloudflare.json`. Free WARP verified live; team
   enrollment not yet (needs a Cloudflare One team).
 ### Engines
+- `done (2026-12-11)` **Omarchy Desktop pilot**: download the pinned ARM64 factory,
+  provision the guest automatically, and open the Hyprland desktop in Apple Virtualization.
 - `todo` **GPU for Linux guests**: research spike done (2026-12-09), see `docs/GPU.md`.
   Recommendation changed from "embed libkrun-efi": macOS 27's `VZCustomVirtioDevice` lets
   deskvm add its own virtio-gpu inside VZ (keeps suspend, Rosetta, sound, virtiofs, vsock);
@@ -386,6 +399,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
+  locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
 - `done (2026-12-11)` **Remove the broken default Discover launcher on minimal Plasma**.
 - `done (2026-12-11)` **Overview fits the library window without scrolling**.
@@ -581,6 +596,21 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - **Retained external-harness workspaces** (`512c5b3`). A Deep Agents graph wrote and read a file and ran a shell command in a single offline Debian guest. Verified chunked binary file replay, authenticated two-conversation routing, privacy of human command output, active writer cancellation including a detached child, stale control rejection in both directions, continued execution in a second VM, broker restart with an unknown operation outcome, expiry, and native Activity rendering. 26 Rust tests passed. The deterministic model fixture exercised real SDK tools. Same-window graphical handoff and destination grants remain open.
 - **Disposable workspace tool and fork experiment** (`49242b4`). The Mac-side CLI and LangChain adapter run one command in a clean Debian guest over vsock. Two concurrent calls returned Linux aarch64, distinct invocation IDs, separate disk writes, separate stderr and the original exit statuses. Timed-out and missing commands cleaned up their disks. Checked 25 Rust tests. The same-identity warm copy retained the fixture PID and boot ID. VZ failed restore with a fresh machine identity. Keep independent workspaces on the disk path.
 - **Personal VM resume recovery** (`5b93a1d`). Failed restores preserve saved memory and defer a disk boot to a user choice. A live mismatched-identity fixture kept its saved-state checksum and its disk and EFI timestamps. The isolated library stayed responsive and then resumed a healthy VM with its original boot ID and in-memory marker. A filesystem test covered failed and successful preservation. The native recovery dialog buttons still need an end-to-end UI check.
+- **Omarchy Desktop pilot** (Dev 24): added the ARM64 factory as a New VM choice
+  and a CLI distro. The one-time 3.3 GB download is verified before unpacking.
+  The sparse prepared disk is cloned for new VMs. In isolated QA, the factory
+  download resumed from a partial file, unattended boot reached Hyprland on
+  Wayland, key-only SSH worked through the guest firewall, and HTTPS from the
+  guest reported `warp=on`. The disk grew to the requested 24 GB and a second
+  VM cloned the cached base without downloading. The guest detected a PipeWire
+  output. Audible playback was not tested. All 22 Rust tests passed.
+- **Debian Apps Mode lock recovery** (`2b3538c`): wait for Plasma to register its
+  screen locker before acquiring an idle-lock inhibitor, then release it on return
+  to Desktop Mode. If the guest is locked, reveal the desktop and keep Quick Launch
+  pending until the session is unlocked. The isolated Debian Plasma VM stayed
+  unlocked past its one-minute idle timeout in Apps Mode, and a manual lock
+  remained active while Quick Launch waited. The inhibitor was released in Desktop
+  Mode, and all 22 Rust tests passed.
 - **Konsole in Plasma** (Dev 22): include Konsole in Debian's optional Plasma
   install and pin it in the stock Debian and Fedora taskbars when present. Migrate
   Dev 21's known default pin list without changing other configured lists. Pinned

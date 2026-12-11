@@ -1170,6 +1170,7 @@ impl Manager {
             let os = ops::guest_info(&name).map(|g| g.os).filter(|o| !o.is_empty()).unwrap_or_else(|| fallback.into());
             let session = match (c.distro.as_str(), c.desktop.as_str()) {
                 ("debian", _) => "KWin Wayland",
+                ("omarchy", _) => "Hyprland",
                 (_, "gnome") => "GNOME",
                 _ => "KDE Plasma",
             };
@@ -1355,7 +1356,12 @@ impl Manager {
             }
             p.labels.insert("setup_last", last);
         }
-        f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        if cfg.distro == "omarchy" {
+            f.text("Sign-in", "deskvm (automatic)");
+            f.text("Desktop", "Hyprland · Desktop pilot");
+        } else {
+            f.text("Sign-in", &format!("{} (password: linux)", cfg.ssh_user));
+        }
         if cfg.distro == "debian" {
             let y = f.y;
             let status = f.text("Desktop", "");
@@ -1488,6 +1494,10 @@ impl Manager {
         p.labels.insert("hw_status", status);
         f.note("Changes take effect the next time the VM starts. Use ⋯ → Restart to apply them now.");
         f.section("Audio");
+        if cfg.distro == "omarchy" {
+            f.text("Output", "Mac audio via the virtual sound device");
+            return;
+        }
         let check = unsafe {
             NSButton::checkboxWithTitle_target_action(
                 &ns("Play Linux audio through Mac Speakers"), Some(self), Some(sel!(toggleMacAudio:)), f.mtm,
@@ -1501,6 +1511,9 @@ impl Manager {
     }
 
     fn set_mac_audio(&self, mut cfg: Config, enabled: bool) -> Result<(), String> {
+        if cfg.distro == "omarchy" {
+            return Err("Omarchy uses its virtual sound device for Mac audio.".into());
+        }
         cfg.mac_audio = enabled;
         cfg.save().map_err(|err| err.to_string())?;
         if enabled && self.is_up(&cfg.name) {
@@ -2425,6 +2438,10 @@ impl Manager {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.apps.clone()).unwrap_or_default()
     }
 
+    pub(crate) fn locked_quick_vm(&self) -> Option<String> {
+        self.quick_launch_vm().filter(|vm| ops::guest_screen_locked(vm))
+    }
+
     pub(crate) fn quick_app_progress(&self) -> Option<String> {
         let pending = self.ivars().quick_launch.borrow();
         let request = pending.as_ref()?;
@@ -2700,6 +2717,28 @@ impl Manager {
         }
 
         let app = request.apps[0];
+        if ops::guest_screen_locked(&vm) {
+            let until = Instant::now() + Duration::from_secs(90);
+            request.deadline = Some(until);
+            if let Some(QuickAppPreparation::WaitingForSession(deadline)) = request.preparation.as_mut() {
+                *deadline = until;
+            }
+            let desktop_requested = app == debian::App::Desktop;
+            if desktop_requested {
+                request.apps.remove(0);
+                request.preparation = None;
+                if request.apps.is_empty() {
+                    pending.take();
+                }
+            }
+            drop(pending);
+            let hidden = self.ivars().running.borrow().get(&vm)
+                .is_some_and(|w| w.apps_mode() || !w.window().isVisible());
+            if desktop_requested || hidden {
+                apps::show_desktop(&vm, self.mtm());
+            }
+            return;
+        }
         match &request.preparation {
             None => {
                 let (sender, receiver) = mpsc::channel();
@@ -2874,17 +2913,25 @@ impl Manager {
         apps::refresh_status_panel();
         apps::resume_pending(self.mtm());
         if !self.ivars().quitting.get() {
+            let locked: Vec<String> = self.ivars().running.borrow().iter()
+                .filter(|(name, w)| w.apps_mode() && ops::guest_screen_locked(name))
+                .map(|(name, _)| name.clone()).collect();
+            for name in locked {
+                apps::show_desktop(&name, self.mtm());
+            }
             self.check_quick_launch();
         }
-        let up: BTreeSet<String> = self
-            .ivars()
-            .running
-            .borrow()
-            .iter()
-            .filter(|(_, w)| w.raw_state() == VZVirtualMachineState::Running)
-            .map(|(n, _)| n.clone())
-            .collect();
-        ops::set_watched(up);
+        let mut up = BTreeSet::new();
+        let mut apps_mode = BTreeSet::new();
+        for (name, w) in self.ivars().running.borrow().iter() {
+            if w.raw_state() == VZVirtualMachineState::Running {
+                up.insert(name.clone());
+                if w.apps_mode() {
+                    apps_mode.insert(name.clone());
+                }
+            }
+        }
+        ops::set_watched(up, apps_mode);
 
         if Self::all_names() != *self.ivars().names.borrow() {
             self.rebuild();
@@ -2979,10 +3026,11 @@ impl Manager {
             n += 1;
             default = format!("ubuntu-{n}");
         }
+        let default_name = default.clone();
         let a = NSAlert::new(mtm);
         a.setMessageText(&ns("New Linux VM"));
         a.setInformativeText(&ns(
-            "Debian starts with a lightweight desktop. Ubuntu and Fedora install their desktop on first start. The guest signs in automatically and the password is \"linux\".",
+            "Omarchy is a Desktop pilot with automatic setup and a first-use download of about 3.3 GB. Debian starts with a lightweight desktop. Ubuntu and Fedora install their desktop on first start.",
         ));
         a.addButtonWithTitle(&ns("Create"));
         a.addButtonWithTitle(&ns("Cancel"));
@@ -3009,6 +3057,7 @@ impl Manager {
         popup.addItemWithTitle(&ns("Ubuntu 24.04 · KDE Plasma"));
         popup.addItemWithTitle(&ns("Fedora 43 · KDE Plasma"));
         popup.addItemWithTitle(&ns("Debian 13 · Quick Apps"));
+        popup.addItemWithTitle(&ns("Omarchy · Desktop Pilot"));
         view.addSubview(&popup);
         a.setAccessoryView(Some(&view));
         a.window().setInitialFirstResponder(Some(&fields[0]));
@@ -3024,10 +3073,20 @@ impl Manager {
         let (distro, desktop) = match popup.indexOfSelectedItem() {
             1 => ("fedora", "kde"),
             2 => ("debian", "kde"),
+            3 => ("omarchy", "hyprland"),
             _ => ("ubuntu", "kde"),
         };
         let (distro, desktop) = (distro.to_string(), desktop.to_string());
-        let name = v[0].clone();
+        let name = if distro == "omarchy" && v[0] == default_name {
+            let available = |name: &str| !vm_path(name).exists() && !PREPARING.lock().unwrap().contains_key(name);
+            if available("omarchy") {
+                "omarchy".into()
+            } else {
+                (2..).map(|n| format!("omarchy-{n}")).find(|name| available(name)).unwrap()
+            }
+        } else {
+            v[0].clone()
+        };
         if distro == "debian" {
             if let Err(error) = debian::image() {
                 self.alert("Debian template unavailable", &error);
@@ -3040,6 +3099,10 @@ impl Manager {
         };
         if let Err(e) = check_limits(cpus, mem, disk) {
             self.alert("Invalid values", &e);
+            return;
+        }
+        if distro == "omarchy" && disk < omarchy::DISK_GIB {
+            self.alert("Omarchy disk is too small", &format!("Choose at least {} GB.", omarchy::DISK_GIB));
             return;
         }
         if !valid_name(&name) || vm_path(&name).exists() || PREPARING.lock().unwrap().contains_key(&name) {
@@ -3143,6 +3206,7 @@ impl Manager {
             }
             "status" => self.vm_state(&name) + "\n",
             "audio" => match Config::load(&name) {
+                Ok(cfg) if cfg.distro == "omarchy" => "Omarchy audio uses its virtual sound device.\n".into(),
                 Ok(cfg) => match parts.next() {
                     None | Some("status") => format!("{}\n", audio::status(&cfg)),
                     Some(mode @ ("on" | "off")) => match self.set_mac_audio(cfg, mode == "on") {
@@ -3165,6 +3229,7 @@ impl Manager {
             },
             "retry-install" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "debian" => "This VM uses the prebuilt Debian app session.\n".into(),
+                Ok(cfg) if cfg.distro == "omarchy" => "Omarchy runs its own automatic first-boot setup.\n".into(),
                 Ok(cfg) if self.is_up(&name) => {
                     self.retry_install_for(cfg);
                     "retrying the desktop install\n".into()
@@ -3206,7 +3271,9 @@ impl Manager {
             "mode" => match line.split_whitespace().nth(2) {
                 Some(m @ ("apps" | "desktop")) => {
                     // No alert from a script: a modal would block the control socket until clicked.
-                    if m == "apps" && !apps::connected(&name) {
+                    if m == "apps" && Config::load(&name).is_ok_and(|cfg| !cfg.supports_apps()) {
+                        format!("{name}: Omarchy is a Desktop-only pilot\n")
+                    } else if m == "apps" && !apps::connected(&name) {
                         format!("{name}: Apps mode is not available yet (the guest agent is not connected)\n")
                     } else {
                         apps::set_mode(&name, m == "apps", self.mtm());

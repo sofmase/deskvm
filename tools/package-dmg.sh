@@ -60,6 +60,7 @@ if [ "$#" -eq 1 ]; then
 fi
 ln -s /Applications "$scratch/image/Applications"
 cp LICENSE "$scratch/image/Licenses/deskvm.txt"
+cp guest/omarchy/LICENSE.zstd "$scratch/image/Licenses/zstd.txt"
 cp net/third_party/gvisor-tap-vsock/LICENSE "$scratch/image/Licenses/gvisor-tap-vsock.txt"
 
 filename="deskvm-$version-macos-arm64.dmg"
