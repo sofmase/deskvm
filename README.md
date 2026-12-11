@@ -75,6 +75,8 @@ For a standard KDE Plasma Wayland desktop, select the running Debian VM in DeskV
 **Overview → Desktop → Install KDE Plasma**. The guest downloads the packages in the background.
 When DeskVM shows **Restart VM**, restart and choose **Show Desktop** for the Plasma panel,
 application menu, file manager and System Settings. Quick Launch is available in either session.
+In Apps Mode, DeskVM prevents Plasma from locking automatically when idle. If Debian is already
+locked, DeskVM shows its desktop and continues Quick Launch after you unlock it.
 Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The desktop image includes SSH, deskvm-coherence, and Craterline's dependencies. DeskVM

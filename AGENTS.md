@@ -381,6 +381,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
+  locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
 - `done (2026-12-11)` **Remove the broken default Discover launcher on minimal Plasma**.
 - `done (2026-12-11)` **Overview fits the library window without scrolling**.
@@ -564,6 +566,13 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Debian Apps Mode lock recovery** (`2b3538c`): wait for Plasma to register its
+  screen locker before acquiring an idle-lock inhibitor, then release it on return
+  to Desktop Mode. If the guest is locked, reveal the desktop and keep Quick Launch
+  pending until the session is unlocked. The isolated Debian Plasma VM stayed
+  unlocked past its one-minute idle timeout in Apps Mode, and a manual lock
+  remained active while Quick Launch waited. The inhibitor was released in Desktop
+  Mode, and all 22 Rust tests passed.
 - **Konsole in Plasma** (Dev 22): include Konsole in Debian's optional Plasma
   install and pin it in the stock Debian and Fedora taskbars when present. Migrate
   Dev 21's known default pin list without changing other configured lists. Pinned
