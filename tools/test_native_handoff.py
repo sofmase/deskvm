@@ -1,4 +1,5 @@
 """Drive the real Activity buttons and AppKit viewer events through an isolated Firefox handoff."""
+from workspace_ui_navigation import reveal
 import argparse
 import json
 from pathlib import Path
@@ -35,6 +36,7 @@ def scenario(lib):
         return reply["result"]
 
     def press(action):
+        reveal(ui, action, session["session"])
         version = state()["version"]
         available = until(ui, lambda view: any(b["session"] == session["session"] and
                           b["action"] == action and b["enabled"] and b["version"] == version

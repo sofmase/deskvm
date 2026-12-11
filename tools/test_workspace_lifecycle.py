@@ -1,4 +1,5 @@
 """Actual Park/Resume journeys and crash recovery in an isolated Mac library."""
+from workspace_ui_navigation import reveal
 import argparse
 import fcntl
 import json
@@ -70,6 +71,7 @@ def check(lib, browser=False):
         assert reply["ok"], reply
         return reply["result"]
     def press(s, action):
+        reveal(ui, action, s["session"])
         # Wait for the exact current lease before sending one native action.
         view = until(ui, lambda v:any(a["session"] == s["session"] and a["version"] == s["version"]
                      and a["action"] == action and a["enabled"] for a in v["actions"]))

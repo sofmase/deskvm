@@ -40,6 +40,7 @@ impl Manager {
     }
 
     fn run_saved_action(&self, command: OwnerCommand) {
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let reply = match sessions::human(command) {
                 Ok(result) => ActivityReply::Alert {
@@ -64,7 +65,7 @@ impl Manager {
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {
                     if let Some(manager) = m.get() {
-                        manager.defer_activity_reply(reply);
+                        if manager.workspace_reply_current(epoch) {manager.defer_activity_reply(reply);}
                     }
                 })
             });

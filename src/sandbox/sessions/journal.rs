@@ -210,7 +210,9 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS cleanup(session TEXT PRIMARY KEY REFERENCES sessions(id));
         CREATE TABLE IF NOT EXISTS captured_reviews(session TEXT PRIMARY KEY REFERENCES sessions(id),body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS saved_reviews(id TEXT PRIMARY KEY,session TEXT NOT NULL UNIQUE REFERENCES sessions(id),fingerprint TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,body TEXT,summary TEXT);
-        CREATE INDEX IF NOT EXISTS by_session ON events(session,seq); COMMIT;").msg()?;
+        CREATE INDEX IF NOT EXISTS by_session ON events(session,seq);
+        CREATE INDEX IF NOT EXISTS terminal_events ON events(seq DESC) WHERE kind IN ('ended','expired','finalized');
+        COMMIT;").msg()?;
         lifecycle::schema(&db)?;
         recovery::schema(&db)?;
         Ok(Self(db))
@@ -848,6 +850,27 @@ impl Journal {
         tx.execute("UPDATE sessions SET phase='lost',active=NULL,version=version+1,detail='Library restarted. Guest termination is unconfirmed; unfinished operations have unknown outcomes.' WHERE phase IN ('preparing','ready')",[]).msg()?;
         tx.commit().msg()
     }
+    // Keep every open workspace reachable, even when many recent runs have ended.
+    // History is intentionally limited; it must not crowd out interrupted disks.
+    pub(super) fn library_activity(&self, history: bool) -> Result<Vec<Session>> {
+        // Ending a session clears its old events and writes one terminal event.
+        // Live refreshes do not materialize history. The terminal index supplies
+        // the most recent 100 workspace IDs before we join their full records.
+        let sql = if history {
+            format!("WITH recent AS (
+                SELECT session AS id,seq FROM events WHERE kind IN ('ended','expired','finalized')
+                ORDER BY seq DESC LIMIT 100)
+                {SELECT} JOIN recent h ON h.id=s.id ORDER BY h.seq DESC")
+        } else {
+            format!("{SELECT} WHERE s.phase NOT IN ('ended','expired','finalized') ORDER BY s.rowid DESC")
+        };
+        let mut query = self.0.prepare(&sql).msg()?;
+        query.query_map([],row).msg()?.collect::<rusqlite::Result<_>>().msg()
+    }
+
+    pub(super) fn attention_count(&self) -> Result<i64> {
+        self.0.query_row("SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE c.key_digest!=('revoked-'||c.id) AND s.expires>unixepoch() AND (s.phase='lost' OR (s.phase NOT IN ('ended','expired','finalized') AND s.owner='waiting') OR (s.phase='ready' AND EXISTS(SELECT 1 FROM grants g WHERE g.session=s.id AND g.version=s.version AND g.state='requested' AND g.expires>unixepoch())))",[],|r|r.get(0)).msg()
+    }
     pub(super) fn activity(&self) -> Result<Vec<Session>> {
         let mut q = self
             .0
@@ -947,6 +970,33 @@ mod tests {
             });
             fs::remove_dir_all(path).unwrap();
         }
+    }
+
+    #[test]
+    fn library_keeps_older_interrupted_workspaces_outside_the_history_limit() {
+        let path = std::env::temp_dir().join(unique().unwrap());
+        fs::create_dir(&path).unwrap();
+        let mut db = Journal::open(&path).unwrap();
+        db.pair("c", "Client", "repo", &"a".repeat(64), None, &Default::default()).unwrap();
+        let (lost, _) = db.acquire("c", "first", "lost chat", "repo", 600, None, "offline", None).unwrap();
+        db.0.execute("UPDATE sessions SET phase='lost' WHERE id=?", [&lost.session]).unwrap();
+        let (old, _) = db.acquire("c", "old", "ended last", "repo", 400, None, "offline", None).unwrap();
+        for i in 0..102 {
+            let (ended, _) = db.acquire("c", &format!("later-{i}"), "chat", "repo", 600, None, "offline", None).unwrap();
+            db.end(&ended.session, "ended").unwrap();
+        }
+        db.end(&old.session, "ended").unwrap();
+        let history=db.library_activity(true).unwrap();
+        assert_eq!(history.len(), 100);
+        assert_eq!(history[0].session, old.session);
+        let open=db.library_activity(false).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].session, lost.session);
+        assert_eq!(db.attention_count().unwrap(), 1);
+        db.0.execute("UPDATE sessions SET expires=0 WHERE id=?", [&lost.session]).unwrap();
+        assert_eq!(db.attention_count().unwrap(), 0);
+        drop(db);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

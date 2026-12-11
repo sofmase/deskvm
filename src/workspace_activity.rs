@@ -26,7 +26,9 @@ impl ActivityActions {
 }
 
 struct ActivityWindow {
-    window: Retained<NSWindow>,
+    scroll: Retained<NSScrollView>,
+    page: LibraryPage,
+    more: bool,
     content: Retained<FlippedView>,
     actions: ActivityActions,
     signature: String,
@@ -113,106 +115,55 @@ impl Manager {
         } else {
             "unavailable"
         };
-        self.show_activity_for(Some(link.into()));
+        if NSApplication::sharedApplication(self.mtm()).modalWindow().is_some()
+            || self.window().attachedSheet().is_some() {
+            *self.ivars().deferred_workspace_link.borrow_mut() = Some(link.into());
+        } else {
+            self.ivars().deferred_workspace_link.borrow_mut().take();
+            self.show_activity_for(Some(link.into()));
+        }
         valid
     }
 
     fn show_activity_for(&self, link: Option<String>) {
-        let mtm = self.mtm();
-        if self.ivars().activity.borrow().is_none() {
-            let window = unsafe {
-                NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    rect(0.0, 0.0, 750.0, 510.0),
-                    NSWindowStyleMask::Titled
-                        | NSWindowStyleMask::Closable
-                        | NSWindowStyleMask::Miniaturizable
-                        | NSWindowStyleMask::Resizable,
-                    NSBackingStoreType::Buffered,
-                    false,
-                )
-            };
-            unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(&ns("Workspace Activity"));
-            window.setContentMinSize(NSSize::new(640.0, 300.0));
-            let scroll =
-                NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, 750.0, 510.0));
-            scroll.setDrawsBackground(true);
-            scroll.setBackgroundColor(&NSColor::windowBackgroundColor());
-            scroll.setHasVerticalScroller(true);
-            scroll.setAutohidesScrollers(true);
-            scroll.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            let content = flipped(mtm, rect(0.0, 0.0, 730.0, 500.0));
-            scroll.setDocumentView(Some(&content));
-            window.setContentView(Some(&scroll));
-            window.center();
-            *self.ivars().activity.borrow_mut() = Some(ActivityWindow {
-                window,
-                content,
-                actions: ActivityActions::default(),
-                signature: String::new(),
-                link: None,
-            });
-        }
-        {
-            let mut panel = self.ivars().activity.borrow_mut();
-            let panel = panel.as_mut().unwrap();
-            panel.link = link;
-            panel.signature.clear();
-            panel.window.makeKeyAndOrderFront(None);
-        }
-        NSApplication::sharedApplication(mtm).activate();
-        self.refresh_activity();
+        self.enter_workspace_page(link);
     }
 
     fn refresh_activity(&self) {
         let mut panel = self.ivars().activity.borrow_mut();
-        let Some(panel) = panel.as_mut() else {
-            return;
-        };
-        if !panel.window.isVisible() {
-            return;
-        }
-        let w = panel.window.contentView().unwrap().bounds().size.width - 18.0;
-        let personal = if panel.link.is_none() {
-            self.ivars()
-                .names
-                .borrow()
-                .iter()
-                .map(|name| (name.clone(), self.state_text(name)))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let Some(panel) = panel.as_mut() else { return };
+        if !panel.visible() { return; }
+        let w = panel.scroll.contentSize().width.max(300.0);
         let snapshot = if let Some(url) = &panel.link {
             sessions::linked_activity(url)
                 .map(|s| (vec![s], Vec::new()))
                 .map_err(|_| sessions::links::UNAVAILABLE.to_string())
+        } else if panel.page == LibraryPage::Connections {
+            Ok((Vec::new(), Vec::new()))
+        } else if let LibraryPage::Detail(id) = &panel.page {
+            sessions::library_session(id).map(|s| (vec![s], Vec::new()))
         } else {
-            sessions::activity_snapshot()
+            sessions::activity_snapshot(panel.page == LibraryPage::History)
         };
-        let (mut sessions, calls, error) = match snapshot {
+        let (sessions, calls, mut error) = match snapshot {
             Ok((sessions, calls)) => (sessions, calls, None),
             Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
-        let connections = if panel.link.is_none() {
-            sessions::connections().unwrap_or_default()
+        let connections = if panel.page == LibraryPage::Connections && panel.link.is_none() {
+            sessions::connections().unwrap_or_else(|e| { error=Some(e); Vec::new() })
         } else {
             Vec::new()
         };
-        let saved_results = if panel.link.is_none() {
+        let saved_results = if matches!(panel.page, LibraryPage::Detail(_)) && panel.link.is_none() {
             sessions::human(OwnerCommand::SavedResults).ok()
         } else {
             Some(serde_json::json!([]))
         };
-        sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
         let signature = serde_json::to_string(&(
             &sessions,
             &calls,
-            &personal,
+            &panel.page,
+            panel.more,
             &error,
             &connections,
             &saved_results,
@@ -225,10 +176,20 @@ impl Manager {
             return;
         }
         panel.signature = signature;
+        // Rebuilding the document must not move a keyboard user to another
+        // session or reset a scrolled list when the broker updates in the background.
+        let origin = panel.scroll.contentView().bounds().origin;
+        let responder = self.window().firstResponder();
+        let focused_action = responder.as_ref().and_then(|r| r.downcast_ref::<NSButton>())
+            .filter(|b| b.isDescendantOf(&panel.content))
+            .and_then(|b| panel.actions.get(b.tag() as usize)).cloned();
+        let focused_tabs = responder.as_ref().and_then(|r| r.downcast_ref::<NSSegmentedControl>())
+            .is_some_and(|t| t.isDescendantOf(&panel.content));
         for view in panel.content.subviews().to_vec() {
             view.removeFromSuperview();
         }
         panel.actions.clear();
+        (|| {
         let content = panel.content.clone();
         let text =
             |value: &str, size: f64, bold: bool, secondary: bool, x: f64, y: f64, width: f64| {
@@ -237,64 +198,17 @@ impl Manager {
                 field.setToolTip(Some(&ns(value)));
                 content.addSubview(&field);
             };
-        let mut y = 18.0;
-        if panel.link.is_some() {
-            let button = make_button("All activity", sel!(showActivity:), self, self.mtm());
-            button.setFrame(rect(20.0, y, 108.0, 28.0));
-            panel.content.addSubview(&button);
-            y += 38.0;
-        } else {
-            let button = make_button(
-                "Connect a harness…",
-                sel!(workspaceAction:),
-                self,
-                self.mtm(),
-            );
-            button.setTag(panel.actions.add((String::new(), 0, "connect", None)));
-            button.setEnabled(!self.ivars().pairing.get());
-            button.setFrame(rect(20.0, y, 175.0, 28.0));
-            panel.content.addSubview(&button);
-            let runtime = make_button(
-                "Install Firefox runtime…",
-                sel!(workspaceAction:),
-                self,
-                self.mtm(),
-            );
-            runtime.setTag(
-                panel
-                    .actions
-                    .add((String::new(), 0, "install_browser", None)),
-            );
-            runtime.setEnabled(!self.ivars().pairing.get());
-            runtime.setFrame(rect(202.0, y, 196.0, 28.0));
-            panel.content.addSubview(&runtime);
-            let capacity = make_button("VM capacity…", sel!(workspaceAction:), self, self.mtm());
-            capacity.setTag(panel.actions.add((String::new(), 0, "capacity", None)));
-            capacity.setEnabled(!self.ivars().pairing.get());
-            capacity.setFrame(rect(405.0, y, 130.0, 28.0));
-            panel.content.addSubview(&capacity);
-            if self.ivars().pairing.get() {
-                text("Preparing…", 12.0, false, true, 540.0, y + 3.0, w - 550.0);
-            }
-            y += 34.0;
-            let saved = make_button("Saved results…", sel!(workspaceAction:), self, self.mtm());
-            saved.setTag(panel.actions.add((String::new(), 0, "saved_results", None)));
-            saved.setFrame(rect(20.0, y, 140.0, 28.0));
-            panel.content.addSubview(&saved);
-            let storage = make_button(
-                "Saved VM storage…",
-                sel!(workspaceAction:),
-                self,
-                self.mtm(),
-            );
-            storage.setTag(
-                panel
-                    .actions
-                    .add((String::new(), 0, "parking_storage", None)),
-            );
-            storage.setFrame(rect(167.0, y, 170.0, 28.0));
-            panel.content.addSubview(&storage);
-            y += 40.0;
+        let mut y = self.workspace_heading(panel, w, &sessions, &calls);
+        if error.is_some() && panel.link.is_some() {
+            text("Workspace unavailable", 23.0, true, false, 28.0, y, w-56.0);
+            text("This link no longer opens a workspace. Choose All workspaces to return to your library.", 13.0, false, true, 28.0, y+36.0, w-56.0);
+            panel.content.setFrameSize(NSSize::new(w,y+100.0));
+            return;
+        }
+        if panel.link.is_none() && panel.page == LibraryPage::Connections {
+            if let Some(err)=&error { text(err,13.0,false,true,28.0,y,w-56.0); y+=38.0; }
+            let action=self.workspace_button(panel,"Connect a harness…","connect","",0,24.0,y,169.0);
+            action.setEnabled(!self.ivars().pairing.get()); y+=47.0;
         }
         if !connections.is_empty() {
             text("Connected harnesses", 17.0, true, false, 20.0, y, w - 40.0);
@@ -327,110 +241,67 @@ impl Manager {
             }
             y += 10.0;
         }
-        if !personal.is_empty() {
-            text("Personal VMs", 17.0, true, false, 20.0, y, w - 40.0);
-            y += 31.0;
-            for (name, status) in &personal {
-                text(name, 13.0, true, false, 29.0, y, w * 0.48);
-                text(
-                    &format!("Me · {status}"),
-                    13.0,
-                    false,
-                    true,
-                    w * 0.52,
-                    y,
-                    w * 0.45,
-                );
-                y += 24.0;
+        if panel.link.is_none() && matches!(panel.page, LibraryPage::Live | LibraryPage::History) {
+            if let Some(e) = error {
+                text(&e, 13.0, false, true, 28.0, y, w-56.0);
+                y+=44.0;
+            } else {
+                y=self.workspace_list(panel,&sessions,&calls,w,y);
             }
-            y += 14.0;
+            panel.content.setFrameSize(NSSize::new(w,y.max(100.0)));
+            return;
         }
-        y = self.render_disposable_calls(panel, &calls, true, w, y);
-        let mut project = String::new();
+        if panel.page == LibraryPage::Connections {
+            if connections.is_empty() && error.is_none() {
+                text("No harnesses connected", 14.0, true, false, 28.0, y, w-56.0);
+                y+=28.0;
+                text("Connect a harness to choose the project and grant its VM permissions.", 13.0, false, true, 28.0, y, w-56.0);
+                y+=36.0;
+            }
+            self.workspace_rule(panel,w,y+12.0);
+            y+=33.0;
+            text("Library settings",17.0,true,false,27.0,y,w-54.0); y+=36.0;
+            for (name,desc,title,key) in [
+                ("Firefox runtime","Enable Firefox for new workspace connections.","Install runtime…","install_browser"),
+                ("VM capacity","Limit the number of agent VMs and their total memory.","VM capacity…","capacity"),
+                ("Saved VM storage","Set the disk budget for parked workspaces.","Storage budget…","parking_storage"),
+            ]{
+                text(name,14.0,true,false,28.0,y,w-214.0);text(desc,12.0,false,true,28.0,y+22.0,w-214.0);
+                self.workspace_button(panel,title,key,"",0,w-177.0,y+4.0,150.0).setEnabled(!self.ivars().pairing.get()); y+=57.0;
+            }
+            panel.content.setFrameSize(NSSize::new(w,y));
+            return;
+        }
+        let mut found = false;
         for s in sessions {
-            if project != s.project {
-                project = s.project.clone();
-                text(&project, 17.0, true, false, 20.0, y, w - 40.0);
-                y += 30.0;
+            if let LibraryPage::Detail(ref id) = panel.page {
+                if &s.session != id { continue; }
             }
-            text(
-                &if let Some(origin) = &s.origin {
-                    format!(
-                        "Me · {}{}",
-                        origin.label,
-                        if origin.adopted {
-                            format!(" · {} · {}", s.label, s.conversation)
-                        } else {
-                            " · Not connected to a chat".into()
-                        }
-                    )
-                } else {
-                    format!("{}  ·  {}", s.label, s.conversation)
-                },
-                14.0,
-                true,
-                false,
-                29.0,
-                y,
-                w - 60.0,
-            );
-            y += 22.0;
-            let state = match (s.phase.as_str(), s.owner.as_str(), s.active.is_some()) {
-                ("ready", "waiting", _) => "Waiting for you",
-                ("ready", "human", _) => "You have control",
-                ("ready", "taking", _) => "Taking control",
-                ("ready", _, true) => "Running a command",
-                ("ready", _, false) => "Ready",
-                ("preparing", _, _) => "Starting",
-                ("queued", _, _) => "Queued",
-                ("parking", _, _) => "Saving workspace",
-                ("parked", _, _) => "Parked · No running VM",
-                ("resume_queued", _, _) => "Queued to resume",
-                ("restoring", _, _) => "Resuming · Control unavailable",
-                ("recovery_pending", _, _) => "Checking saved workspace",
-                ("lost", _, _) => "Interrupted",
-                ("ended", _, _) => "Ended",
-                ("finalized", _, _) => "Workspace access ended · Review finalized",
-                ("expired", _, _) => "Expired",
-                _ => "Unavailable",
+            found = true;
+            let origin = if s.origin.as_ref().is_some_and(|o| !o.adopted) {
+                format!("Your copy  ·  {}", s.project)
+            } else {
+                format!("{}  ·  {}", s.label, s.project)
             };
-            text(
-                &format!(
-                    "{}  ·  VM {}  ·  {}  ·  {}",
-                    state,
-                    &s.session[..8],
-                    if s.profile == "approved_https" {
-                        "HTTPS by approval"
-                    } else {
-                        "Offline"
-                    },
-                    if s.policy.read_only {
-                        "Read-only files"
-                    } else {
-                        "Writable copy"
-                    }
-                ),
-                12.0,
-                false,
-                true,
-                29.0,
-                y,
-                w - 60.0,
-            );
-            y += 22.0;
-            if !matches!(s.phase.as_str(), "ended" | "expired" | "finalized") {
-                let deadline = ops::when(s.expires as u64);
-                text(
-                    &format!("Run {}  ·  Deletes {deadline}", &s.run[..8]),
-                    12.0,
-                    false,
-                    true,
-                    29.0,
-                    y,
-                    w - 60.0,
-                );
-                y += 22.0;
+            self.workspace_label(panel, workspace_name(&s), 25.0, true, false, 27.0, y, w-54.0, 36.0);
+            y += 40.0;
+            text(&origin, 14.0, false, true, 29.0, y, w-58.0);
+            y += 34.0;
+            self.workspace_rule(panel, w, y);
+            y += 19.0;
+            text(workspace_state(&s), 16.0, true, false, 29.0, y, w-58.0);
+            y += 27.0;
+            // Access and lifetime are relevant to a handoff; the run ID is
+            // useful only for disambiguation or troubleshooting.
+            if panel.more || workspace_finished(&s) {
+                text(&format!("VM {}  ·  Run {}", &s.session[..8], &s.run[..8]), 12.0, false, true, 29.0, y, w-58.0);
+                y += 21.0;
             }
+            let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };
+            let files = if s.policy.read_only { "Read-only files" } else { "Writable copy" };
+            let until = if workspace_finished(&s) { String::new() } else { format!("  ·  Deletes {}", ops::when(s.expires as u64)) };
+            text(&format!("{network}  ·  {files}{until}"), 12.0, false, true, 29.0, y, w-58.0);
+            y += 29.0;
             if s.cleanup_pending {
                 text(
                     "VM retirement or disk cleanup pending",
@@ -549,19 +420,23 @@ impl Manager {
                 .or(s.active.as_ref())
             {
                 let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
-                field.setFrame(rect(29.0, y, w - 70.0, 42.0));
+                let width = w - 60.0;
+                let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(40.0).max(24.0);
+                field.setFrame(rect(29.0, y, width, height));
                 field.setToolTip(Some(&ns(detail)));
                 panel.content.addSubview(&field);
-                y += 45.0;
+                y += height + 9.0;
             }
             if s.question.is_some()
                 && let Some(detail) = &s.detail
             {
                 let field = NSTextField::wrappingLabelWithString(&ns(detail), self.mtm());
-                field.setFrame(rect(29.0, y, w - 70.0, 42.0));
+                let width = w - 60.0;
+                let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(40.0).max(24.0);
+                field.setFrame(rect(29.0, y, width, height));
                 field.setToolTip(Some(&ns(detail)));
                 panel.content.addSubview(&field);
-                y += 45.0;
+                y += height + 9.0;
             }
             if let Some(grant) = &s.network {
                 let state = match grant.state.as_str() {
@@ -602,6 +477,8 @@ impl Manager {
                 );
                 y += 22.0;
             }
+            let show_more = panel.more;
+            let global_view = panel.link.is_none();
             if matches!(s.phase.as_str(), "queued" | "preparing") {
                 let title = if s.phase == "queued" {
                     "Cancel queued workspace…"
@@ -639,6 +516,7 @@ impl Manager {
                     panel.content.addSubview(&button);
                     x += width + 6.0;
                 }
+                if show_more {
                 let end = make_button("End run…", sel!(workspaceAction:), self, self.mtm());
                 end.setTag(
                     panel
@@ -647,6 +525,7 @@ impl Manager {
                 );
                 end.setFrame(rect(x, y, 92.0, 28.0));
                 panel.content.addSubview(&end);
+                }
                 y += 34.0;
             }
             if s.phase == "ready" {
@@ -665,6 +544,9 @@ impl Manager {
                     ));
                     btn.setTag(tag);
                     btn.setEnabled(enabled);
+                    if enabled && ((key=="take" && s.owner=="waiting") || key=="return") {
+                        btn.setBezelColor(Some(&NSColor::controlAccentColor()));
+                    }
                     btn.setFrame(rect(x, y, width, 28.0));
                     panel.content.addSubview(&btn);
                     x += width + 4.0;
@@ -688,10 +570,10 @@ impl Manager {
                 if s.owner == "human" {
                     button("Run command…", "exec", 126.0, s.active.is_none());
                     button("Review patch…", "review", 116.0, s.active.is_none());
-                    if s.baseline.is_some() {
+                    if global_view && show_more && s.baseline.is_some() {
                         button("Compare copies…", "compare", 141.0, s.active.is_none());
                     }
-                    if s.baseline.is_some() {
+                    if show_more && s.baseline.is_some() {
                         button("Try on a copy…", "fork_copy", 128.0, s.active.is_none());
                     }
                     if s.origin.as_ref().is_some_and(|h| !h.adopted) {
@@ -712,7 +594,7 @@ impl Manager {
                         button("Decline…", "decline", 90.0, true);
                     }
                 }
-                if s.profile == "offline" {
+                if show_more && s.profile == "offline" {
                     button(
                         "Park workspace",
                         "park",
@@ -720,9 +602,9 @@ impl Manager {
                         s.park_supported && s.active.is_none() && s.owner != "taking",
                     );
                 }
-                button("End run…", "end", 92.0, true);
+                if show_more { button("End run…", "end", 92.0, true); }
                 y += 34.0;
-                if s.profile == "offline"
+                if show_more && s.profile == "offline"
                     && let Some(error) = &s.park_unavailable
                 {
                     text(
@@ -737,15 +619,18 @@ impl Manager {
                     y += 22.0;
                 }
             }
+            if matches!(s.phase.as_str(),"ready"|"parked"|"parking"|"resume_queued"|"restoring"|"recovery_pending"|"lost") {
+                self.workspace_button(panel,if show_more {"Fewer actions"} else {"More actions…"},"more_actions",&s.session,s.version,24.0,y,120.0);
+                y+=34.0;
+            }
             y += 12.0;
         }
-        y = self.render_disposable_calls(panel, &calls, false, w, y);
         if let Some(e) = error {
             text(&e, 13.0, false, true, 20.0, y, w - 40.0);
             y += 30.0;
-        } else if project.is_empty() && calls.is_empty() {
+        } else if !found {
             text(
-                "No agent workspaces yet",
+                "This workspace is no longer available.",
                 14.0,
                 false,
                 true,
@@ -756,6 +641,21 @@ impl Manager {
             y += 30.0;
         }
         panel.content.setFrameSize(NSSize::new(w, y.max(80.0)));
+        })();
+        for v in panel.content.subviews().iter() {
+            if let Some(b) = v.downcast_ref::<NSButton>()
+                && let Some(target) = focused_action.as_ref()
+                && b.isEnabled() && panel.actions.get(b.tag() as usize) == Some(target)
+            {
+                self.window().makeFirstResponder(Some(b));
+                break;
+            }
+            if focused_tabs && let Some(tabs) = v.downcast_ref::<NSSegmentedControl>() {
+                self.window().makeFirstResponder(Some(tabs));
+                break;
+            }
+        }
+        panel.content.scrollPoint(origin);
     }
 
     fn render_disposable_calls(
@@ -853,11 +753,24 @@ impl Manager {
             .activity
             .borrow()
             .as_ref()
+            .filter(|p| p.visible())
             .and_then(|p| p.actions.get(tag))
             .cloned();
         let Some((session, version, action, network_request)) = target else {
             return;
         };
+        match action {
+            "open_detail" => { self.navigate_workspaces(LibraryPage::Detail(session)); return; }
+            "back_live" => { self.show_activity(); return; }
+            "back_history" => { self.navigate_workspaces(LibraryPage::History); return; }
+            "open_connections" => { self.navigate_workspaces(LibraryPage::Connections); return; }
+            "more_actions" => {
+                if let Some(p)=self.ivars().activity.borrow_mut().as_mut() {p.more=!p.more;}
+                self.refresh_activity();
+                return;
+            }
+            _=>()
+        }
         if action == "saved_results" {
             self.show_saved_results();
             return;
@@ -915,21 +828,12 @@ impl Manager {
             return;
         }
         if action == "browser" {
-            if sessions::activity().is_ok_and(|rows| {
-                rows.iter().any(|s| {
-                    s.session == session
-                        && s.version == version
-                        && s.phase == "ready"
-                        && s.policy.browser
-                })
-            }) {
+            if sessions::library_session(&session).is_ok_and(|s| s.version == version && s.phase == "ready" && s.policy.browser) {
                 self.open_workspace_browser(&session);
             }
             return;
         }
-        let max_seconds = sessions::activity()
-            .ok()
-            .and_then(|all| all.into_iter().find(|s| s.session == session))
+        let max_seconds = sessions::library_session(&session)
             .map_or(60, |s| s.policy.max_command_seconds.min(60));
         let review_session = session.clone();
         let command = match action {
@@ -958,10 +862,7 @@ impl Manager {
                 command
             }
             "fork_copy" => {
-                let Some(source) = sessions::activity().ok().and_then(|all| {
-                    all.into_iter()
-                        .find(|s| s.session == session && s.version == version)
-                }) else {
+                let Some(source) = sessions::library_session(&session).ok().filter(|s| s.version == version) else {
                     return;
                 };
                 let Some(command) = self.copy_form(&source.client, Some(&source)) else {
@@ -970,10 +871,7 @@ impl Manager {
                 command
             }
             "offer" => {
-                let Some(s) = sessions::activity().ok().and_then(|all| {
-                    all.into_iter()
-                        .find(|s| s.session == session && s.version == version)
-                }) else {
+                let Some(s) = sessions::library_session(&session).ok().filter(|s| s.version == version) else {
                     return;
                 };
                 let prompt = format!(
@@ -1097,6 +995,7 @@ impl Manager {
             _ => return,
         };
         let show_result = action == "exec";
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let result = sessions::human(command);
             DispatchQueue::main().exec_async(move || {
@@ -1104,6 +1003,7 @@ impl Manager {
                     let Some(manager) = m.get() else {
                         return;
                     };
+                    if !manager.workspace_reply_current(epoch) { return; }
                     match result {
                         Ok(r) if matches!(action,"review"|"recover_review") => {
                             manager.defer_activity_reply(ActivityReply::Review {
@@ -1223,6 +1123,7 @@ impl Manager {
                 review: digest,
             }
         };
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let reply = match sessions::human(command) {
                 Ok(saved) => ActivityReply::Alert {
@@ -1241,7 +1142,7 @@ impl Manager {
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {
                     if let Some(m) = m.get() {
-                        m.defer_activity_reply(reply);
+                        if m.workspace_reply_current(epoch) {m.defer_activity_reply(reply);}
                     }
                 })
             });

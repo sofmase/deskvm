@@ -7,6 +7,7 @@ use serde::Deserialize;
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkspaceUiTest {
     Inspect,
+    Section { index: usize },
     PresentComparison {
         captured: serde_json::Value,
     },
@@ -102,16 +103,39 @@ impl Manager {
                 self.defer_activity_reply(ActivityReply::Comparison(captured));
                 Ok(json!({"scheduled":true}))
             }
+            WorkspaceUiTest::Section { index } => {
+                if index > 2 { return Err("Unknown section.".into()); }
+                let tabs = self.ivars().activity.borrow().as_ref()
+                    .filter(|p| p.visible() && p.link.is_none())
+                    .and_then(|p| p.content.subviews().iter().find_map(|v| v.downcast::<NSSegmentedControl>().ok()))
+                    .ok_or("Workspace tabs are not visible.")?;
+                tabs.setSelectedSegment(index as isize);
+                self.workspace_tab(sel!(workspaceTab:), &tabs);
+                Ok(json!({"selected":index}))
+            }
             WorkspaceUiTest::Inspect => {
                 let mut actions = Vec::new();
                 let mut activity_text = Vec::new();
+                let mut page = "personal";
+                let mut detail_id: Option<String> = None;
+                let mut scoped = false;
+                let mut more = false;
                 if let Some(panel) = self
                     .ivars()
                     .activity
                     .borrow()
                     .as_ref()
-                    .filter(|p| p.window.isVisible())
+                    .filter(|p| p.visible())
                 {
+                    scoped = panel.link.is_some();
+                    more = panel.more;
+                    page = if scoped { "link" } else {
+                        match &panel.page {
+                            LibraryPage::Live => "live", LibraryPage::History => "history",
+                            LibraryPage::Connections => "connections",
+                            LibraryPage::Detail(id) => { detail_id=Some(id.clone()); "detail" }
+                        }
+                    };
                     for view in panel.content.subviews().iter() {
                         if let Some(label) = view.downcast_ref::<NSTextField>() {
                             if !label.isEditable() {
@@ -160,7 +184,7 @@ impl Manager {
                             .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
                         json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
-                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text}))
+                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text,"page":page,"selected_workspace":detail_id,"scoped":scoped,"more":more,"sidebar_visible":!self.ivars().sidebar.get().unwrap().isHidden()}))
             }
             WorkspaceUiTest::CheckReset { session } => {
                 let all = self.ivars().workspace_browsers.borrow();
@@ -226,7 +250,7 @@ impl Manager {
                 let panel = self.ivars().activity.borrow();
                 let p = panel
                     .as_ref()
-                    .filter(|p| p.window.isVisible())
+                    .filter(|p| p.visible())
                     .ok_or("Activity is closed.")?;
                 p.actions.get(tag).ok_or("Stale Activity control.")?;
                 let button = p

@@ -3,6 +3,7 @@
 The final step checks that Save opens NSSavePanel. Accepting or cancelling that
 out-of-process chooser requires a separate unlocked-Mac UI walkthrough.
 """
+from workspace_ui_navigation import reveal
 import argparse
 import json
 import os
@@ -65,6 +66,7 @@ def check(lib):
         assert response["ok"] != denied, response
         return response if denied else response["result"]
     def press(s, action):
+        reveal(ui, action, s["session"])
         view = until(ui, lambda v: any(x["session"] == s["session"] and x["action"] == action and x["enabled"] for x in v["actions"]))
         target = next(x for x in view["actions"] if x["session"] == s["session"] and x["action"] == action and x["enabled"])
         ui("press", tag=target["tag"])

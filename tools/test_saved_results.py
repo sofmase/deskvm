@@ -1,4 +1,5 @@
 """One-slot project comparison with durable owner-only results and real Debian guests."""
+from workspace_ui_navigation import reveal
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -88,6 +89,7 @@ def check(lib):
         ui("answer", window=dialog["window"], button=button)
 
     def press(s, action):
+        reveal(ui, action, s)
         choices = until(ui, lambda x: any(a["session"] == s and a["action"] == action and a["enabled"] for a in x["actions"]))
         item = next(a for a in choices["actions"] if a["session"] == s and a["action"] == action and a["enabled"])
         ui("press", tag=item["tag"])

@@ -1220,13 +1220,22 @@ pub(crate) fn linked_activity(url: &str) -> Result<Session> {
         .db
         .resolve_link(url)
 }
-pub(crate) fn activity_snapshot() -> Result<(Vec<Session>, Vec<disposable::Call>)> {
+pub(crate) fn library_workspaces() -> Result<Vec<Session>> {
+    SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.library_activity(false)
+}
+pub(crate) fn library_session(id: &str) -> Result<Session> {
+    SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.get(id)
+}
+pub(crate) fn attention_count() -> Result<i64> {
+    SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.attention_count()
+}
+pub(crate) fn activity_snapshot(history: bool) -> Result<(Vec<Session>, Vec<disposable::Call>)> {
     let b = SERVICE
         .get()
         .ok_or("Workspace service unavailable.")?
         .lock()
         .unwrap();
-    Ok((b.db.activity()?, b.db.calls()?))
+    Ok((b.db.library_activity(history)?, b.db.calls()?))
 }
 pub(crate) fn connections() -> Result<Vec<Value>> {
     let b = SERVICE

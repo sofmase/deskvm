@@ -41,14 +41,18 @@ impl Manager {
     fn defer_pairing_reply(&self, reply: PairingReply) {
         // A modal must not occupy the main dispatch queue: that prevents guest
         // callbacks and owner-local UI requests from running inside its loop.
-        let text = ns(&serde_json::to_string(&reply).unwrap());
+        let text = ns(&serde_json::to_string(&(self.ivars().activity_epoch.get(),reply)).unwrap());
         unsafe {
             self.performSelector_withObject_afterDelay(sel!(pairingReply:), Some(&text), 0.0);
         }
     }
 
     fn receive_pairing_reply(&self, text: &NSString) {
-        match serde_json::from_str::<PairingReply>(&text.to_string()) {
+        let parsed=serde_json::from_str::<(u64,PairingReply)>(&text.to_string());
+        if let Ok((epoch,_))=&parsed && !self.workspace_reply_current(*epoch) {
+            self.finish_pairing();return;
+        }
+        match parsed.map(|(_,reply)|reply) {
             Ok(PairingReply::Review { setup, review }) => self.review_pairing(setup, review),
             Ok(PairingReply::Connected(value)) => {
                 self.finish_pairing();
@@ -276,12 +280,14 @@ impl Manager {
             self.finish_pairing();
             return;
         };
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let review =
                 crate::sandbox::projects::prepare(&setup.repository, &setup.revision, None, &[]);
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {
                     if let Some(manager) = m.get() {
+                        if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
                         match review {
                             Ok(review) => {
                                 manager.defer_pairing_reply(PairingReply::Review { setup, review })
@@ -368,6 +374,7 @@ impl Manager {
             self.finish_pairing();
             return;
         }
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let result = (|| -> Result<serde_json::Value, String> {
                 if setup.policy.browser && !sessions::browser_installed() {
@@ -389,6 +396,7 @@ impl Manager {
                     let Some(manager) = m.get() else {
                         return;
                     };
+                    if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
                     match result {
                         Err(error) => manager.defer_pairing_reply(PairingReply::Alert {
                             title: "Harness was not connected".into(),
@@ -446,10 +454,12 @@ impl Manager {
             self.finish_pairing();
             return;
         };
+        let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let result = sessions::install_browser(&path);
             DispatchQueue::main().exec_async(move || MANAGER.with(|m| {
                 if let Some(manager) = m.get() {
+                    if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
                     match result {
                         Ok(()) => manager.defer_pairing_reply(PairingReply::Alert { title:"Firefox runtime installed".into(), message:"New harness connections can enable Firefox. Existing connection permissions remain unchanged.".into() }),
                         Err(error) => manager.defer_pairing_reply(PairingReply::Alert { title:"Could not install Firefox".into(), message:error }),

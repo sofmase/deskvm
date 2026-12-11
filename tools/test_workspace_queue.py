@@ -1,4 +1,5 @@
 """Real-VM admission, queue recovery and native capacity controls in one isolated library."""
+from workspace_ui_navigation import reveal
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -61,6 +62,7 @@ def check(lib):
         return result["result"]
     def press(action, s=None):
         identity = s["session"] if s else ""
+        reveal(ui, action, identity)
         view = until(ui, lambda v: any(b["session"] == identity and b["action"] == action and b["enabled"] for b in v["actions"]))
         button = next(b for b in view["actions"] if b["session"] == identity and b["action"] == action and b["enabled"])
         ui("press", tag=button["tag"])
@@ -241,6 +243,7 @@ print('PASS: Deep Agents pending exception preserves IDs and explicit cancellati
         disk_after = (workspace / "disk").stat()
         assert (disk_before.st_ino, disk_before.st_size) == (disk_after.st_ino, disk_after.st_size)
         lib.cli("activity").check_returncode()
+        reveal(ui, "show_detail", first["session"])
         until(ui, lambda v: "VM retirement or disk cleanup pending" in v["activity_text"])
     finally:
         os.kill(survivor, signal.SIGCONT)

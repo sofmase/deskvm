@@ -67,8 +67,12 @@ struct Pane {
 
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
+    activity_epoch: Cell<u64>,
+    workspace_nav: RefCell<Option<Retained<NSButton>>>,
+    personal_nav: RefCell<Option<Retained<NSButton>>>,
     pairing: Cell<bool>,
     opened_workspace_link: Cell<bool>,
+    deferred_workspace_link: RefCell<Option<String>>,
     workspace_browsers:RefCell<HashMap<String,BrowserPanel>>,
     window: OnceCell<Retained<NSWindow>>,
     sidebar: OnceCell<Retained<FlippedView>>,
@@ -178,6 +182,15 @@ define_class!(
             if let Some(name) = name {
                 self.select(Some(name));
             }
+        }
+
+        #[unsafe(method(showPersonal:))]
+        fn show_personal(&self, _sender:Option<&AnyObject>) { self.select(self.sel()); }
+
+        #[unsafe(method(workspaceTab:))]
+        fn workspace_tab(&self, sender:&NSSegmentedControl) {
+            let page = match sender.selectedSegment() {1=>LibraryPage::History,2=>LibraryPage::Connections,_=>LibraryPage::Live};
+            self.navigate_workspaces(page);
         }
 
         #[unsafe(method(tabChanged:))]
@@ -774,8 +787,12 @@ impl Manager {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
+            activity_epoch: Cell::new(0),
+            workspace_nav: RefCell::new(None),
+            personal_nav: RefCell::new(None),
             pairing: Cell::new(false),
             opened_workspace_link: Cell::new(false),
+            deferred_workspace_link: RefCell::new(None),
             workspace_browsers:RefCell::default(),
             window: OnceCell::new(),
             sidebar: OnceCell::new(),
@@ -896,7 +913,7 @@ impl Manager {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&ns("deskvm"));
+        window.setTitle(&ns("DeskVM"));
         window.setContentMinSize(NSSize::new(920.0, 560.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
 
@@ -1059,37 +1076,60 @@ impl Manager {
         for v in sidebar.subviews().to_vec() {
             v.removeFromSuperview();
         }
-        let head = label("VIRTUAL MACHINES", 11.0, true, true, mtm);
-        head.setFrame(rect(18.0, 16.0, SIDEBAR_W - 36.0, 14.0));
+        let head = label("LIBRARY", 11.0, true, true, mtm);
+        head.setFrame(rect(18.0, 17.0, SIDEBAR_W - 36.0, 17.0));
         sidebar.addSubview(&head);
-        let activity=make_button("Activity",sel!(showActivity:),self,mtm);
-        activity.setFrame(rect(SIDEBAR_W-93.0,8.0,85.0,28.0));
-        sidebar.addSubview(&activity);
+        let nav = make_button("Agent workspaces",sel!(showActivity:),self,mtm);
+        nav.setFrame(rect(12.0, 40.0, SIDEBAR_W - 24.0, 32.0));
+        sidebar.addSubview(&nav);
+        *self.ivars().workspace_nav.borrow_mut() = Some(nav);
+        let personal = make_button("Personal VMs",sel!(showPersonal:),self,mtm);
+        personal.setFrame(rect(12.0,77.0,SIDEBAR_W - 24.0,32.0));
+        sidebar.addSubview(&personal);
+        *self.ivars().personal_nav.borrow_mut()=Some(personal);
+        for (nav,symbol) in [(&self.ivars().workspace_nav,"square.stack.3d.up"),(&self.ivars().personal_nav,"desktopcomputer")] {
+            if let Some(b)=nav.borrow().as_ref() {
+                b.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+                b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+                if let Some(icon)=objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol),Some(&ns(""))) {
+                    b.setImage(Some(&icon)); b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+                }
+            }
+        }
+        let sh = sidebar.frame().size.height;
+        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,116.0,SIDEBAR_W,(sh-171.0).max(1.0)));
+        list_scroll.setDrawsBackground(false);
+        list_scroll.setHasVerticalScroller(true);
+        list_scroll.setAutohidesScrollers(true);
+        list_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        let list=flipped(mtm,rect(0.0,0.0,SIDEBAR_W-14.0,(names.len() as f64*ROW_H).max(1.0)));
+        list_scroll.setDocumentView(Some(&list));
+        sidebar.addSubview(&list_scroll);
         let mut rows = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let y = 38.0 + i as f64 * ROW_H;
-            let bg = NSBox::initWithFrame(NSBox::alloc(mtm), rect(8.0, y, SIDEBAR_W - 16.0, ROW_H - 4.0));
+            let y = 0.0 + i as f64 * ROW_H;
+            let bg = NSBox::initWithFrame(NSBox::alloc(mtm), rect(8.0, y, SIDEBAR_W - 28.0, ROW_H - 4.0));
             bg.setBoxType(NSBoxType::Custom);
             bg.setTitlePosition(NSTitlePosition::NoTitle);
             bg.setCornerRadius(7.0);
             bg.setBorderWidth(0.0);
             bg.setFillColor(&NSColor::clearColor());
-            sidebar.addSubview(&bg);
+            list.addSubview(&bg);
             let dot = label("●", 12.0, false, false, mtm);
             dot.setFrame(rect(18.0, y + 9.0, 14.0, 16.0));
-            sidebar.addSubview(&dot);
+            list.addSubview(&dot);
             let t = label(name, 13.0, true, false, mtm);
             t.setFrame(rect(36.0, y + 8.0, SIDEBAR_W - 56.0, 18.0));
-            sidebar.addSubview(&t);
+            list.addSubview(&t);
             let sub = label("", 11.0, false, true, mtm);
             sub.setFrame(rect(36.0, y + 27.0, SIDEBAR_W - 56.0, 15.0));
-            sidebar.addSubview(&sub);
+            list.addSubview(&sub);
             // Clicking anywhere on the row selects it.
-            let hit = make_button("", sel!(selectRow:), self, mtm);
+            let hit = make_button(name, sel!(selectRow:), self, mtm);
             hit.setTransparent(true);
             hit.setTag(i as isize);
-            hit.setFrame(rect(8.0, y, SIDEBAR_W - 16.0, ROW_H - 4.0));
-            sidebar.addSubview(&hit);
+            hit.setFrame(rect(8.0, y, SIDEBAR_W - 28.0, ROW_H - 4.0));
+            list.addSubview(&hit);
             rows.push(Row { bg, dot, sub });
         }
         let add = make_button("＋  New VM", sel!(newVM:), self, mtm);
@@ -1107,15 +1147,21 @@ impl Manager {
         *self.ivars().rows.borrow_mut() = rows;
         *self.ivars().names.borrow_mut() = names.clone();
         let keep = self.sel().filter(|s| names.contains(s));
-        self.select(keep.or_else(|| names.first().cloned()));
+        self.update_personal_selection(keep.or_else(|| names.first().cloned()));
     }
 
     fn select(&self, name: Option<String>) {
+        self.leave_workspace_page();
+        self.update_personal_selection(name);
+    }
+
+    fn update_personal_selection(&self, name: Option<String>) {
         let changed = *self.ivars().selected.borrow() != name;
         *self.ivars().selected.borrow_mut() = name.clone();
         let none = name.is_none();
-        self.ivars().empty.get().unwrap().setHidden(!none);
-        self.ivars().detail.get().unwrap().setHidden(none);
+        let workspaces = self.workspace_selected();
+        self.ivars().empty.get().unwrap().setHidden(workspaces || !none);
+        self.ivars().detail.get().unwrap().setHidden(workspaces || none);
         self.refresh_sidebar();
         self.refresh_header();
         if changed || self.ivars().pane.borrow().labels.is_empty() {
@@ -1150,10 +1196,13 @@ impl Manager {
     fn refresh_sidebar(&self) {
         let names = self.ivars().names.borrow().clone();
         let sel = self.sel();
+        let workspaces=self.workspace_selected();
+        if let Some(b)=self.ivars().workspace_nav.borrow().as_ref(){b.setBordered(workspaces); b.setState(if workspaces{1}else{0});}
+        if let Some(b)=self.ivars().personal_nav.borrow().as_ref(){b.setBordered(!workspaces); b.setState(if workspaces{0}else{1});}
         for (name, row) in names.iter().zip(self.ivars().rows.borrow().iter()) {
             row.dot.setTextColor(Some(&self.state_color_for(name)));
             row.sub.setStringValue(&ns(&self.row_subtitle(name)));
-            let fill = if Some(name) == sel.as_ref() {
+            let fill = if Some(name) == sel.as_ref() && !workspaces {
                 NSColor::unemphasizedSelectedContentBackgroundColor()
             } else {
                 NSColor::clearColor()
@@ -2921,6 +2970,12 @@ impl Manager {
     }
 
     pub(crate) fn tick(&self) {
+        // A link must never cancel a personal form or a pending Save dialog.
+        if NSApplication::sharedApplication(self.mtm()).modalWindow().is_none()
+            && self.window().attachedSheet().is_none() {
+            let queued = self.ivars().deferred_workspace_link.borrow_mut().take();
+            if let Some(link) = queued { self.show_activity_for(Some(link)); }
+        }
         apps::clipboard::tick();
         self.refresh_activity();
         self.refresh_workspace_browsers();
@@ -2960,6 +3015,13 @@ impl Manager {
         }
         ops::set_watched(up, apps_mode);
 
+        if self.window().isVisible() && t%4==0 && !self.ivars().sidebar.get().unwrap().isHidden() {
+            if let Some(nav)=self.ivars().workspace_nav.borrow().as_ref(){
+                let count=sessions::attention_count().unwrap_or(0);
+                let title=if count>0 {format!("Agent workspaces   ·   {count}")}else{"Agent workspaces".into()};
+                if nav.title().to_string()!=title {nav.setTitle(&ns(&title));}
+            }
+        }
         if Self::all_names() != *self.ivars().names.borrow() {
             self.rebuild();
         } else {
@@ -3570,7 +3632,7 @@ impl Manager {
                 if let Some(v) = self.window().contentView() {
                     shots.push((vms_root().join(".snap-manager.png"), v));
                 }
-                if let Some(view) = self.ivars().activity.borrow().as_ref().filter(|p|p.window.isVisible()).and_then(|p|p.window.contentView()) {
+                if let Some(view) = self.ivars().activity.borrow().as_ref().filter(|p|p.visible()).and_then(|_|self.window().contentView()) {
                     shots.push((vms_root().join(".snap-activity.png"), view));
                 }
                 for (id,p) in self.ivars().workspace_browsers.borrow().iter(){
@@ -3703,6 +3765,7 @@ fn strip_ansi(s: &str) -> String {
 #[allow(dead_code)]
 fn _unused(_: Duration) {}
 
+include!("workspace_library.rs");
 include!("workspace_activity.rs");
 include!("workspace_pairing.rs");
 include!("workspace_comparison.rs");

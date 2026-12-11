@@ -14,14 +14,18 @@ enum ActivityReply {
 
 impl Manager {
     fn defer_activity_reply(&self, reply: ActivityReply) {
-        let text = ns(&serde_json::to_string(&reply).unwrap());
+        let text = ns(&serde_json::to_string(&(self.ivars().activity_epoch.get(),reply)).unwrap());
         unsafe {
             self.performSelector_withObject_afterDelay(sel!(activityReply:), Some(&text), 0.0);
         }
     }
 
     fn receive_activity_reply(&self, text: &NSString) {
-        match serde_json::from_str::<ActivityReply>(&text.to_string()) {
+        let parsed=serde_json::from_str::<(u64,ActivityReply)>(&text.to_string());
+        if let Ok((epoch,_))=&parsed && !self.workspace_reply_current(*epoch) {
+            return;
+        }
+        match parsed.map(|(_,reply)|reply) {
             Ok(ActivityReply::Review {
                 session,
                 version,
@@ -44,7 +48,7 @@ impl Manager {
     }
 
     fn choose_comparison(&self, session: &str, version: i64) -> Option<(String, i64)> {
-        let all = sessions::activity().ok()?;
+        let all = sessions::library_workspaces().ok()?;
         let source = all
             .iter()
             .find(|s| s.session == session && s.version == version)?;

@@ -1,4 +1,5 @@
 """Pair and revoke a harness through native Activity, then use its real Debian tools."""
+from workspace_ui_navigation import reveal
 import argparse
 import asyncio
 import json
@@ -43,6 +44,7 @@ def check(lib):
         return reply if denied else reply["result"]
 
     def press(action, client=""):
+        reveal(ui, action, client)
         view = until(ui, lambda v: any(b["session"] == client and b["action"] == action and b["enabled"] for b in v["actions"]))
         button = next(b for b in view["actions"] if b["session"] == client and b["action"] == action and b["enabled"])
         ui("press", tag=button["tag"])

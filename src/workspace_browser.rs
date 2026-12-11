@@ -394,9 +394,7 @@ impl Manager {
             std::thread::spawn(move || {
                 let mut terminal = false;
                 let result = (|| {
-                    let s = sessions::activity()?
-                        .into_iter()
-                        .find(|s| s.session == id)
+                    let s = Some(sessions::library_session(&id)?)
                         .filter(|s| {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)

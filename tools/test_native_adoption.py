@@ -1,4 +1,5 @@
 """Native human copies, private browser bootstrap and explicit chat-bound harness adoption."""
+from workspace_ui_navigation import reveal
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +39,7 @@ def check(lib):
         result=lib.cli("workspace-ui",json.dumps(dict(action=action,**fields)))
         value=json.loads(result.stdout);assert value["ok"],value;return value["result"]
     def press(action,identity="",deadline=None):
+        reveal(ui, action, identity)
         # An API handoff may precede the next native render. Wait for the button
         # from that exact lease instead of scheduling an older human control.
         deadline=deadline if deadline is not None else time.monotonic()+45
