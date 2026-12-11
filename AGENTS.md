@@ -73,7 +73,7 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Retained offline sessions, native Activity and command handoff implemented. Graphical handoff, reviewed project forks and scoped egress remain.
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. Same-window graphical handoff and scoped egress remain.
 
 ### Owner decisions
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -406,7 +406,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `in progress (2026-12-11)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
-  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Next: reviewed project baselines and same-window graphical transfer.
+  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Reviewed project baselines, independent copies and patch export verified. Next: same-window graphical transfer and scoped egress.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
@@ -564,6 +564,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Reviewed project copies and patch export** (`adbfeb7`). A revision or `WORKTREE` file preview pins bytes before import. Two VMs used the same starting files and kept independent edits. A reviewed export included binary content, an executable change, a deletion and a spaced name. The patch applied in a disposable checkout and the original uncommitted edit survived. Verified stale preview, denied export and no-overwrite. 27 Rust tests passed. The scripted Deep Agents model yielded to a real human-control operation and then read the chosen value in the same Linux VM. Benchmarked 20 cached single and 20 paired launches (p95 3.63 s for one and 4.07 s for both on this M5). A live browser handoff and approved guest egress remain open.
 - **Retained external-harness workspaces** (`512c5b3`). A Deep Agents graph wrote and read a file and ran a shell command in a single offline Debian guest. Verified chunked binary file replay, authenticated two-conversation routing, privacy of human command output, active writer cancellation including a detached child, stale control rejection in both directions, continued execution in a second VM, broker restart with an unknown operation outcome, expiry, and native Activity rendering. 26 Rust tests passed. The deterministic model fixture exercised real SDK tools. Same-window graphical handoff and destination grants remain open.
 - **Disposable workspace tool and fork experiment** (`49242b4`). The Mac-side CLI and LangChain adapter run one command in a clean Debian guest over vsock. Two concurrent calls returned Linux aarch64, distinct invocation IDs, separate disk writes, separate stderr and the original exit statuses. Timed-out and missing commands cleaned up their disks. Checked 25 Rust tests. The same-identity warm copy retained the fixture PID and boot ID. VZ failed restore with a fresh machine identity. Keep independent workspaces on the disk path.
 - **Personal VM resume recovery** (`5b93a1d`). Failed restores preserve saved memory and defer a disk boot to a user choice. A live mismatched-identity fixture kept its saved-state checksum and its disk and EFI timestamps. The isolated library stayed responsive and then resumed a healthy VM with its original boot ID and in-memory marker. A filesystem test covered failed and successful preservation. The native recovery dialog buttons still need an end-to-end UI check.
