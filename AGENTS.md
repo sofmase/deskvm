@@ -73,7 +73,7 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Implementing same-window graphical handoff and input fencing for managed workspaces.
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. Physical Mac input, the full Activity click path and representative browser timings remain open. Local development preview only.
 
 ### Owner decisions
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -584,6 +584,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Firefox regression coverage** (`fb530a5`, integration `71375bc`). In a scripted Deep Agents graph all three browser tools received real guest responses. Two independent Firefox VMs in one chat received their own answers to identically named requests in reverse order. A delayed decision from an earlier control version was rejected. The native viewer rendered the guest test page. Activity actions wrap to a second row at narrow window sizes.
+
 - **Managed Firefox for an external harness.** An opt-in offline runtime and dedicated screen account expose one Firefox window over vsock. The input endpoint fences controller changes in KWin. A real guest and paired broker rejected stale input and private observations and preserved the page. Two Firefox VMs shared one chat, returned answers in reverse order and produced Deep Agents PNG messages. Native viewer rendering was inspected. The owner API drove the test input. Physical keyboard, mouse and Activity buttons remain a separate acceptance pass.
 
 - **Activity approval identity after a refresh.** A refreshed list retires all button identifiers from the previous render. A delayed action can no longer select a different workspace or grant after a row is replaced. A regression exercises an old and new approval in the same row.

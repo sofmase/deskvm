@@ -269,6 +269,10 @@ impl Manager {
             if s.phase == "ready" {
                 let mut x = 24.0;
                 let mut button = |title: &str, key: &'static str, width: f64, enabled: bool| {
+                    if x > 24.0 && x + width > w - 8.0 {
+                        x = 24.0;
+                        y += 32.0;
+                    }
                     let btn = make_button(title, sel!(workspaceAction:), self, self.mtm());
                     let tag = panel.actions.add((
                         s.session.clone(),

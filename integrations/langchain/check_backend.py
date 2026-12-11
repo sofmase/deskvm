@@ -97,6 +97,17 @@ def check_browser(client, session, run):
         a=observe(parent,"|3|h")
         b=observe(child,"|0|")
         assert a["title"].split("|")[0]!=b["title"].split("|")[0] and parent.id!=child.id
+        steps=[("click_window",dict(window=b["window"],x=180.0,y=150.0)),
+               ("key_window",dict(window=b["window"],code=35,pressed=True)),
+               ("key_window",dict(window=b["window"],code=35,pressed=False))]
+        calls=[AIMessage(content="",tool_calls=[dict(name=name,args=args,id=f"browser-{i}",type="tool_call")])
+               for i,(name,args) in enumerate(steps)]
+        graph=create_deep_agent(model=ScriptedModel(responses=[*calls,AIMessage(content="Done")]),
+                                backend=child,middleware=[DeskVMToolCalls()],tools=child.browser_tools(),subagents=[])
+        history=graph.invoke({"messages":[("user","Click and type h in my guest preview.")]})["messages"]
+        replies=[json.loads(msg.content) for msg in history if isinstance(msg,ToolMessage)]
+        assert len(replies)==3 and all(r["status"]=="delivered" for r in replies)
+        observe(child,"|1|h")
         first, second = ask(parent), ask(child)
         assert first["request"]==second["request"]
         for vm, pending, answer in [(child,second,"Keep wide"),(parent,first,"Keep compact")]:
@@ -110,6 +121,13 @@ def check_browser(client, session, run):
                 child=resumed
                 assert parent.status()["workspace"]["owner"]=="waiting"
                 assert child.execute("printf sibling").output=="sibling"
+        try:
+            parent.await_decision("pick",timeout=.5)
+        except RuntimeError as error:
+            assert "earlier controller" in str(error)
+        else:
+            raise AssertionError("A historical handback resumed a later control version.")
+        print("PASS: graph clicked and typed into Firefox, then rejected a historical handback after control changed.",flush=True)
         print("PASS: two real Firefox VMs in one chat, graph received PNG tool messages, identical request IDs answered in reverse order, independent sibling command.",flush=True)
     finally:
         # Only fixtures created in this test.
