@@ -276,6 +276,48 @@ def check(lib, browser=False):
         idle()
         print("PASS: invalid existing checkpoint settles failed, disables reuse and retains charged files until End", flush=True)
 
+        # The interrupted attempt has a complete-looking disk. Prevent fallback
+        # to Parked by invalidating only the isolated checkpoint after cloning.
+        target = phase(acquire(), "ready")
+        assert execute(target, "sh", "-c", "echo original > marker && sync")["exit_code"] == 0
+        receipt = rows("SELECT kind,key,version FROM workspace_ready_disk WHERE session=?", target["session"])
+        assert receipt == [("live", "", target["version"])]
+        life(target, "park")
+        parked = phase(target, "parked")
+        assert not (store / target["session"] / "disk").exists()
+        restoring = life(parked, "resume")["workspace"]
+        assert restoring["phase"] == "restoring"
+        pid = worker(target)
+        attempt_key = rows("SELECT attempt FROM workspace_runtime WHERE session=?", target["session"])[0][0]
+        attempt_disk = store / "runtime" / target["session"] / "attempts" / attempt_key / "disk"
+        until(attempt_disk.is_file, bool, seconds=10)
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            assert state(target)["phase"] == "restoring"
+            assert attempt_disk.stat().st_size > 0
+            component = saved(target) / "machine-id"
+            component.chmod(0o600)
+            component.write_bytes(b"invalid-after-clone")
+            lib.stop(crash=True)
+            os.kill(pid, signal.SIGKILL)
+        finally:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        lib.start()
+        lost = phase(target, "lost")
+        assert rows("SELECT kind,key,version FROM workspace_ready_disk WHERE session=?", target["session"]) == receipt
+        assert attempt_disk.is_file() and saved(target).is_dir()
+        error = lib.rpc(None, "recover_review", session=target["session"], version=lost["version"], denied=True)
+        assert "disk that reached Ready is unavailable" in error, error
+        assert not rows("SELECT 1 FROM captured_reviews WHERE session=?", target["session"])
+        assert attempt_disk.is_file() and capacity()["used_vms"] == 0
+        end(lost)
+        idle()
+        assert not attempt_disk.exists()
+        print("PASS: file recovery rejected an actual incomplete restore disk and retained checkpoint until End", flush=True)
+
         if lib.args.deepagents_python:
             subprocess.run([lib.args.deepagents_python, "integrations/langchain/check_parking.py",
                             lib.binary, key, project, "deepagents-parking-chat"],

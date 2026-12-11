@@ -71,11 +71,11 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · Incomplete restore and interrupted file-recovery acceptance · 2026-12-12.
+- Codex · main · Native Library Recover and Save acceptance · 2026-12-12.
 - Codex · main · Combined personal Mac apps, Library, README and skill installer · 2026-12-12 · Public promotion pending.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Native Recover/Save acceptance, clone/mount interruption and actual incomplete-restore-source checks remain open; no public release or owner installation.
+- Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Native Recover/Save acceptance and an in-flight kernel clone interruption remain open; no public release or owner installation.
 
 - Codex · main · Phase 3 completion evidence and remaining journeys · 2026-12-11 · The bounded direct-boot experiment is archived separately. Root IPv4 host-canary, file/environment/share, listed vsock-port and scoped HTTPS checks now pass on the unchanged verified app, with a connected control VM and adversarially reviewed fixture. Prepared Offline also passes. Root clipboard/export/stale-control coverage and the physical native walkthrough remain open. Remaining implementation includes separate retention and reusable templates/profiles. Interrupted-file recovery still has open acceptance cases. Local artifact only; see docs/PHASE-3-COMPLETION.md.
 
@@ -414,7 +414,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
-- `in progress (2026-12-12)` Interrupted restore, clone cleanup, mount interruption and unsupported recovery volumes.
+- `done locally (2026-12-12)` Interrupted restore, clone cleanup, mount interruption and unsupported recovery volumes.
+- `in progress (2026-12-12)` Live and recovered patch Save and Cancel in the integrated Library.
 - `done locally (2026-12-12)` Personal VM recovery dialog, matched-copy preservation and explicit boot after failure.
 - `done locally (2026-12-12)` Retained commands with bounded output pages, reconnectable cursors and ownership checks for CLI, MCP and Deep Agents.
 
@@ -668,6 +669,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, recovery fault coverage** (Codex, app `48a7d82`). All eight lifecycle groups passed, including rejection of a complete-looking disk from a real interrupted restore. The storage fixture passed reconstructed restart states on each side of clone creation, an actual clone permission failure, FAT rejection, an interruption after ext4 mount verification and exact export on a clean retry. Original hashes, no partial review and capacity cleanup passed. The kernel clone call itself was not interrupted.
 
 - **2026-12-12, personal recovery** (Codex, app `48a7d82`). A private Debian fixture exercised two real restore failures. The native alert preserved all eight files on Cancel. Retry after reinstating the complete save restored the same boot and process-only draft. Starting from saved files restored the saved document on a new boot. Resuming a separate clone of the archive brought back the old boot and draft. The combined test also closed Firefox while a terminal finished a build. The test now allows the full networking startup interval. Input was app-targeted automation.
 

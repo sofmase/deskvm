@@ -1,6 +1,7 @@
 """Real interrupted-workspace recovery in an isolated library; never owner VMs."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -9,9 +10,11 @@ from pathlib import Path
 import runpy
 import signal
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import time
+import uuid
 
 profile = runpy.run_path(str(Path(__file__).with_name('profile-workspace-startup.py')))
 Library, until = profile['Library'], profile['until']
@@ -34,6 +37,13 @@ if p.exists() and p.parent.name=='seed' and 'file-recovery' not in p.parts:
  p.write_text(data)
 if p.exists() and 'file-recovery' in p.parts:
  root=next(parent for parent in p.parents if parent.name.startswith('dvm-recover-'))
+ if (root/'interrupt-mount').exists():
+  data=p.read_text()
+  step="project = mount / 'workspace'"
+  if step in data:
+   assert data.count(step)==1
+   # Fail only after the real source mount and its flag checks, before bind.
+   p.write_text(data.replace(step,"raise InterruptedError('QA interrupted after verified source mount')"))
  if (root/'hold-recovery').exists():
   import json,subprocess
   marker=root/'recovery-helper.tmp'
@@ -67,6 +77,110 @@ def worker_pid(lib, session):
     pids=[int(line.strip().split(None,1)[0]) for line in rows if line.strip().split(None,1)[-1]==suffix]
     assert len(pids)==1,pids
     return pids[0]
+
+
+def fat_disk(source, target):
+    """Present the pinned Debian disk's FAT EFI volume as partition 1 of a scratch image."""
+    with source.open('rb') as image:
+        image.seek(512)
+        header = image.read(512)
+        assert header[:8] == b'EFI PART'
+        start, count, size = struct.unpack_from('<QII', header, 72)
+        assert 0 < count <= 1024 and 128 <= size <= 4096
+        image.seek(start * 512)
+        efi = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b').bytes_le
+        entries = [image.read(size) for _ in range(count)]
+        partition, = [entry for entry in entries if entry[:16] == efi]
+        first, last = struct.unpack_from('<QQ', partition, 32)
+        sectors = last - first + 1
+        assert 0 < sectors <= 524288
+        image.seek(first * 512)
+        volume = image.read(sectors * 512)
+        assert len(volume) == sectors * 512 and volume[510:512] == b'\x55\xaa'
+        assert b'FAT' in (volume[54:62] + volume[82:90])
+    mbr = bytearray(512)
+    mbr[450] = 0x0c if b'FAT32' in volume[82:90] else 0x0e
+    struct.pack_into('<II', mbr, 454, 2048, sectors)
+    mbr[510:] = b'\x55\xaa'
+    with target.open('xb') as image:
+        image.write(mbr)
+        image.seek(2048 * 512)
+        image.write(volume)
+
+
+def storage_faults(lib, state, disk, before):
+    session = state['session']
+    store = lib.root / '.workspaces'
+    scratch = store / 'runtime' / session / 'file-recovery'
+    database = store / 'workspaces.sqlite'
+
+    def check_cleanup():
+        until(lambda: retired(lib, session), bool)
+        until(lambda: lib.rpc(None, 'capacity')['used_vms'], lambda n: n == 0)
+        until(lambda: list(scratch.glob('*')), lambda paths: not paths)
+        with sqlite3.connect(database) as db:
+            assert not db.execute('SELECT 1 FROM captured_reviews WHERE session=?', (session,)).fetchall()
+            assert not db.execute("SELECT 1 FROM workspace_storage WHERE session=? AND kind='file_recovery'",
+                                  (session,)).fetchall()
+
+    def reject():
+        result = lib.rpc(None, 'recover_review', session=session, version=state['version'], denied=True)
+        check_cleanup()
+        return result
+
+    # Reproduce the two possible on-disk outcomes at the atomic clone boundary
+    # with the broker stopped. No test switch or artificial delay in the product.
+    lib.stop(crash=True)
+    clonefile = ctypes.CDLL(None, use_errno=True).clonefile
+    clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    clonefile.restype = ctypes.c_int
+    for cloned in (False, True):
+        key = uuid.uuid4().hex
+        with sqlite3.connect(database) as db:
+            db.execute("INSERT INTO workspace_storage(session,kind,key,bytes) VALUES(?,'file_recovery',?,?)",
+                       (session, key, disk.stat().st_size + (7 << 30)))
+        folder = scratch / key
+        folder.mkdir(mode=0o700, parents=True)
+        if cloned:
+            result = clonefile(os.fsencode(disk), os.fsencode(folder / 'source-disk'), 1)
+            assert result == 0, os.strerror(ctypes.get_errno())
+            assert (folder / 'source-disk').stat().st_size == disk.stat().st_size
+    lib.start()
+    check_cleanup()
+    assert sha(disk) == before
+
+    # Force a genuine APFS clone error without altering any original content.
+    mode = disk.stat().st_mode & 0o777
+    try:
+        disk.chmod(0)
+        failure = reject()
+        assert 'private copy-on-write recovery disk' in failure, failure
+    finally:
+        disk.chmod(mode)
+    assert sha(disk) == before
+
+    volume = lib.root / 'unsupported'
+    original = lib.root / 'original'
+    fat_disk(disk, volume)
+    checksum = sha(volume)
+    disk.rename(original)
+    try:
+        volume.rename(disk)
+        failure = reject()
+        assert 'mount' in failure and 'deskvm-recovery-source' in failure, failure
+        assert sha(disk) == checksum
+    finally:
+        original.replace(disk)
+
+    marker = lib.root / 'interrupt-mount'
+    marker.touch()
+    try:
+        failure = reject()
+        assert 'QA interrupted after verified source mount' in failure, failure
+    finally:
+        marker.unlink()
+    assert sha(disk) == before
+    # The caller repeats the whole recovery and export using an unmodified seed.
 
 
 def scenario(lib):
@@ -111,6 +225,8 @@ def scenario(lib):
         kind,source_key=db.execute('SELECT kind,key FROM workspace_ready_disk WHERE session=?',(state['session'],)).fetchone()
     disk=(lib.root/'.workspaces'/state['session']/'disk') if kind=='live' else (lib.root/'.workspaces/runtime'/state['session']/'attempts'/source_key/'disk')
     before=sha(disk)
+    if lib.args.mode=='storage-faults':
+        storage_faults(lib,state,disk,before)
     started=time.monotonic()
     if lib.args.mode in ('unreadable','symlink'):
         error=lib.rpc(None,'recover_review',session=state['session'],version=state['version'],denied=True)
@@ -172,6 +288,7 @@ def scenario(lib):
     error=lib.rpc(None,'export',session=state['session'],version=state['version'],review=capture['review'],path=str(lib.root/'stale.patch'),denied=True)
     assert not (lib.root/'stale.patch').exists()
     return dict(seconds=seconds,changed_files=capture['files'],source=capture['source'],original_unchanged=True,
+                clone_restart_and_error_fat_and_mount_retry='passed' if lib.args.mode=='storage-faults' else 'not_run',
                 startup_marker_unchanged=True,orphan_worker_rejected=True,unknown_preserved=True,
                 export_exact=True,finalize_denied=True,stale_export_denied=True,capacity_released=True,
                 broker_eof_during_preparation='passed' if lib.args.mode=='faults' else 'not_run',
@@ -184,7 +301,7 @@ def main():
     parser.add_argument('--template',type=Path,required=True)
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--report',type=Path,required=True)
-    parser.add_argument('--mode',choices=['basic','resumed','faults','unreadable','symlink','end','revoke','expiry'],default='basic')
+    parser.add_argument('--mode',choices=['basic','resumed','faults','storage-faults','unreadable','symlink','end','revoke','expiry'],default='basic')
     args=parser.parse_args();args.activity_png=None
     report={'status':'failed','mode':args.mode};lib=None;root=None
     try:

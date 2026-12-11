@@ -1,10 +1,10 @@
 # Recovering saved files from an interrupted workspace
 
-The local development implementation adds **Recover saved files…** to an Interrupted row in Activity. It collects a patch for the Mac owner without resuming the interrupted guest or replaying its commands. This is a file-recovery increment; physical native acceptance and the rest of Phase 3 remain open.
+In the Library, open **Agent workspaces**, choose an interrupted run and select **Recover saved files…**. It collects a patch for the Mac owner without resuming the interrupted guest or replaying its commands. This is a file-recovery increment; physical native acceptance and the rest of Phase 3 remain open.
 
 ## Human and harness journey
 
-1. The harness reconnects and sees that the workspace is interrupted. A command with an ambiguous outcome remains `unknown`; retrying its identifier cannot execute it again. The harness can explain the situation in its existing chat and direct the person to Activity.
+1. The harness reconnects and sees that the workspace is interrupted. A command with an ambiguous outcome remains `unknown`; retrying its identifier cannot execute it again. The harness can explain the situation in its existing chat and direct the person to that run in the Library.
 2. The person chooses **Recover saved files…** and confirms the scope. Recovery includes saved project files only. RAM, browser state and unflushed writes are absent.
 3. DeskVM first confirms worker retirement. A surviving original worker or another recovery attempt causes a clear busy response. Recovery uses the same per-library VM/RAM admission as other agent work and respects its queue.
 4. A clean, offline command VM boots without the interrupted disk. After checking its fresh nonce and actual mounted root identity, DeskVM attaches a private copy of the interrupted disk through USB storage. The trusted service mounts its explicit project partition read-only. Journal replay can change only that private copy.
@@ -27,4 +27,8 @@ The seven-scenario real-VM suite covers original-disk recovery; recovery after t
 
 The final export authorization helper is also tested with End, revocation and expiry after a patch has already been staged. A filesystem/journal test covers orphan reservations with missing scratch ancestors. These tests do not substitute for physical native interaction.
 
-Still required: the native Recover confirmation and actual Save accept/cancel walkthrough, controlled interruption during cloning and mounting, incomplete-restore source rejection in a real VM, and unsupported-filesystem behavior. The complete Phase 3 acceptance checklist remains in [PHASE-3-COMPLETION.md](PHASE-3-COMPLETION.md).
+[Park and Resume acceptance](../tools/test_workspace_lifecycle.py) stops an actual restore after its disk appears and invalidates the isolated checkpoint. On restart, the previous Ready receipt still refers to a retired disk. Recovery refuses to substitute the interrupted attempt, creates no review and leaves the files for explicit cleanup.
+
+[Storage fault acceptance](../tools/test-workspace-file-recovery.py) runs with `--mode storage-faults`. It checks restart cleanup with and without a completed APFS clone, a real clone permission error, a FAT EFI volume placed in the first partition and a deliberate interruption after the guest verifies its read-only ext4 mount. All failed attempts release their VM and scratch reservations and create no review. A clean retry exports the exact recovered patch. The clone-boundary states are reconstructed while the broker is stopped. No test interrupts the kernel during the clone syscall.
+
+The integrated Library’s native Recover and Save walkthrough remains a separate check. [Full acceptance checklist](PHASE-3-COMPLETION.md)
