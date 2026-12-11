@@ -104,6 +104,9 @@ codesign --display --xml --entitlements - "$app" > "$scratch/entitlements.plist"
 entitlement=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.virtualization' "$scratch/entitlements.plist")
 [ "$entitlement" = true ] || fail 'The app lacks the virtualization entitlement.'
 DESKVM_ROOT="$scratch/vms" "$app/Contents/MacOS/deskvm" list
+DESKVM_ROOT="$scratch/vms" "$app/Contents/MacOS/deskvm" skill install --dir "$scratch/skills"
+cmp "$app/Contents/Resources/skills/deskvm/SKILL.md" "$scratch/skills/deskvm/SKILL.md" ||
+  fail 'The packaged agent skill differs from the installed copy.'
 hdiutil detach "$mountpoint"
 mounted=0
 
