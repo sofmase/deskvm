@@ -422,6 +422,7 @@ impl Worker {
 }
 
 fn worker(id: &str) -> Result<()> {
+    let mut timing = super::startup::Trace::new();
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid workspace reference.".into());
     }
@@ -483,10 +484,14 @@ fn worker(id: &str) -> Result<()> {
         // Fresh launch is exclusive and must never overwrite an existing VM.
         let _launch = OpenOptions::new().create_new(true).write(true).mode(0o600)
             .open(dir.join("launched")).map_err(|e| format!("Workspace cannot be launched: {e}"))?;
-        let mac = super::prepare(&dir, baseline, &session.policy, session.profile == "approved_https")?;
+        let mac = super::prepare_traced(
+            &dir, baseline, &session.policy, session.profile == "approved_https",
+            |phase| timing.mark(phase),
+        )?;
         let machine = Machine::boot(&dir, &mac, &session.policy)?;
         (machine, dir, mac)
     };
+    timing.mark(if restoring { "vm_restored_paused" } else { "vm_started" });
     if super::INTERRUPTED.load(Ordering::Acquire) {
         return Err("The workspace library disconnected during preparation.".into());
     }
@@ -499,6 +504,7 @@ fn worker(id: &str) -> Result<()> {
         None
     };
     if restoring { machine.resume()?; }
+    timing.mark("endpoints_installed");
     let probe = if baseline.is_some() {
         b"/usr/bin/test\0-f\0/run/deskvm-import-ready".to_vec()
     } else {
@@ -515,6 +521,8 @@ fn worker(id: &str) -> Result<()> {
         ));
     }
     let mut output = io::stdout().lock();
+    timing.mark("guest_command_ready");
+    timing.finish(&dir);
     send(&mut output, &json!({"ready":true,"park_error":machine.park_error}))?;
     loop {
         match rx.try_recv() {

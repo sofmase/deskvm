@@ -4,6 +4,7 @@ mod checkpoint;
 mod guest_io;
 use guest_io::{exchange, Admission};
 mod policy;
+mod startup;
 pub(super) mod projects;
 pub(crate) use policy::WorkspacePolicy;
 use sessions::disposable;
@@ -636,6 +637,16 @@ fn prepare(
     policy: &WorkspacePolicy,
     outbound: bool,
 ) -> Result<String, String> {
+    prepare_traced(dir, baseline, policy, outbound, |_| {})
+}
+
+fn prepare_traced(
+    dir: &Path,
+    baseline: Option<&str>,
+    policy: &WorkspacePolicy,
+    outbound: bool,
+    mut mark: impl FnMut(&'static str),
+) -> Result<String, String> {
     let root = vms_root();
     let (image, size, sha) = if policy.browser {
         (
@@ -650,6 +661,7 @@ fn prepare(
             debian::command_image_sha256(),
         )
     };
+    mark("image_available");
     template_disk::create_pinned(
         &image,
         &root.join(".cache/template-disks-v1"),
@@ -657,9 +669,12 @@ fn prepare(
         size,
         sha,
     )?;
+    mark("disk_cloned");
     create_platform_identity(dir)?;
     let mac = random_mac();
+    mark("identity_created");
     seed(dir, &mac, baseline, policy, outbound)?;
+    mark("seed_created");
     Ok(mac)
 }
 

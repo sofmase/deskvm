@@ -88,6 +88,15 @@ that identifier. Treat memory forks as an experiment until independent guest ide
 entropy, reconnects and window readiness pass. Measure from the tool request to its first
 useful result, including preparation and policy activation.
 
+The retained-worker startup profiler now separates image preparation, disk cloning,
+VZ startup and restricted guest readiness, alongside the external useful-output and
+Firefox-click endpoints. A five-launch diagnostic per kind found subsequent medians
+of 3.34 s for commands and 6.56 s for Firefox, with no failed trials. Cached cloning
+took milliseconds. These small samples do not replace the larger benchmarks above.
+The next bounded experiment prepares a pristine OS disk with static guest services;
+per-launch policy, project import, fresh identity and same-VM Park/Resume remain
+required. See [startup profiling and experiment gates](docs/STARTUP-PROFILING.md).
+
 ### Features, by value
 1. **An existing harness uses DeskVM as a tool.** The harness keeps its conversation and model
    credentials. For a one-shot task it calls `run_in_vm(["uname", "-sm"])`. The CLI primitive

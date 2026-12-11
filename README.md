@@ -334,6 +334,10 @@ separate from its VM/RAM limits. A crash after successful resume never restores 
 consumed save and silently rolls back later work. [Journeys, failure behavior and
 API contract](docs/WORKSPACE-PARKING.md).
 
+For startup measurements, the opt-in [workspace profiler](docs/STARTUP-PROFILING.md)
+records host phases and verifies useful command output or a real Firefox click in
+isolated test libraries. It does not prewarm VMs or change normal startup behavior.
+
 
 ### Open a retained run from its chat
 
