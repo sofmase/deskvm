@@ -107,6 +107,7 @@ name = "deskvm"
 version = "0.1.1"
 dependencies = [
  "block2",
+ "crc32fast",
  "dispatch2",
  "flate2",
  "getrandom",

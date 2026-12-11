@@ -1,0 +1,20 @@
+[Unit]
+Description=Static preview of the selected workspace
+
+[Service]
+User=deskvm-runner
+Group=deskvm-runner
+ExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/browser-preview.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+TasksMax=32
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

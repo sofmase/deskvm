@@ -37,7 +37,7 @@ fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
+    json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
 const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
@@ -483,7 +483,7 @@ impl Journal {
                     } else {
                         "returned"
                     },
-                    &json!({"request":s.pending,"note":note}),
+                    &json!({"request":s.pending,"note":note,"version":version+1}),
                 )?;
             }
             _ => return Err("This transfer is unavailable in the current state.".into()),

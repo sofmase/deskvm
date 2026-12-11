@@ -126,7 +126,7 @@ def scenario(lib):
     assert chosen["stdout"] == "private-text"
     assert "private-text" not in json.dumps(rpc(key,"reconnect",**scope))
     control = human("return",control["version"],note="Use compact")
-    assert rpc(key,"reconnect",**scope)["events"][-1]["data"] == {"request":"layout","note":"Use compact"}
+    assert rpc(key,"reconnect",**scope)["events"][-1]["data"] == {"request":"layout","note":"Use compact","version":control["version"]}
     assert "Use compact" not in json.dumps(rpc(key,"reconnect",**other_scope))
     assert agent("verify",["cat","layout"],control["version"])["stdout"] == "compact\n"
 
@@ -186,6 +186,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",type=Path,required=True)
     parser.add_argument("--template",type=Path,required=True)
+    parser.add_argument("--browser-png",type=Path)
+    parser.add_argument("--browser-only",action="store_true")
+    parser.add_argument("--browser-pack",type=Path)
+    parser.add_argument("--desktop-template",type=Path)
     parser.add_argument("--network-only",action="store_true")
     parser.add_argument("--projects-only",action="store_true")
     parser.add_argument("--activity-png",type=Path)
@@ -195,7 +199,10 @@ if __name__ == "__main__":
         library = Library(options,Path(directory))
         try:
             library.start()
-            if options.network_only:
+            if options.browser_only:
+                from check_workspace_browser import check
+                check(library,until)
+            elif options.network_only:
                 from check_workspace_network import check
                 check(library)
             elif options.projects_only:

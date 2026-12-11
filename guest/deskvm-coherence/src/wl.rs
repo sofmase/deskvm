@@ -59,6 +59,7 @@ use screencast::zkde_screencast_stream_unstable_v1::{self, ZkdeScreencastStreamU
 use screencast::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
 pub enum Cmd {
+    Barrier(crate::workspace::Barrier),
     Stream { id: u32, uuid: String },
     Unstream { id: u32 },
     Motion { x: f64, y: f64 },
@@ -94,7 +95,7 @@ pub struct Caps {
     pub data_control: &'static str,
 }
 
-pub fn start(ev: Sender<Ev>) -> Result<(Wl, Caps), String> {
+pub fn start(ev: Sender<Ev>, clipboard: bool) -> Result<(Wl, Caps), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("Wayland: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("Wayland registry: {e}"))?;
     let qh = queue.handle();
@@ -105,9 +106,9 @@ pub fn start(ev: Sender<Ev>) -> Result<(Wl, Caps), String> {
     let screencast: Option<ZkdeScreencastUnstableV1> = globals.bind(&qh, 1..=sc_max, ()).ok();
     let fake: Option<OrgKdeKwinFakeInput> = globals.bind(&qh, 4..=fi_max, ()).ok();
     let seat: Option<WlSeat> = globals.bind(&qh, 1..=8, ()).ok();
-    let ext: Option<ext_dc::manager::ExtDataControlManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let ext: Option<ext_dc::manager::ExtDataControlManagerV1> = clipboard.then(||globals.bind(&qh, 1..=1, ()).ok()).flatten();
     let wlr: Option<wlr_dc::manager::ZwlrDataControlManagerV1> =
-        if ext.is_none() { globals.bind(&qh, 1..=2, ()).ok() } else { None };
+        if clipboard && ext.is_none() { globals.bind(&qh, 1..=2, ()).ok() } else { None };
     if let Some(f) = &fake {
         f.authenticate("deskvm-coherence".into(), "Mac keyboard and mouse for deskvm Apps mode".into());
     }
@@ -196,7 +197,12 @@ fn run(
             }
         }
         while let Ok(c) = rx.try_recv() {
-            st.command(c, &qh);
+            if let Cmd::Barrier(barrier) = c {
+                queue.roundtrip(st).map_err(|e|e.to_string())?;
+                let _ = st.ev.send(Ev::WorkspaceSynced(barrier));
+            } else {
+                st.command(c, &qh);
+            }
         }
     }
 }
@@ -227,6 +233,7 @@ impl State {
             }
         }
         match c {
+            Cmd::Barrier(_) => unreachable!("barriers are handled by the Wayland queue"),
             Cmd::Stream { id, uuid } => {
                 let Some(sc) = &self.screencast else {
                     let _ = self.ev.send(Ev::StreamGone { id, why: "no screencast protocol".into() });

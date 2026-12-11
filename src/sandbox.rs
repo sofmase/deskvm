@@ -1,4 +1,5 @@
 //! Offline Debian VM execution shared by disposable commands and retained workspaces.
+mod browser;
 mod policy;
 pub(super) mod projects;
 use policy::WorkspacePolicy;
@@ -94,8 +95,15 @@ fn seed(
             .map_err(|e| e.to_string())?;
     }
     let mut data = String::from(
-        "#cloud-config\nusers:\n  - name: deskvm-runner\n    lock_passwd: true\n    shell: /bin/sh\nssh_pwauth: false\ndisable_root: true\nwrite_files:\n",
+        "#cloud-config\nusers:\n  - name: deskvm-runner\n    lock_passwd: true\n    shell: /bin/sh\n",
     );
+    if policy.browser {
+        data.push_str("  - name: deskvm-screen\n    lock_passwd: true\n    shell: /bin/sh\n");
+    }
+    data.push_str("ssh_pwauth: false\ndisable_root: true\nwrite_files:\n");
+    if policy.browser {
+        browser::write_seed(&seed, &mut data)?;
+    }
     for (file, contents) in [
         (
             "/usr/local/lib/deskvm/import_project.py",
@@ -165,6 +173,9 @@ fn seed(
     if outbound {
         data.push_str("  - [systemctl, enable, --now, deskvm-https.socket]\n");
     }
+    if policy.browser {
+        data.push_str("  - [/usr/local/lib/deskvm/browser-provision]\n");
+    }
     let instance = getrandom::u64().map_err(|e| e.to_string())?;
     for (file, body) in [
         ("user-data", data),
@@ -225,6 +236,23 @@ fn configuration(
         conf.setNetworkDevices(&NSArray::from_slice(&[
             &*net as &VZNetworkDeviceConfiguration
         ]));
+        if policy.browser {
+            let gpu = VZVirtioGraphicsDeviceConfiguration::new();
+            let scanout =
+                VZVirtioGraphicsScanoutConfiguration::initWithWidthInPixels_heightInPixels(
+                    VZVirtioGraphicsScanoutConfiguration::alloc(),
+                    1024,
+                    768,
+                );
+            gpu.setScanouts(&NSArray::from_slice(&[&*scanout]));
+            conf.setGraphicsDevices(&NSArray::from_slice(&[
+                &*gpu as &VZGraphicsDeviceConfiguration
+            ]));
+            let keyboard = VZUSBKeyboardConfiguration::new();
+            conf.setKeyboards(&NSArray::from_slice(&[
+                &*keyboard as &VZKeyboardConfiguration
+            ]));
+        }
         let vsock = VZVirtioSocketDeviceConfiguration::new();
         conf.setSocketDevices(&NSArray::from_slice(&[
             &*vsock as &VZSocketDeviceConfiguration
@@ -550,13 +578,25 @@ fn prepare(
     outbound: bool,
 ) -> Result<String, String> {
     let root = vms_root();
-    let image = debian::fetch_command_image(|m| eprintln!("{m}"))?;
+    let (image, size, sha) = if policy.browser {
+        (
+            debian::fetch_image(|m| eprintln!("{m}"))?,
+            10 << 30,
+            debian::desktop_image_sha256(),
+        )
+    } else {
+        (
+            debian::fetch_command_image(|m| eprintln!("{m}"))?,
+            6 << 30,
+            debian::command_image_sha256(),
+        )
+    };
     template_disk::create_pinned(
         &image,
         &root.join(".cache/template-disks-v1"),
         &dir.join("disk"),
-        6 << 30,
-        debian::command_image_sha256(),
+        size,
+        sha,
     )?;
     create_platform_identity(dir)?;
     let mac = random_mac();

@@ -124,6 +124,7 @@ class DeskVMSandbox(BaseSandbox):
         self.client = client
         self._scope = {k: workspace[k] for k in ("session", "run")}
         self.profile = workspace.get("profile","offline")
+        self.browser_enabled = bool(workspace.get("policy", {}).get("browser"))
         self._version = workspace["version"]
         self._default_timeout=min(60,workspace.get("policy",{}).get("max_command_seconds",60))
 
@@ -200,6 +201,36 @@ class DeskVMSandbox(BaseSandbox):
 
         return [request_https_access, fetch_approved_text]
 
+    def browser_tools(self):
+        """Expose only this workspace's managed Firefox window to the harness."""
+        if not self.browser_enabled:
+            return []
+
+        @tool
+        def observe_window() -> list:
+            """See the current Firefox window. Use its window ID and logical dimensions for input."""
+            view = self.client.call("window_observe", **self._scope, version=self._version,
+                                    image=True)
+            pixels = view.pop("png")
+            return [{"type": "text", "text": json.dumps(view)},
+                    {"type": "image", "base64": pixels, "mime_type": "image/png"}]
+
+        def send_input(window, event):
+            return self.client.call("window_input", **self._scope, version=self._version,
+                                    operation=operation_id(), window=window, event=event)
+
+        @tool
+        def click_window(window: int, x: float, y: float) -> dict:
+            """Click at x and y measured from the upper-left corner of the observed window."""
+            return send_input(window, dict(type="click", x=x, y=y))
+
+        @tool
+        def key_window(window: int, code: int, pressed: bool) -> dict:
+            """Press or release a Linux evdev key in the observed window. Send both events."""
+            return send_input(window, dict(type="key", code=code, pressed=pressed))
+
+        return [observe_window, click_window, key_window]
+
     def release(self):
         return self.client.call("release", **self._scope, version=self._version)
 
@@ -215,7 +246,9 @@ class DeskVMSandbox(BaseSandbox):
             for event in events:
                 after = event["seq"]
                 if event["kind"] in ("returned","declined") and event["data"]["request"] == request_id:
-                    return self.resume(), event
+                    if state["owner"] != "agent" or event["data"].get("version") != state["version"]:
+                        raise RuntimeError("This decision belongs to an earlier controller. Reconnect to the current run.")
+                    return DeskVMSandbox(self.client, state), event
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("The human decision is still pending.")

@@ -30,7 +30,7 @@ pub struct Out {
 pub enum Event {
     Connected { gen: u64, tx: mpsc::Sender<Out> },
     Disconnected { gen: u64 },
-    Msg(HostMsg),
+    Msg { gen:u64, msg:HostMsg },
     FrameWritten { gen: u64, id: u32 },
 }
 
@@ -137,7 +137,7 @@ fn conn_loop(target: Target, events: LoopSender) {
         loop {
             match proto::read_msg(&mut reader) {
                 Ok(m) => {
-                    if events.send(Ev::Host(Event::Msg(m))).is_err() {
+                    if events.send(Ev::Host(Event::Msg { gen, msg:m })).is_err() {
                         return;
                     }
                 }

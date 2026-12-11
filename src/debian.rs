@@ -191,6 +191,8 @@ pub(crate) fn fetch_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {
     fetch(&DESKTOP, progress)
 }
 
+pub(crate) fn desktop_image_sha256()->&'static str { DESKTOP.sha256 }
+
 pub(crate) fn command_image_sha256()->&'static str { COMMAND_LINE.sha256 }
 
 pub(crate) fn fetch_command_image(progress: impl Fn(&str)) -> Result<PathBuf, String> {

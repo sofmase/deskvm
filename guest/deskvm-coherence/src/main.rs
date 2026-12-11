@@ -14,6 +14,7 @@ mod pw;
 mod shot;
 mod transport;
 mod wl;
+mod workspace;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -28,6 +29,7 @@ use transport::{Out, Target};
 
 pub enum Ev {
     Host(transport::Event),
+    WorkspaceSynced(workspace::Barrier),
     Kwin(String),
     KwinPolled,
     StreamNode { id: u32, node: u32 },
@@ -222,6 +224,7 @@ struct Held {
 }
 
 struct App {
+    workspace: Option<workspace::Workspace>,
     kwin: kwin::Kwin,
     wl: wl::Wl,
     pw: pw::Pw,
@@ -260,6 +263,7 @@ struct App {
 fn main() {
     let mut target = Target::Vsock { cid: 2, port: 7100 };
     let mut verbose = false;
+    let mut managed = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -268,6 +272,7 @@ fn main() {
                 let p = args.next().and_then(|p| p.parse().ok()).unwrap_or_else(|| usage());
                 target = Target::Vsock { cid: 2, port: p };
             }
+            "--workspace" => managed = true,
             "--verbose" | "-v" => verbose = true,
             _ => usage(),
         }
@@ -284,7 +289,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let (wl, caps) = match wl::start(tx.clone()) {
+    let (wl, caps) = match wl::start(tx.clone(), !managed) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("deskvm-coherence: {e}");
@@ -302,6 +307,10 @@ fn main() {
             std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
         );
     }
+    if managed && (!caps.fake_input || !caps.screencast) {
+        eprintln!("deskvm-coherence: missing managed window capabilities");
+        std::process::exit(1);
+    }
     let pw = match pw::start(tx.clone(), verbose) {
         Ok(p) => p,
         Err(e) => {
@@ -310,6 +319,7 @@ fn main() {
         }
     };
     let mut app = App {
+        workspace: managed.then(workspace::Workspace::default),
         kwin,
         wl,
         pw,
@@ -420,6 +430,7 @@ impl App {
     fn on_event(&mut self, ev: Ev) {
         match ev {
             Ev::Host(h) => self.on_host(h),
+            Ev::WorkspaceSynced(barrier) => self.workspace_synced(barrier),
             Ev::Kwin(json) => self.on_kwin(&json),
             Ev::KwinPolled => self.last_poll = Instant::now(),
             Ev::StreamNode { id, node } => {
@@ -533,6 +544,7 @@ impl App {
                 }
             }
             Ev::GuestClipboard(text) => {
+                if self.workspace.is_some() { return; }
                 if self.last_clip.as_deref() == Some(text.as_str()) {
                     return;
                 }
@@ -648,10 +660,10 @@ impl App {
                 self.hello = false;
             }
             Event::Disconnected { gen } => {
-                if self.host.as_ref().map(|h| h.0) == Some(gen) {
-                    self.host = None;
-                    self.hello = false;
-                }
+                if self.host.as_ref().map(|h| h.0) != Some(gen) { return; }
+                self.host = None;
+                self.hello = false;
+                if let Some(w) = self.workspace.as_mut() { w.disconnect(); }
                 self.set_apps(false, false);
                 self.release_all();
             }
@@ -664,12 +676,15 @@ impl App {
                 }
                 self.flush(id);
             }
-            Event::Msg(m) => self.on_msg(m),
+            Event::Msg { gen, msg } => {
+                if self.host.as_ref().map(|h|h.0) == Some(gen) { self.on_msg(msg); }
+            }
         }
     }
 
     fn on_msg(&mut self, m: HostMsg) {
-        if self.verbose && !matches!(m, HostMsg::PointerMove { .. }) {
+        if self.workspace.is_some() && !matches!(&m, HostMsg::Hello { .. } | HostMsg::SetMode { .. } | HostMsg::Workspace(_)) { return; }
+        if self.verbose && !matches!(m, HostMsg::PointerMove { .. } | HostMsg::Workspace(_)) {
             match &m {
                 HostMsg::Clipboard { text } => eprintln!("deskvm-coherence: host Clipboard ({} bytes)", text.len()),
                 m => eprintln!("deskvm-coherence: host {m:?}"),
@@ -684,7 +699,13 @@ impl App {
                 self.hello = true;
                 self.last_cursor = 0; // a new host has no cursor yet
             }
-            HostMsg::SetMode { apps } => self.set_apps(apps, true),
+            HostMsg::Workspace(request) => self.workspace_request(request),
+            HostMsg::SetMode { apps } => {
+                if !apps {
+                    if let Some(w) = self.workspace.as_mut() { w.disconnect(); }
+                }
+                self.set_apps(apps, true);
+            }
             HostMsg::Clipboard { text } => {
                 if self.last_clip.as_deref() != Some(text.as_str()) {
                     self.last_clip = Some(text.clone());

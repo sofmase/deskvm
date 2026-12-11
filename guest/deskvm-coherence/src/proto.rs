@@ -17,6 +17,7 @@ pub const T_CLIPBOARD: u16 = 9;
 pub const T_CURSOR_IMAGE: u16 = 10;
 pub const T_WINDOW_SIZE: u16 = 11;
 pub const T_WINDOW_MINIMIZE: u16 = 12;
+pub const T_WORKSPACE_REPLY: u16 = 13;
 
 /// WindowNew kinds.
 pub const KIND_NORMAL: u32 = 0;
@@ -26,6 +27,7 @@ pub const KIND_POPUP: u32 = 2;
 /// A message from the host.
 #[derive(Debug, Clone)]
 pub enum HostMsg {
+    Workspace(super::workspace::Request),
     Hello { version: u32, scale: u32 },
     Configure { id: u32, w: i32, h: i32 },
     CloseRequest { id: u32 },
@@ -89,6 +91,7 @@ pub fn read_msg(r: &mut impl Read) -> io::Result<HostMsg> {
         109 => HostMsg::PointerLeave { id: p.u32().ok_or_else(bad)? },
         110 => HostMsg::SetMode { apps: p.u32().ok_or_else(bad)? != 0 },
         111 => HostMsg::Clipboard { text: p.str().ok_or_else(bad)? },
+        112 if p.b.len() <= 4096 => HostMsg::Workspace(serde_json::from_slice(p.b).map_err(|_| bad())?),
         _ => HostMsg::Unknown { ty },
     };
     Ok(m)

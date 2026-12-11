@@ -295,7 +295,11 @@ Acquire with `profile="approved_https"` and register `tools=[workspace.human_hel
 
 The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS answers on the Mac, asks the proxy for a single numeric address, and verifies TLS for the approved hostname. It rejects local destinations, redirects and responses over 4 MiB. An owner can supply a public PEM root certificate in `outbound.trusted_ca` for the chosen route. The guest gets a scoped `deskvm-get` helper. General network access, credentials and browser traffic require separate integrations. A grant expires within 300 seconds and belongs to a single VM, control version and command. If an active grant is revoked, the transfer stops. A request already received by a remote service can have effects there.
 
-Command-level handoff is available. Graphical handoff of the same guest window still requires its own release test.
+### Share a local Firefox preview with the harness
+
+Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v1.tar`. DeskVM verifies the pack and pinned Debian desktop image. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Command-only and personal VMs use their usual startup paths.
+
+Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Workspace Activity**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in Activity to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
 
 ## Status
 

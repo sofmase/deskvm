@@ -9,6 +9,7 @@ pub(crate) struct WorkspacePolicy {
     pub max_command_seconds: u32,
     pub max_ttl_seconds: u32,
     pub read_only: bool,
+    pub browser: bool,
     pub outbound: Option<Outbound>,
 }
 impl Default for WorkspacePolicy {
@@ -19,6 +20,7 @@ impl Default for WorkspacePolicy {
             max_command_seconds: 600,
             max_ttl_seconds: 86400,
             read_only: false,
+            browser: false,
             outbound: None,
         }
     }

@@ -67,6 +67,7 @@ struct Pane {
 
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
+    workspace_browsers:RefCell<HashMap<String,BrowserPanel>>,
     window: OnceCell<Retained<NSWindow>>,
     sidebar: OnceCell<Retained<FlippedView>>,
     detail: OnceCell<Retained<FlippedView>>,
@@ -747,6 +748,7 @@ impl Manager {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
+            workspace_browsers:RefCell::default(),
             window: OnceCell::new(),
             sidebar: OnceCell::new(),
             detail: OnceCell::new(),
@@ -2855,6 +2857,7 @@ impl Manager {
     pub(crate) fn tick(&self) {
         apps::clipboard::tick();
         self.refresh_activity();
+        self.refresh_workspace_browsers();
         let t = self.ivars().ticks.get() + 1;
         self.ivars().ticks.set(t);
         // Drop VMs whose window is closed and that are stopped, so new settings apply next start.
@@ -3445,6 +3448,14 @@ impl Manager {
                 }
             }
             "activity" => {
+                if !name.is_empty(){
+                    let id=name.as_str();
+                    if parts.next().is_some() || !sessions::activity().is_ok_and(|rows|rows.iter().any(|s|s.session==id && s.phase=="ready" && s.policy.browser)){
+                        return "Managed browser unavailable.\n".into();
+                    }
+                    self.open_workspace_browser(id);
+                    return "ok\n".into();
+                }
                 self.show_activity();
                 "ok\n".into()
             }
@@ -3455,6 +3466,11 @@ impl Manager {
                 }
                 if let Some(view) = self.ivars().activity.borrow().as_ref().filter(|p|p.window.isVisible()).and_then(|p|p.window.contentView()) {
                     shots.push((vms_root().join(".snap-activity.png"), view));
+                }
+                for (id,p) in self.ivars().workspace_browsers.borrow().iter(){
+                    if p.window.isVisible() && p.sequence.is_some() && let Some(view)=p.window.contentView(){
+                        shots.push((vms_root().join(format!(".snap-workspace-{id}.png")),view));
+                    }
                 }
                 // The detail pane on its own: the window snapshot can miss scroll-view content.
                 if let Some(v) = self.ivars().pane_view.get() {
@@ -3582,3 +3598,4 @@ fn strip_ansi(s: &str) -> String {
 fn _unused(_: Duration) {}
 
 include!("workspace_activity.rs");
+include!("workspace_browser.rs");

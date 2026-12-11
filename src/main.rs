@@ -505,12 +505,7 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
 {session_loop}  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
   - path: /etc/xdg/menus/applications.menu
     content: |
-      <Menu>
-        <Name>Applications</Name>
-        <DefaultAppDirs/>
-        <Include><All/></Include>
-      </Menu>
-"#, greetd = indent(&debian::greetd_config(user)), loop_path = debian::SESSION_LOOP_PATH,
+{menu}"#, menu = indent(include_str!("../guest/deskvm-coherence/applications.menu")), greetd = indent(&debian::greetd_config(user)), loop_path = debian::SESSION_LOOP_PATH,
             session_loop = indent(debian::SESSION_LOOP))
     } else {
         format!("  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\

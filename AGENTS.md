@@ -73,7 +73,7 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
-- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Same-window graphical handoff remains.
+- Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Implementing same-window graphical handoff and input fencing for managed workspaces.
 
 ### Owner decisions
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -411,7 +411,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `in progress (2026-12-11)` **Agent sandboxes** (owner asked to develop it): fork from saved
   memory, Sandbox switch (Mac localhost, two-way clipboard, read-write shares), vsock exec/files
   API + MCP server, `deskvm agent`, domain allowlist, secrets via the network layer. Plan and
-  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Reviewed project baselines, independent copies and patch export verified. Activity authorizes one named HTTPS read. Next: same-window graphical transfer.
+  order in ROADMAP.md "Phase 3". The first local harness can run a command in a disposable offline VM. Retained sessions now support pairing, Activity and fenced command handoff. Reviewed project baselines, independent copies and patch export verified. Activity authorizes one named HTTPS read. The managed Firefox bridge and authenticated broker now preserve one window across handoffs. Native Activity rendering and two runs in one chat have been exercised. Physical input and repeated graphical performance trials remain.
 - `done (2026-12-10)` **Status menu = programs + per-VM Controls; Debian downloaded on first
   Quick Launch**: the "VM Controls…" popover duplicated the menu, so it is gone (see the log).
 - `done (2026-12-10)` **Craterline combat feedback**: keep weapon briefings, shot results and
@@ -569,6 +569,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Managed Firefox for an external harness.** An opt-in offline runtime and dedicated screen account expose one Firefox window over vsock. The input endpoint fences controller changes in KWin. A real guest and paired broker rejected stale input and private observations and preserved the page. Two Firefox VMs shared one chat, returned answers in reverse order and produced Deep Agents PNG messages. Native viewer rendering was inspected. The owner API drove the test input. Physical keyboard, mouse and Activity buttons remain a separate acceptance pass.
+
 - **Activity approval identity after a refresh.** A refreshed list retires all button identifiers from the previous render. A delayed action can no longer select a different workspace or grant after a row is replaced. A regression exercises an old and new approval in the same row.
 - **MCP process lifetime and launch timings** (`7e5a27a`). Closing the MCP server's lifetime pipe stops the disposable VM even if the server is killed. The official MCP client exercised cancellation and a separate server-crash fixture verified disk cleanup. On the outbound-capable build, all 41 offline benchmark rounds completed on the M5. One cached project's p95 was 3.49 s, and both projects in a concurrent pair reached useful output by 3.96 s p95. Browser readiness remains open.
 - **Disposable VM tool for MCP harnesses** (`6c5e676`). The official MCP Python 1.30.0 client discovered the tool over stdio, ran two independent Debian guests, distinguished guest exit 125 from host timeout, and canceled another call by protocol request ID. The canceled VM's disk was removed. The adapter requires only the MCP SDK and a configured DeskVM binary. Retained-session operations use the paired Deep Agents backend.

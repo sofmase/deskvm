@@ -1251,7 +1251,7 @@ fn vm_log_name(vm: &str, msg: &str) {
 }
 
 /// Mac virtual key code → Linux evdev key code. ⌘/⌃ are mapped in `modifiers`, not here.
-fn evdev_key(kc: u16) -> Option<u32> {
+pub(crate) fn evdev_key(kc: u16) -> Option<u32> {
     Some(match kc {
         0x00 => 30, 0x01 => 31, 0x02 => 32, 0x03 => 33, 0x04 => 35, 0x05 => 34, 0x06 => 44,
         0x07 => 45, 0x08 => 46, 0x09 => 47, 0x0A => 86, 0x0B => 48, 0x0C => 16, 0x0D => 17,

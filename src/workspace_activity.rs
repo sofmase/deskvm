@@ -295,6 +295,9 @@ impl Manager {
                         _ => {}
                     }
                 }
+                if s.policy.browser {
+                    button("Open Firefox", "browser", 105.0, true);
+                }
                 if s.owner == "human" {
                     button("Run command…", "exec", 126.0, s.active.is_none());
                     button("Review patch…", "review", 116.0, s.active.is_none());
@@ -339,6 +342,19 @@ impl Manager {
         let Some((session, version, action, network_request)) = target else {
             return;
         };
+        if action == "browser" {
+            if sessions::activity().is_ok_and(|rows| {
+                rows.iter().any(|s| {
+                    s.session == session
+                        && s.version == version
+                        && s.phase == "ready"
+                        && s.policy.browser
+                })
+            }) {
+                self.open_workspace_browser(&session);
+            }
+            return;
+        }
         let max_seconds = sessions::activity()
             .ok()
             .and_then(|all| all.into_iter().find(|s| s.session == session))

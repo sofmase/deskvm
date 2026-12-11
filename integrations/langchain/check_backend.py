@@ -46,6 +46,76 @@ def check_network(client, session, run):
     print("PASS: external Deep Agents graph yielded for a Mac HTTPS approval and read the approved response in the same VM.")
 
 
+def check_browser(client, session, run):
+    """Exercise actual graph tool messages against two Firefox VMs in one conversation."""
+    import base64
+    from deskvm_backend import DeskVMSandbox
+    current = client.call("reconnect", session=session, run=run)["workspace"]
+    parent = DeskVMSandbox(client, current)
+    child = parent.fork_baseline(client.conversation, "same-chat-copy", ttl_seconds=240)
+
+    def observe(vm, expected):
+        # The first Firefox frame can be visible before the project page finishes loading.
+        import time
+        deadline=time.monotonic()+15
+        while True:
+            view=vm.client.call("window_observe",**vm._scope,version=vm._version,image=False)
+            if expected in view["title"]:
+                break
+            if time.monotonic()>=deadline:
+                raise AssertionError(("project preview not loaded",view["title"],expected))
+            time.sleep(.1)
+        call = AIMessage(content="", tool_calls=[dict(name="observe_window", args={},
+                         id="see-"+uuid.uuid4().hex, type="tool_call")])
+        graph = create_deep_agent(model=ScriptedModel(responses=[call, AIMessage(content="Observed")]),
+                                  backend=vm, middleware=[DeskVMToolCalls()],
+                                  tools=vm.browser_tools(), subagents=[])
+        out = graph.invoke({"messages":[("user","Inspect my Linux preview.")]})["messages"][-2]
+        assert isinstance(out, ToolMessage) and isinstance(out.content,list), out.name
+        view = json.loads(out.content[0]["text"])
+        picture = out.content[1]
+        assert expected in view["title"] and picture["mime_type"]=="image/png"
+        assert base64.b64decode(picture["base64"],validate=True).startswith(b"\x89PNG")
+        return view
+
+    def call_owner(vm, action, **fields):
+        payload = dict(action=action,session=vm.id,**fields)
+        r = subprocess.run([client.binary,"workspace","owner"], input=json.dumps(payload),
+                           capture_output=True,text=True,check=True)
+        return json.loads(r.stdout)["result"]
+
+    def ask(vm):
+        # Identical tool call IDs and questions in the same chat must be scoped to their runs.
+        call = AIMessage(content="",tool_calls=[dict(name="ask_human",args={"question":"Keep this layout?"},
+                         id="confirm-layout",type="tool_call")])
+        graph = create_deep_agent(model=ScriptedModel(responses=[call]),backend=vm,
+                                  middleware=[DeskVMToolCalls()],tools=[vm.human_help_tool()],subagents=[])
+        out = graph.invoke({"messages":[("user","Ask me to choose.")]})["messages"][-1]
+        return json.loads(out.content)
+
+    try:
+        a=observe(parent,"|3|h")
+        b=observe(child,"|0|")
+        assert a["title"].split("|")[0]!=b["title"].split("|")[0] and parent.id!=child.id
+        first, second = ask(parent), ask(child)
+        assert first["request"]==second["request"]
+        for vm, pending, answer in [(child,second,"Keep wide"),(parent,first,"Keep compact")]:
+            held=call_owner(vm,"take",version=pending["version"])
+            call_owner(vm,"return",version=held["version"],note=answer)
+            resumed,event=vm.await_decision(pending["request"],timeout=3)
+            assert event["data"]["note"]==answer
+            history=vm.status()["events"]
+            assert [e["data"]["note"] for e in history if e["kind"]=="returned"][-1]==answer
+            if vm is child:
+                child=resumed
+                assert parent.status()["workspace"]["owner"]=="waiting"
+                assert child.execute("printf sibling").output=="sibling"
+        print("PASS: two real Firefox VMs in one chat, graph received PNG tool messages, identical request IDs answered in reverse order, independent sibling command.",flush=True)
+    finally:
+        # Only fixtures created in this test.
+        call_owner(child,"end",version=child.status()["workspace"]["version"])
+
+
 def check(client):
     workspace = client.acquire(uuid.uuid4().hex, ttl_seconds=180)
     try:
@@ -112,10 +182,14 @@ if __name__ == "__main__":
     parser.add_argument("key", type=Path)
     parser.add_argument("project")
     parser.add_argument("--network-session",nargs=3,metavar=("CONVERSATION","SESSION","RUN"))
+    parser.add_argument("--browser-session",nargs=3,metavar=("CONVERSATION","SESSION","RUN"))
     args=parser.parse_args()
-    conversation = args.network_session[0] if args.network_session else "backend-test"
+    scope = args.network_session or args.browser_session
+    conversation = scope[0] if scope else "backend-test"
     client = Client(args.binary.resolve(),args.key.resolve(),args.project,conversation)
-    if args.network_session:
+    if args.browser_session:
+        check_browser(client,*args.browser_session[1:])
+    elif args.network_session:
         check_network(client, *args.network_session[1:])
     else:
         check(client)

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod egress;
 mod journal;
+pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
 type Result<T> = std::result::Result<T, String>;
@@ -94,6 +95,23 @@ struct ForkSource {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    WindowObserve {
+        session: String,
+        run: String,
+        version: i64,
+        after: Option<u64>,
+        #[serde(default)]
+        image: bool,
+    },
+    WindowInput {
+        session: String,
+        run: String,
+        version: i64,
+        operation: String,
+        window: u32,
+        event: window::Input,
+    },
+
     Owner {
         command: OwnerCommand,
     },
@@ -146,6 +164,21 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    WindowObserve {
+        session: String,
+        version: i64,
+        after: Option<u64>,
+        #[serde(default)]
+        image: bool,
+    },
+    WindowInput {
+        session: String,
+        version: i64,
+        operation: String,
+        window: u32,
+        event: window::Input,
+    },
+
     Activity,
     NetworkDecision {
         session: String,
@@ -225,22 +258,32 @@ enum WorkerRequest {
 }
 
 struct Worker {
+    window: Option<Arc<window::Link>>,
     child: Mutex<Child>,
     input: Mutex<ChildStdin>,
     output: Mutex<BufReader<ChildStdout>>,
 }
 impl Worker {
-    fn spawn(id: &str) -> Result<Self> {
-        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+    fn spawn(id: &str, browser: bool) -> Result<Self> {
+        let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        command
             .args(["workspace", "worker", id])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+            .stderr(Stdio::null());
+        let (window, child_socket) = if browser {
+            let (parent, child) = UnixStream::pair().map_err(|e| e.to_string())?;
+            window::transport::attach(&mut command, &child);
+            (Some(window::Link::new(parent)?), Some(child))
+        } else {
+            (None, None)
+        };
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        drop(child_socket);
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self {
+            window,
             child: Mutex::new(child),
             input: Mutex::new(input),
             output: Mutex::new(output),
@@ -309,6 +352,7 @@ fn worker(id: &str) -> Result<()> {
         super::INTERRUPTED.store(true, Ordering::Relaxed);
     });
     let session = Journal::open(&root())?.get(id)?;
+    let channel = window::transport::inherited(session.policy.browser)?;
     let baseline = session.baseline.as_deref();
     session.policy.validate()?;
     let mac = super::prepare(
@@ -321,6 +365,9 @@ fn worker(id: &str) -> Result<()> {
         return Err("The workspace library disconnected during preparation.".into());
     }
     let machine = Machine::boot(&dir, &mac, &session.policy)?;
+    let _window = channel
+        .map(|stream| window::transport::Endpoint::install(&machine, stream))
+        .transpose()?;
     let network = if session.profile == "approved_https" {
         Some(egress::Endpoint::install(&machine, &session)?)
     } else {
@@ -533,6 +580,27 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
     match req {
+        Request::WindowObserve {
+            session,
+            run,
+            version,
+            after,
+            image,
+        } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            observe_window(shared, b, &s, version, after, image, false)
+        }
+        Request::WindowInput {
+            session,
+            run,
+            version,
+            operation,
+            window,
+            event,
+        } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            input_window(shared, b, &s, version, &operation, window, &event, false)
+        }
         Request::Owner { .. } => Err("Owner permission required.".into()),
         Request::Acquire {
             request_id,
@@ -580,7 +648,7 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                     .mode(0o700)
                     .create(root().join(&s.session))
                     .map_err(|e| e.to_string())
-                    .and_then(|_| Worker::spawn(&s.session));
+                    .and_then(|_| Worker::spawn(&s.session, s.policy.browser));
                 match launch {
                     Err(e) => {
                         lost(&mut b, &s.session, &e)?;
@@ -592,7 +660,14 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                         let broker = shared.clone();
                         let id = s.session.clone();
                         thread::spawn(move || {
-                            let result = worker.receive();
+                            let result = worker.receive().and_then(|reply| {
+                                if reply["ready"] == true
+                                    && let Some(link) = &worker.window
+                                {
+                                    link.start()?;
+                                }
+                                Ok(reply)
+                            });
                             let mut b = broker.lock().unwrap();
                             if !b.workers.contains_key(&id) {
                                 return;
@@ -675,7 +750,9 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                 return Err("Supply a question of at most 2048 bytes.".into());
             }
             let s = b.db.authorized(client, &session, &run)?;
-            b.db.ask(&s, version, &operation, &question)
+            let reply = b.db.ask(&s, version, &operation, &question)?;
+            fence_changed(&mut b, &s)?;
+            Ok(reply)
         }
         Request::Release {
             session,
@@ -691,6 +768,96 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             }
             terminate(&mut b, &session, "ended")?;
             Ok(json!(b.db.get(&session)?))
+        }
+    }
+}
+
+fn graphical(b: &Broker, id: &str) -> Result<Arc<window::Link>> {
+    b.workers
+        .get(id)
+        .and_then(|w| w.window.clone())
+        .ok_or_else(|| "This workspace has no managed window.".into())
+}
+fn fence_changed(b: &mut Broker, s: &Session) -> Result<()> {
+    if !s.policy.browser {
+        return Ok(());
+    }
+    let current = b.db.get(&s.session)?;
+    if current.version == s.version {
+        return Ok(());
+    }
+    let owner = match current.owner.as_str() {
+        "human" | "taking" => "human",
+        "agent" => "agent",
+        _ => "nobody",
+    };
+    if let Err(e) = graphical(b, &s.session)?.fence(current.version, owner) {
+        lost(b, &s.session, &e)?;
+        return Err(e);
+    }
+    Ok(())
+}
+fn observe_window(
+    shared: &Shared,
+    b: std::sync::MutexGuard<'_, Broker>,
+    s: &Session,
+    version: i64,
+    after: Option<u64>,
+    image: bool,
+    human: bool,
+) -> Result<Value> {
+    let allowed = |s: &Session| {
+        s.phase == "ready"
+            && s.version == version
+            && s.expires > now()
+            && (human || s.owner == "agent")
+    };
+    if !allowed(s) {
+        return Err("Control changed or workspace is unavailable.".into());
+    }
+    let link = graphical(&b, &s.session)?;
+    drop(b);
+    let result = link.observe(after, image)?;
+    if !allowed(&shared.lock().unwrap().db.get(&s.session)?) {
+        return Err("Control changed during observation.".into());
+    }
+    Ok(result)
+}
+fn input_window(
+    shared: &Shared,
+    mut b: std::sync::MutexGuard<'_, Broker>,
+    s: &Session,
+    version: i64,
+    op: &str,
+    window: u32,
+    event: &window::Input,
+    human: bool,
+) -> Result<Value> {
+    name(op)?;
+    let actor = if human { "human" } else { "agent" };
+    let hash = digest(
+        &serde_json::to_vec(&("window_input", actor, version, window, event))
+            .map_err(|e| e.to_string())?,
+    );
+    if let Some(reply) = b.db.replay(s, op, &hash)? {
+        return Ok(reply);
+    }
+    s.admit(actor, version)?;
+    let link = graphical(&b, &s.session)?;
+    link.validate(window, event)?;
+    b.db.begin(&s.session, op, &hash)?;
+    drop(b);
+    let result = link.input(version, actor, window, event);
+    let mut b = shared.lock().unwrap();
+    let current = b.db.get(&s.session)?;
+    if current.expires <= now() || current.phase != "ready" {
+        return Err("Workspace access ended before the input result arrived.".into());
+    }
+    match result {
+        Ok(reply) => b.db.finish(&s.session, op, reply, human),
+        Err(e) => {
+            lost(&mut b, &s.session, &e)?;
+            Err(format!("Input outcome unknown: {e}"))
         }
     }
 }
@@ -767,6 +934,25 @@ pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
+        OwnerCommand::WindowObserve {
+            session,
+            version,
+            after,
+            image,
+        } => {
+            let s = b.db.get(&session)?;
+            observe_window(shared, b, &s, version, after, image, true)
+        }
+        OwnerCommand::WindowInput {
+            session,
+            version,
+            operation,
+            window,
+            event,
+        } => {
+            let s = b.db.get(&session)?;
+            input_window(shared, b, &s, version, &operation, window, &event, true)
+        }
         OwnerCommand::Activity => Ok(json!(b.db.activity()?)),
         OwnerCommand::NetworkDecision {
             session,
@@ -853,6 +1039,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             let s = b.db.get(&session)?;
             if let Some(op) = &s.active {
                 b.db.start_take(&s, version)?;
+                fence_changed(&mut b, &s)?;
                 let result = b
                     .workers
                     .get(&session)
@@ -866,7 +1053,9 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                 }
                 Ok(json!(b.db.get(&session)?))
             } else {
-                b.db.transfer(&s, "human", version, "")
+                let reply = b.db.transfer(&s, "human", version, "")?;
+                fence_changed(&mut b, &s)?;
+                Ok(reply)
             }
         }
         OwnerCommand::Return {
@@ -875,7 +1064,9 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             note,
         } => {
             let s = b.db.get(&session)?;
-            b.db.transfer(&s, "agent", version, &note)
+            let reply = b.db.transfer(&s, "agent", version, &note)?;
+            fence_changed(&mut b, &s)?;
+            Ok(reply)
         }
         OwnerCommand::Decline {
             session,
@@ -883,7 +1074,9 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             note,
         } => {
             let s = b.db.get(&session)?;
-            b.db.transfer(&s, "decline", version, &note)
+            let reply = b.db.transfer(&s, "decline", version, &note)?;
+            fence_changed(&mut b, &s)?;
+            Ok(reply)
         }
         OwnerCommand::End { session, version } => {
             let s = b.db.get(&session)?;
@@ -1007,6 +1200,7 @@ fn cli_input<T: serde::de::DeserializeOwned>() -> Result<T> {
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
     match args {
+        [cmd,file] if cmd == "install-browser-runtime" => super::browser::install(Path::new(file)),
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
             let _ = send(&mut io::stdout().lock(), &json!({"error":e}));
         }),
