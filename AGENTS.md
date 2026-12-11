@@ -156,6 +156,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- Craterline enables SDL key repeat for aiming. A held Enter can cross the scene
+  boundary from a menu into the field and fire immediately. Keep the action key
+  guard in App across scene changes and test both key release and loss of focus.
+
 - Check the running Dock tile after a full DeskVM exit. Directly spawning deskvm from
   a pinned stub can leave the manager owning the guest tile and add a second tile for
   the presenter. Start the exact host .app via Launch Services instead. After a cold
@@ -410,6 +414,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-12)` **Craterline player experience from first launch through rematch**.
 - `done (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
@@ -596,6 +601,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-12
+- **Craterline** (Codex, `0333e01`). Added a pixel-art title, one-round Quick Duel,
+  per-seat aim recall, power dragging, optional faster local CPU turns, recent
+  battlefields on the scoreboard and local stars and records on six range courses.
+  Verified 32 Python tests, the four-round self-test on macOS and Debian, 28 Rust
+  tests, a resized Retina duel and rematch, and Quick Launch with input and window
+  captures in an isolated Debian guest. Automated play earned all 18 stars. All
+  eight local relay scenarios agreed across 532 turns on the final run. Mixed
+  Dev 25 games matched over 96 more turns with each version hosting. Production
+  relay and physical audio output remain untested.
 - **Dev 25 release scope** (Codex, `739b44a`, `b9d45e1`, acceptance notes `d4d78a2`).
   This Apple silicon development build adds personal Mac apps to Dev 24. The separate
   local integration build used for compatibility testing is excluded from the release.
