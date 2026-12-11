@@ -339,6 +339,10 @@ The host stores the approved baseline under the DeskVM root until the owner remo
 
 Take control in **Activity** and select **Review patch…** to compare the workspace to its approved starting files, including additions, deletions, executable bits and binary changes. **Save patch…** writes a new file. Check it against a checkout with `git apply --check path/to/result.patch`. Applying a patch to a source checkout is a separate user decision. CLI integrations on the trusted Mac can use the owner actions `review` and `export` with the session, version and reviewed digest. File reviews support up to 4096 regular files, 4 MiB per file and 32 MiB total, with a 6 MiB compressed guest result and a 16 MiB patch ceiling.
 
+To compare two existing workspace copies, take control of both and choose **Compare copies…** from either Activity row. Both must be idle, belong to the same paired harness/project and have the exact same approved baseline. Choose the other VM to see two separately captured diffs, their session/run identities, capture times and latest recorded harness operation outcomes. An operation's exit code is not a test verdict. Background guest services can still change files; review again after later edits.
+
+**Save A patch…** or **Save B patch…** exports only that displayed review. An unchanged copy is a successful empty result. If one capture fails, the other remains available. Changed ownership, expiry or a replaced review prevents saving stale content. Existing destination files are never overwritten. The owner API exposes `compare` with `left`, `left_version`, `right` and `right_version`; its response has separate `left`/`right` reviews or errors and a `complete` flag. This comparison UI does not create a new agent or branch the external conversation. Native copy creation, harness adoption and resource queues remain in development.
+
 An owner can set limits while pairing. Add a JSON policy file after the baseline ID, or use `-` for an empty workspace. For example, `deskvm workspace pair Reviewer demo ./review.key REVIEWED_BASELINE_ID ./limits.json` can use the following limits.
 
 ```json

@@ -7,6 +7,9 @@ use serde::Deserialize;
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkspaceUiTest {
     Inspect,
+    PresentComparison {
+        captured: serde_json::Value,
+    },
     Press {
         tag: usize,
     },
@@ -83,6 +86,22 @@ impl Manager {
     fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match request {
+            WorkspaceUiTest::PresentComparison { captured } => {
+                // Replay a real owner result after a fixture-induced delay. The
+                // production presenter must recheck both leases before display.
+                if !captured.is_object()
+                    || !["left", "right"].iter().all(|key| {
+                        let s = &captured[key]["workspace"];
+                        captured[key].is_object()
+                            && s["session"].as_str().is_some()
+                            && s["version"].as_i64().is_some()
+                    })
+                {
+                    return Err("Expected a captured comparison.".into());
+                }
+                self.defer_activity_reply(ActivityReply::Comparison(captured));
+                Ok(json!({"scheduled":true}))
+            }
             WorkspaceUiTest::Inspect => {
                 let mut actions = Vec::new();
                 if let Some(panel) = self
@@ -131,7 +150,9 @@ impl Manager {
                                 Some(json!({"tag":p.tag(),"choice":p.indexOfSelectedItem()}))
                             } else { v.downcast_ref::<NSTextField>().filter(|f| f.isEditable()).map(|f| json!({"tag":f.tag(),"value":f.stringValue().to_string()})) }
                         }).collect::<Vec<_>>();
-                        json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields})
+                        let save_panel = window.downcast_ref::<objc2_app_kit::NSSavePanel>()
+                            .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
+                        json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
                 Ok(json!({"actions":actions,"browsers":browsers,"modal":modal}))
             }

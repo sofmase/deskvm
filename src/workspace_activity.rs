@@ -416,6 +416,9 @@ impl Manager {
                 if s.owner == "human" {
                     button("Run command…", "exec", 126.0, s.active.is_none());
                     button("Review patch…", "review", 116.0, s.active.is_none());
+                    if s.baseline.is_some() {
+                        button("Compare copies…", "compare", 141.0, s.active.is_none());
+                    }
                     button("Return to agent…", "return", 143.0, s.active.is_none());
                 } else {
                     button("Take control", "take", 112.0, s.owner != "taking");
@@ -602,6 +605,17 @@ impl Manager {
                 OwnerCommand::Revoke { client: session }
             }
             "review" => OwnerCommand::Review { session, version },
+            "compare" => {
+                let Some((right, right_version)) = self.choose_comparison(&session, version) else {
+                    return;
+                };
+                OwnerCommand::Compare {
+                    left: session,
+                    left_version: version,
+                    right,
+                    right_version,
+                }
+            }
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {
                 let title = if action == "return" {
@@ -666,7 +680,14 @@ impl Manager {
                     };
                     match result {
                         Ok(r) if action == "review" => {
-                            manager.review_export(&review_session, version, &r)
+                            manager.defer_activity_reply(ActivityReply::Review {
+                                session: review_session,
+                                version,
+                                review: r,
+                            });
+                        }
+                        Ok(r) if action == "compare" => {
+                            manager.defer_activity_reply(ActivityReply::Comparison(r));
                         }
                         Ok(r) if show_result => {
                             let out = format!(
@@ -674,12 +695,15 @@ impl Manager {
                                 r["stdout"].as_str().unwrap_or(""),
                                 r["stderr"].as_str().unwrap_or("")
                             );
-                            manager.alert(
-                                &format!("Guest command exited {}", r["exit_code"]),
-                                &out.chars().take(3000).collect::<String>(),
-                            );
+                            manager.defer_activity_reply(ActivityReply::Alert {
+                                title: format!("Guest command exited {}", r["exit_code"]),
+                                message: out.chars().take(3000).collect::<String>(),
+                            });
                         }
-                        Err(e) => manager.alert("Workspace action unavailable", &e),
+                        Err(e) => manager.defer_activity_reply(ActivityReply::Alert {
+                            title: "Workspace action unavailable".into(),
+                            message: e,
+                        }),
                         _ => {}
                     }
                     manager.refresh_activity();
@@ -720,6 +744,17 @@ impl Manager {
         if panel.runModal() != 1000 {
             return;
         }
+        self.save_review_patch(session, version, review);
+    }
+
+    fn save_review_patch(&self, session: &str, version: i64, review: &serde_json::Value) {
+        if !sessions::review_available(session, version) {
+            self.alert(
+                "Review is no longer available",
+                "Control changed or the workspace ended. Take control and review again.",
+            );
+            return;
+        }
         let dest = objc2_app_kit::NSSavePanel::savePanel(self.mtm());
         dest.setNameFieldStringValue(&ns(&format!("workspace-{}.patch", &session[..8])));
         if dest.runModal() != NSModalResponseOK {
@@ -739,15 +774,27 @@ impl Manager {
             review: review["review"].as_str().unwrap_or("").into(),
         };
         std::thread::spawn(move || {
-            if let Err(error) = sessions::human(command) {
-                DispatchQueue::main().exec_async(move || {
-                    MANAGER.with(|m| {
-                        if let Some(m) = m.get() {
-                            m.alert("Could not save the patch", &error);
-                        }
-                    })
-                });
-            }
+            let reply = match sessions::human(command) {
+                Ok(saved) => ActivityReply::Alert {
+                    title: "Patch saved".into(),
+                    message: format!(
+                        "Saved {} bytes to {}. The project source has not been changed.",
+                        saved["bytes"],
+                        saved["path"].as_str().unwrap_or("")
+                    ),
+                },
+                Err(error) => ActivityReply::Alert {
+                    title: "Could not save the patch".into(),
+                    message: error,
+                },
+            };
+            DispatchQueue::main().exec_async(move || {
+                MANAGER.with(|m| {
+                    if let Some(m) = m.get() {
+                        m.defer_activity_reply(reply);
+                    }
+                })
+            });
         });
     }
 }

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod comparison;
 mod egress;
 mod journal;
 pub(crate) mod links;
@@ -210,6 +211,12 @@ pub(crate) enum OwnerCommand {
     Review {
         session: String,
         version: i64,
+    },
+    Compare {
+        left: String,
+        left_version: i64,
+        right: String,
+        right_version: i64,
     },
     Export {
         session: String,
@@ -1038,6 +1045,17 @@ pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
         command,
     )
 }
+pub(crate) fn review_available(session: &str, version: i64) -> bool {
+    SERVICE.get().is_some_and(|shared| {
+        shared
+            .lock()
+            .unwrap()
+            .db
+            .get(session)
+            .and_then(|s| s.admit("human", version))
+            .is_ok()
+    })
+}
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
@@ -1081,6 +1099,15 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
         } => {
             let s = b.db.get(&session)?;
             b.db.decide_network(&s, version, &request, &decision)
+        }
+        OwnerCommand::Compare {
+            left,
+            left_version,
+            right,
+            right_version,
+        } => {
+            drop(b);
+            comparison::capture(shared, &left, left_version, &right, right_version)
         }
         OwnerCommand::Review { session, version } => {
             let current = b.db.get(&session)?;

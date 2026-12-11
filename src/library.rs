@@ -200,6 +200,11 @@ define_class!(
             self.receive_pairing_reply(value);
         }
 
+        #[unsafe(method(activityReply:))]
+        fn activity_reply_action(&self, value: &NSString) {
+            self.receive_activity_reply(value);
+        }
+
         #[unsafe(method(newVM:))]
         fn new_vm_action(&self, _sender: Option<&AnyObject>) {
             self.new_vm_dialog();
@@ -3700,5 +3705,6 @@ fn _unused(_: Duration) {}
 
 include!("workspace_activity.rs");
 include!("workspace_pairing.rs");
+include!("workspace_comparison.rs");
 include!("workspace_browser.rs");
 include!("workspace_ui_test.rs");

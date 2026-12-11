@@ -83,6 +83,13 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 impl Session {
+    pub(crate) fn comparable_to(&self, other: &Self) -> bool {
+        self.session != other.session
+            && self.client == other.client
+            && self.project == other.project
+            && self.baseline.is_some()
+            && self.baseline == other.baseline
+    }
     pub(super) fn admit(&self, actor: &str, version: i64) -> Result<()> {
         if self.phase != "ready" || now() >= self.expires {
             return Err("Workspace is not ready or has expired.".into());
@@ -385,6 +392,14 @@ impl Journal {
             Ok(json!({"seq":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"data":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null)}))
         }).msg()?;
         rows.collect::<rusqlite::Result<_>>().msg()
+    }
+    pub(super) fn latest_harness_result(&self, session: &str) -> Result<Option<Value>> {
+        // Human commands and review captures have no stored public reply. Read
+        // the last actual harness result, not a review helper's completion event.
+        self.0.query_row(
+            "SELECT id,json_extract(reply,'$.outcome'),json_extract(reply,'$.exit_code') FROM ops WHERE session=? AND status='completed' AND json_type(reply,'$.outcome') IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            [session], |r| Ok(json!({"operation":r.get::<_,String>(0)?,"outcome":r.get::<_,String>(1)?,"exit_code":r.get::<_,Option<i64>>(2)?})),
+        ).optional().msg()
     }
     pub(super) fn replay(&self, s: &Session, id: &str, hash: &str) -> Result<Option<Value>> {
         if s.expires <= now() || matches!(s.phase.as_str(), "ended" | "expired") {

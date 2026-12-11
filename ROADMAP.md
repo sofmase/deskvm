@@ -54,6 +54,8 @@ Retained workspaces are now available through the same MCP stdio adapter when a 
 
 **Native onboarding now available in the local preview.** Activity's **Connect a harness…** reviews the actual Git root and captured files, applies CPU/RAM, file-access and duration limits, then creates a private local key and displays chat-bound MCP or Deep Agents settings. Saved connections can be inspected and revoked individually. Firefox requires the pinned runtime. Native controls, stale previews, short-policy defaults, reconnect and scoped revocation passed real-VM tests. Actual file-picker navigation remains an acceptance check. This pairs the external harness; installing an agent CLI inside the guest is optional.
 
+The local comparison UI now reviews two existing independent copies against their identical approved baseline. It requires human control of both and exports only the selected captured patch. One-sided failures preserve the other result; native copy creation, harness adoption and queued resource admission still remain before Stage 2 is complete.
+
 ### Holes to close before calling it a sandbox
 
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch
