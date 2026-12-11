@@ -1,4 +1,5 @@
 """One round of play: tanks, shots, blasts, falling dirt, fire, weather."""
+from collections import namedtuple
 import colorsys
 import math
 import random
@@ -71,10 +72,11 @@ class Player:
 
 class Match:
     def __init__(self, specs, rounds, style, teams=0, aim_help=1, extended_arsenal=True, field_pack=True,
-                 wrap_edges=False):
+                 wrap_edges=False, quick=False):
         # specs: list of (name, color, kind)
         self.extended_arsenal = extended_arsenal
         self.field_pack = field_pack and extended_arsenal
+        self.quick = quick
         self.wrap_edges = wrap_edges
         self.players = [Player(i, n, c, k, (i % teams) if teams else None, extended_arsenal, self.field_pack)
                         for i, (n, c, k) in enumerate(specs)]
@@ -109,6 +111,10 @@ class Match:
         return sorted(out, key=lambda e: (-e[1], -e[2], -e[3]))
 
 
+# Presentation only. Keep one bounded trace per seat and never send it over the relay.
+PreviousShot = namedtuple("PreviousShot", "angle power wind points")
+
+
 class Tank:
     def __init__(self, player, x, y):
         self.player = player
@@ -126,6 +132,7 @@ class Tank:
         self.fall_from = self.y
         self.chute = False
         self.wreck = False
+        self.previous = None
 
     def pivot(self):
         return self.x, self.y - 12
@@ -457,6 +464,7 @@ class Battle:
         a = math.radians(t.angle)
         self.trace_color = t.player.color
         self.trace_points = [(round(mx), round(my))]
+        t.previous = PreviousShot(t.angle, t.power, self.wind_eff, self.trace_points)
         self.trace_projectile = None
         self.phase = "flight"
         self.turn_t = 0.0
@@ -1026,7 +1034,7 @@ class Battle:
                 x, y = self.trace_points[-1]
                 if (x - p.x) ** 2 + (y - p.y) ** 2 >= 64:
                     if len(self.trace_points) >= 256:
-                        self.trace_points = self.trace_points[::2]
+                        self.trace_points[:] = self.trace_points[::2]
                     self.trace_points.append((round(p.x), round(p.y)))
             p.trail.append((p.x, p.y))
             if len(p.trail) > 16:
@@ -1135,13 +1143,16 @@ class Battle:
         return (int(s * (0.6 * math.sin(t * 57) + 0.4 * math.sin(t * 31 + 1.3))),
                 int(s * (0.6 * math.sin(t * 49 + 0.7) + 0.4 * math.sin(t * 23 + 2.1))))
 
-    def draw(self, dst, show_aim=False, show_trace=False):
+    def draw(self, dst, show_aim=False, show_trace=False, own_trace=False):
         ox, oy = self.shake_offset()
         if ox or oy:
             dst.fill(self.bg.get_at((0, HUD_H)))
         dst.blit(self.world, (ox, oy))
-        if show_trace and len(self.trace_points) > 1:
-            points = [(x + ox, y + oy) for x, y in self.trace_points]
+        trace, color = self.trace_points, self.trace_color
+        if own_trace and self.cur.previous:
+            trace, color = self.cur.previous.points, self.cur.player.color
+        if show_trace and len(trace) > 1:
+            points = [(x + ox, y + oy) for x, y in trace]
             ends = []
             if self.match.wrap_edges:
                 ends = [i for i, (a, b) in enumerate(zip(points, points[1:]), 1) if abs(a[0] - b[0]) > W / 2]
@@ -1150,7 +1161,7 @@ class Battle:
                 if end - start >= 2:
                     line = points[start:end]
                     pygame.draw.lines(dst, (32, 31, 53), False, line, 3)
-                    pygame.draw.lines(dst, ui.lerp_col(self.trace_color, (236, 225, 198), 0.25), False, line, 1)
+                    pygame.draw.lines(dst, ui.lerp_col(color, (236, 225, 198), 0.25), False, line, 1)
                 start = end
         for t in self.tanks:
             self.draw_tank(dst, t, ox, oy)
@@ -1260,17 +1271,25 @@ class Battle:
             pygame.draw.circle(dst, sc, (x, y - 9), 23, 2)
             pygame.draw.circle(dst, ui.shade(sc, 0.7), (x, y - 9), 20, 1)
 
+    def name_tag(self, t, x, y):
+        name, size = ui.fit_text(t.player.name, 14, 144, True)
+        w, h = ui.font(size, True).size(name)
+        team = 12 if t.player.team is not None else 0
+        r = pygame.Rect(0, 0, w + team + 14, h + 5)
+        r.midbottom = (x, y - 44)
+        r.left = max(3, min(W - 3 - r.w, r.left))
+        return name, size, r
+
     def tank_display_rects(self, ox, oy):
         """Screen bounds of the hull, equipment and crew labels, including shake."""
         for t in self.tanks:
             x, y = int(t.x) + ox, int(t.y) + oy
             if t.alive:
                 yield pygame.Rect(x - 32, y - (68 if t.chute else 40), 65, 74 if t.chute else 46)
-                w, h = ui.font(13, True).size(t.player.name)
-                label_y = y - 22 * int(t.chute)
-                yield pygame.Rect(x - w // 2 - 14, label_y - 46 - h, w + 17, h + 12)
+                _, _, tag = self.name_tag(t, x, y - 22 * int(t.chute))
+                yield tag.inflate(4, 4)
                 if t is self.cur and self.phase == "aim":
-                    yield pygame.Rect(x - 8, label_y - 70, 17, 16)
+                    yield pygame.Rect(x - 9, tag.y - 18, 19, 18)
             elif t.wreck:
                 yield pygame.Rect(x - 14, y - 15, 29, 18)
 
@@ -1295,10 +1314,13 @@ class Battle:
         x, y = int(t.x) + ox, int(t.y) + oy
         if t.chute:
             y -= 22
-        r = ui.text(dst, t.player.name, (x, y - 46), 13, (250, 248, 240), bold=True, anchor="midbottom", shadow=True)
+        name, size, tag = self.name_tag(t, x, y)
+        active = t is self.cur and self.phase == "aim"
+        ui.panel(dst, tag, (19, 22, 37), (255, 196, 99) if active else None, 5)
+        ui.text(dst, name, (tag.right - 7, tag.centery), size, (255, 225, 157) if active else INK,
+                bold=True, anchor="midright")
         if t.player.team is not None:
-            pygame.draw.circle(dst, (10, 10, 16), (r.x - 8, r.centery + 1), 5)
-            pygame.draw.circle(dst, TEAM_COLORS[t.player.team], (r.x - 8, r.centery + 1), 4)
+            pygame.draw.circle(dst, TEAM_COLORS[t.player.team], (tag.x + 9, tag.centery), 4)
         bar = pygame.Rect(x - 16, y - 40, 32, 5)
         dst.fill((20, 20, 26), bar.inflate(2, 2))
         w = int(32 * t.hp / TANK_MAX_HP)
@@ -1306,8 +1328,8 @@ class Battle:
         if t.player.god:
             hc = (255, 210, 90)
         dst.fill(hc, (bar.x, bar.y, w, bar.h))
-        if t is self.cur and self.phase == "aim":
-            ay = y - 66 + int(math.sin(self.time * 6) * 3)
+        if active:
+            ay = tag.y - 14 + int(math.sin(self.time * 6) * 3)
             pygame.draw.polygon(dst, (255, 236, 170), [(x - 7, ay), (x + 7, ay), (x, ay + 8)])
 
     def draw_projectile(self, dst, p, ox, oy):

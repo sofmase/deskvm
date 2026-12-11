@@ -289,6 +289,28 @@ def sky_colors(style, tod):
     return daylight * 0.82 + palette * 0.18
 
 
+def ridge_detail(arr, edge, color, style, rng):
+    """Small silhouettes on the far skyline. Never alter the playable terrain."""
+    w, h = arr.shape[:2]
+    if style in ("Meadow", "Frost Dunes", "Twin Summits"):
+        for x in range(3, w - 3, 3):
+            if rng.random() < .35:
+                continue
+            y = int(edge[x])
+            tree = int(rng.integers(3, 12))
+            for level in range(3):
+                top = y - tree + level * tree // 3
+                arr[x-level:x+level+1, max(0, top):y+2] = color
+    elif style in ("Rust Canyon", "Mesa", "Spires"):
+        for _ in range(9):
+            x = int(rng.integers(w))
+            width = int(rng.integers(2, 9))
+            top = max(0, int(edge[x]) - int(rng.integers(6, 24)))
+            arr[x:x+width, top:h] = color
+            arr[x:x+1, top:round(edge[x])] = color * 1.14
+            arr[max(0, x-2):x+width+2, top+6:h] = color
+
+
 def make_background(style, rng, w=W, h=H, sun=True, tod="dusk"):
     """Render the distant landscape on a coarse grid, leaving the playable terrain sharp."""
     pixel = 4
@@ -333,13 +355,27 @@ def make_background(style, rng, w=W, h=H, sun=True, tod="dusk"):
             stripes = disk & (dy > radius // 4) & ((dy % 5) < 2)
             arr[stripes] = np.array(color) * 0.76 + bottom * 0.24
 
-    for color, base, amp, step in ((pal["ridge"][0], 0.54, 76, 260), (pal["ridge"][1], 0.66, 64, 150)):
+    # The battle uses rng again after drawing the sky. Cosmetic detail must not
+    # advance it (in particular when peers run different versions).
+    art = np.random.default_rng(31 * sxp + syp)
+    if tod != "night":
+        for _ in range(10):
+            x, y = int(art.integers(sw)), int(art.integers(sh // 6, sh // 2))
+            for i in range(4):
+                start = x + int(art.integers(-8, 9))
+                stripe = arr[max(0, start):max(0, start+int(art.integers(5, 25))), y+i:y+i+1]
+                stripe[:] = stripe * .79 + bottom * .21
+    for layer, (base, amp, step) in enumerate(((0.54, 76, 260), (0.66, 64, 150))):
+        color = pal["ridge"][layer]
         # Keep the terrain RNG's draws stable for clients using the earlier renderer.
         ridge = h * base + amp * value_noise(w, step, rng) + amp * 0.3 * value_noise(w, step / 4, rng)
         boundary = np.floor(ridge[::pixel] / pixel)
         mask = ys[None, :] >= boundary[:, None]
         factor = {"day": 0.91, "night": 0.43}.get(tod, 0.73)
-        arr[mask] = np.asarray(color) * factor + bottom * 0.14
+        ink = np.asarray(color) * factor + bottom * 0.14
+        arr[mask] = ink
+        if layer == 0 and h >= 400:
+            ridge_detail(arr, boundary, ink, style, art)
     return pygame.transform.scale(pygame.surfarray.make_surface(arr), (w, h))
 
 

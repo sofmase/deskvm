@@ -133,10 +133,10 @@ class App:
         self.fast = selftest
         self.settings = store.load_settings()
         self.sound = Sound(self.settings["volume"] / 100)
+        self.action_keys = set()
         self.mute_key_down = False
         self.clock = pygame.time.Clock()
         self.setup = self.default_setup()
-        self.logo = scenes.make_logo()
         self.mouse = (0, 0)
         self.running = True
         self.console = cheats.Console()
@@ -162,6 +162,8 @@ class App:
         return cfg
 
     def goto(self, scene):
+        if isinstance(scene, (scenes.SetupScene, scenes.TitleScene, scenes.ScoreScene)):
+            self.toasts.clear()
         self.scene = scene
 
     def toggle_sound(self):
@@ -176,12 +178,15 @@ class App:
             else:
                 self.toast("Audio unavailable", "Press M twice to retry the audio device.")
 
-    def start_match(self, specs, rounds, style, teams=0, aim_help=1, wrap_edges=False):
+    def start_match(self, specs, rounds, style, teams=0, aim_help=1, wrap_edges=False, quick=False):
         self.goto(scenes.GameScene(self, Match(specs, rounds, style, teams=teams, aim_help=aim_help,
-                                              wrap_edges=wrap_edges)))
+                                              wrap_edges=wrap_edges, quick=quick)))
 
     # ------------------------------------------------------------ cheats glue
     def toast(self, title, msg):
+        if title.startswith(("Shot trail ", "Sound ")):
+            group = "Shot trail " if title.startswith("Shot trail ") else "Sound "
+            self.toasts = [t for t in self.toasts if not t[0].startswith(group)]
         self.toasts.append([title, msg or "", 2.8])
         self.toasts = self.toasts[-3:]
 
@@ -217,6 +222,15 @@ class App:
                 continue
             if e.type == pygame.WINDOWFOCUSLOST or (e.type == pygame.KEYUP and e.key == pygame.K_m):
                 self.mute_key_down = False
+            # A held Enter from setup, the arsenal or a rematch must never fire a shot.
+            if e.type == pygame.WINDOWFOCUSLOST:
+                self.action_keys.clear()
+            elif e.type == pygame.KEYUP:
+                self.action_keys.discard(e.key)
+            elif e.type == pygame.KEYDOWN and e.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+                if e.key in self.action_keys and not getattr(self.scene, "text_active", False):
+                    continue
+                self.action_keys.add(e.key)
             if self.console.open:
                 self.console.handle(e, self)
                 continue
@@ -259,7 +273,8 @@ class App:
 
     def draw(self):
         self.scene.draw(self.screen)
-        paused = getattr(self.scene, "pause", None) is not None or getattr(self.scene, "shot_log_open", False)
+        paused = (getattr(self.scene, "pause", None) is not None or getattr(self.scene, "shot_log_open", False)
+                  or getattr(self.scene, "course_map", None) is not None or getattr(self.scene, "arsenal", None) is not None)
         for i, (title, msg, left) in enumerate([] if paused else self.toasts):
             r = self.toast_rect(i)
             k = min(1.0, left / 0.3)
@@ -274,7 +289,7 @@ class App:
 
     def run(self, max_seconds=None):
         t0 = time.time()
-        # The first update builds the demo. Present the menu before doing that work.
+        # Present the menu before processing any input.
         self.draw()
         self.present()
         frames = 1
@@ -575,7 +590,7 @@ def _selftest(outdir):
     frames(240)
     snap("title")
     # Practice has independent controls and returns each turn to the trainee.
-    for _ in range(5):
+    for _ in range(3):
         _key(pygame.K_DOWN)
     _key(pygame.K_RETURN)
     frames(2)
@@ -684,7 +699,7 @@ def _selftest(outdir):
     store.clear_online()
     assert app.online is None and isinstance(app.scene, scenes.TitleScene), "Esc on Rejoin screen → title"
     # Options: change volume and default CPU level, check they are saved
-    for _ in range(4):
+    for _ in range(5):
         _key(pygame.K_DOWN)
     _key(pygame.K_RETURN)
     frames(2)
@@ -699,7 +714,7 @@ def _selftest(outdir):
     _key(pygame.K_ESCAPE)
     frames(2)
     # Hall of Fame (empty)
-    for _ in range(3):
+    for _ in range(4):
         _key(pygame.K_DOWN)
     _key(pygame.K_RETURN)
     frames(2)
