@@ -6,7 +6,7 @@ This December 11 completion audit preserves the original plan. The core external
 
 1. In a fresh isolated library, complete native pairing/folder/runtime selection, an actual chat run-link click, physical keyboard/mouse handoff to the same Firefox window and back, and native Save acceptance/cancellation while a sibling job remains unaffected. Current native pairing is Offline-only; outbound host/proxy setup uses the CLI and must be disclosed.
 2. Exercise the personal failed-resume dialog with a controlled failure, preserved recovery set, saved and unsaved work, cancellation and explicit file recovery. Use only a fixture VM.
-3. Establish the stated guest-root boundary using harmless host canaries and a failed proxy: Mac/LAN, unapproved destinations, cross-session access, clipboard absence, host-file/export boundaries and stale control. Existing restricted-runner HTTPS and root SSH checks do not establish all of this. Missing evidence is not a discovered escape.
+3. Establish the stated guest-root boundary using harmless host canaries and a failed proxy: Mac/LAN, unapproved destinations, cross-session access, clipboard absence, host-file/export boundaries and stale control. The new [root-boundary fixture](WORKSPACE-ROOT-BOUNDARY.md) establishes the bounded IPv4 Mac-loopback-alias/LAN canary, listed vsock-port, host-file/environment/share and scoped HTTPS subset, including a failed proxy. Clipboard/export/stale-control coverage and untested configurations remain open. Missing evidence is not a discovered escape.
 
 ## Implementation gaps
 
