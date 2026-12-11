@@ -67,14 +67,18 @@ async def check_cancel(settings, root):
                 await asyncio.sleep(.1)
 
 
-async def check(binary, template):
+async def check(binary, template, prepared=False):
     with tempfile.TemporaryDirectory(prefix="dvm-mcp-") as directory:
         root = Path(directory)
         cache = root / ".cache"
         cache.mkdir()
         subprocess.run(["cp", "-c", template, cache/"deskvm-debian13-base-arm64.qcow2"], check=True)
-        settings = StdioServerParameters(command=sys.executable, env={"DESKVM_ROOT":directory},
+        settings = StdioServerParameters(command=sys.executable, env={"DESKVM_ROOT":directory,
+                                         "DESKVM_PREPARED_OS":"1" if prepared else "0"},
                                          args=[str(Path(__file__).with_name("deskvm_mcp.py")), "--binary",str(binary)])
+        if prepared:
+            # Exercise cancellation before the first prepared cache exists too.
+            await check_cancel(settings, root)
         async with stdio_client(settings) as (reader, writer), ClientSession(reader, writer) as session:
             await session.initialize()
             discovery = await session.list_tools()
@@ -105,5 +109,6 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",required=True,type=Path)
     parser.add_argument("--template",required=True,type=Path)
+    parser.add_argument("--prepared-os",action="store_true")
     args=parser.parse_args()
-    asyncio.run(check(args.binary.resolve(strict=True),args.template.resolve(strict=True)))
+    asyncio.run(check(args.binary.resolve(strict=True),args.template.resolve(strict=True),args.prepared_os))

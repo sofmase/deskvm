@@ -1,0 +1,13 @@
+[Unit]
+Description=Initialize this DeskVM command workspace
+DefaultDependencies=no
+Requires=dev-vdb.device
+After=local-fs.target dev-vdb.device
+Before=sockets.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/prepared_start.py
+TimeoutStartSec=60

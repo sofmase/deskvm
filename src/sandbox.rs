@@ -4,6 +4,7 @@ mod checkpoint;
 mod guest_io;
 use guest_io::{exchange, Admission};
 mod policy;
+mod prepared;
 mod startup;
 pub(super) mod projects;
 pub(crate) use policy::WorkspacePolicy;
@@ -351,7 +352,10 @@ impl Machine {
     }
 
     fn boot(dir: &Path, mac: &str, policy: &WorkspacePolicy) -> Result<Self, String> {
-        let (conf, isolated_peer) = configuration(dir, mac, policy)?;
+        Self::start(configuration(dir, mac, policy)?)
+    }
+
+    fn start((conf, isolated_peer): (Retained<VZVirtualMachineConfiguration>, UnixDatagram)) -> Result<Self, String> {
         let park_error = Self::save_support(&conf);
         let vm =
             unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
@@ -662,18 +666,27 @@ fn prepare_traced(
         )
     };
     mark("image_available");
-    template_disk::create_pinned(
-        &image,
-        &root.join(".cache/template-disks-v1"),
-        &dir.join("disk"),
-        size,
-        sha,
-    )?;
+    let prepared_recipe = if prepared::enabled(policy, outbound) {
+        Some(prepared::create(&image, sha, &dir.join("disk"), policy)?)
+    } else {
+        template_disk::create_pinned(
+            &image,
+            &root.join(".cache/template-disks-v1"),
+            &dir.join("disk"),
+            size,
+            sha,
+        )?;
+        None
+    };
     mark("disk_cloned");
     create_platform_identity(dir)?;
     let mac = random_mac();
     mark("identity_created");
-    seed(dir, &mac, baseline, policy, outbound)?;
+    if let Some(recipe) = prepared_recipe {
+        prepared::launch_seed(dir, baseline, policy.read_only, &recipe)?;
+    } else {
+        seed(dir, &mac, baseline, policy, outbound)?;
+    }
     mark("seed_created");
     Ok(mac)
 }

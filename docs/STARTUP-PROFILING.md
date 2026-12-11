@@ -82,7 +82,9 @@ A separate no-project guest inspection showed cloud-init stages ending around
 2.15 seconds of guest uptime. That fixture differs from the measured project and
 browser guests; it does not establish a causal time budget for either one.
 
-The next bounded experiment is a **prepared OS disk for command workspaces**:
+The following plan guided the subsequent opt-in **prepared OS disk experiment for
+command workspaces**, now implemented and described in
+[Prepared command OS](PREPARED-COMMAND-OS.md):
 
 1. Build once from the pinned pristine distribution image. Install only the static
    runner, service units and locked accounts. No project, credential, user command

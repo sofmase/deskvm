@@ -93,9 +93,15 @@ VZ startup and restricted guest readiness, alongside the external useful-output 
 Firefox-click endpoints. A five-launch diagnostic per kind found subsequent medians
 of 3.34 s for commands and 6.56 s for Firefox, with no failed trials. Cached cloning
 took milliseconds. These small samples do not replace the larger benchmarks above.
-The next bounded experiment prepares a pristine OS disk with static guest services;
-per-launch policy, project import, fresh identity and same-VM Park/Resume remain
-required. See [startup profiling and experiment gates](docs/STARTUP-PROFILING.md).
+An opt-in pristine prepared command OS now moves static guest services out of each
+launch while retaining per-launch policy, project import, fresh identity and
+same-VM Park/Resume. Twenty alternating final-build trials per path measured a
+single-command median of 3.32 → 2.83 s and both independent command copies at
+3.47 → 2.96 s (prepared p95: 2.98 s single, 3.12 s pair). First preparation costs
+14.10 s versus 5.31 s, so the ordinary path remains the default. No running VM is
+prewarmed, and Firefox and independent memory forks are not accelerated by this
+change. See [prepared OS behavior and evidence](docs/PREPARED-COMMAND-OS.md) and
+[startup profiling](docs/STARTUP-PROFILING.md).
 
 ### Features, by value
 1. **An existing harness uses DeskVM as a tool.** The harness keeps its conversation and model

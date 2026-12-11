@@ -338,6 +338,11 @@ For startup measurements, the opt-in [workspace profiler](docs/STARTUP-PROFILING
 records host phases and verifies useful command output or a real Firefox click in
 isolated test libraries. It does not prewarm VMs or change normal startup behavior.
 
+The [prepared command OS experiment](docs/PREPARED-COMMAND-OS.md) is available with
+`DESKVM_PREPARED_OS=1` in an isolated library. It prepares static guest services once
+and then clones that clean disk. The first build costs more time; later command
+launches are faster. The ordinary path remains the default while warm-start work continues.
+
 
 ### Open a retained run from its chat
 
