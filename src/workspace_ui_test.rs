@@ -1,0 +1,310 @@
+// Native control-socket test hooks, alongside the existing library dump and input hooks.
+use objc2_app_kit::NSEventType;
+use objc2_foundation::NSObjectNSDelayedPerforming;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum WorkspaceUiTest {
+    Inspect,
+    Press {
+        tag: usize,
+    },
+    Answer {
+        window: isize,
+        button: String,
+        text: Option<String>,
+    },
+    Input {
+        session: String,
+        event: NativeEvent,
+    },
+    CheckReset {
+        session: String,
+    },
+    ResetReply {
+        session: String,
+        version: i64,
+        window: u32,
+        generation: u64,
+    },
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum NativeEvent {
+    Click {
+        x: f64,
+        y: f64,
+        timestamp: Option<f64>,
+    },
+    Key {
+        code: u16,
+        down: bool,
+        flags: usize,
+        timestamp: Option<f64>,
+    },
+    Modifiers {
+        flags: usize,
+        timestamp: Option<f64>,
+    },
+    Shortcut {
+        code: u16,
+        flags: usize,
+        timestamp: Option<f64>,
+    },
+    Blur,
+    Close,
+}
+fn descendants(view: &NSView) -> Vec<Retained<NSView>> {
+    let mut views = Vec::new();
+    for child in view.subviews().iter() {
+        views.extend(descendants(&child));
+        views.push(child);
+    }
+    views
+}
+impl Manager {
+    fn workspace_ui_test(&self, json: &str) -> String {
+        let result = serde_json::from_str::<WorkspaceUiTest>(json)
+            .map_err(|e| e.to_string())
+            .and_then(|request| self.drive_workspace_ui(request));
+        let response = match result {
+            Ok(value) => serde_json::json!({"ok":true,"result":value}),
+            Err(error) => serde_json::json!({"ok":false,"error":error}),
+        };
+        response.to_string() + "\n"
+    }
+    fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match request {
+            WorkspaceUiTest::Inspect => {
+                let mut actions = Vec::new();
+                if let Some(panel) = self
+                    .ivars()
+                    .activity
+                    .borrow()
+                    .as_ref()
+                    .filter(|p| p.window.isVisible())
+                {
+                    for view in panel.content.subviews().iter() {
+                        if let Some(button) = view.downcast_ref::<NSButton>() {
+                            if let Some(target) = panel.actions.get(button.tag() as usize) {
+                                actions.push(json!({"tag":button.tag(),"label":button.title().to_string(),
+                                    "enabled":button.isEnabled(),"session":target.0,"action":target.2,"version":target.1}));
+                            }
+                        }
+                    }
+                }
+                let browsers = self.ivars().workspace_browsers.borrow().iter().map(|(id,p)| {
+                    json!({"session":id,"visible":p.window.isVisible(),"title":p.window.title().to_string(),
+                        "version":p.view.ivars().version.get(),"human":p.view.ivars().human.get(),
+                        "input_paused":p.view.ivars().reset.get().is_some(),
+                        "input_error":p.view.ivars().input_error.borrow().as_deref(),
+                        "enabled_at":p.view.ivars().enabled_at.get(),"sequence":p.sequence,
+                        "width":p.view.bounds().size.width,"height":p.view.bounds().size.height})
+                }).collect::<Vec<_>>();
+                let modal = NSApplication::sharedApplication(self.mtm())
+                    .modalWindow()
+                    .map(|window| {
+                        let views = window
+                            .contentView()
+                            .map(|v| descendants(&v))
+                            .unwrap_or_default();
+                        let buttons = views
+                            .iter()
+                            .filter_map(|v| v.downcast_ref::<NSButton>())
+                            .map(|b| b.title().to_string())
+                            .collect::<Vec<_>>();
+                        json!({"window":window.windowNumber(),"buttons":buttons})
+                    });
+                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal}))
+            }
+            WorkspaceUiTest::CheckReset { session } => {
+                let all = self.ivars().workspace_browsers.borrow();
+                let p = all.get(&session).ok_or("Viewer unavailable.")?;
+                let v = p.view.ivars();
+                if !v.human.get() || v.reset.get().is_some() {
+                    return Err("An idle human input lease is required.".into());
+                }
+                let reset = crate::workspace_input::Reset {
+                    version: v.version.get(),
+                    window: v.window_id.get(),
+                    generation: v.generation.get() + 1,
+                };
+                v.generation.set(reset.generation);
+                v.reset.set(Some(reset));
+                let modifiers = v.modifiers.get();
+                p.view.finish_reset(
+                    reset,
+                    Err("Simulated missing release acknowledgment.".into()),
+                );
+                for stale in [
+                    crate::workspace_input::Reset {
+                        generation: reset.generation - 1,
+                        ..reset
+                    },
+                    crate::workspace_input::Reset {
+                        version: reset.version - 1,
+                        ..reset
+                    },
+                    crate::workspace_input::Reset {
+                        window: reset.window + 1,
+                        ..reset
+                    },
+                ] {
+                    p.view.finish_reset(stale, Ok(()));
+                    if v.reset.get() != Some(reset) || v.modifiers.get() != modifiers {
+                        return Err("Stale reset altered native input state.".into());
+                    }
+                }
+                Ok(
+                    json!({"version":reset.version,"window":reset.window,"generation":reset.generation}),
+                )
+            }
+            WorkspaceUiTest::ResetReply {
+                session,
+                version,
+                window,
+                generation,
+            } => {
+                let all = self.ivars().workspace_browsers.borrow();
+                let p = all.get(&session).ok_or("Viewer unavailable.")?;
+                p.view.finish_reset(
+                    crate::workspace_input::Reset {
+                        version,
+                        window,
+                        generation,
+                    },
+                    Ok(()),
+                );
+                Ok(json!({"submitted":true}))
+            }
+            WorkspaceUiTest::Press { tag } => {
+                let panel = self.ivars().activity.borrow();
+                let p = panel
+                    .as_ref()
+                    .filter(|p| p.window.isVisible())
+                    .ok_or("Activity is closed.")?;
+                p.actions.get(tag).ok_or("Stale Activity control.")?;
+                let button = p
+                    .content
+                    .subviews()
+                    .iter()
+                    .find_map(|v| {
+                        v.downcast::<NSButton>()
+                            .ok()
+                            .filter(|b| b.tag() == tag as isize && b.isEnabled())
+                    })
+                    .ok_or("Activity control unavailable.")?;
+                // Invoke the AppKit action from the run loop so a modal dialog can
+                // receive subsequent control-socket requests on the main dispatch queue.
+                unsafe {
+                    button.performSelector_withObject_afterDelay(sel!(performClick:), None, 0.01);
+                }
+                Ok(json!({"scheduled":true}))
+            }
+            WorkspaceUiTest::Answer {
+                window,
+                button,
+                text,
+            } => {
+                let modal = NSApplication::sharedApplication(self.mtm())
+                    .modalWindow()
+                    .filter(|w| w.windowNumber() == window)
+                    .ok_or("Dialog changed.")?;
+                let view = modal.contentView().ok_or("Dialog unavailable.")?;
+                let views = descendants(&view);
+                let button = views
+                    .iter()
+                    .filter_map(|v| v.downcast_ref::<NSButton>())
+                    .find(|b| b.title().to_string() == button && b.isEnabled())
+                    .ok_or("Dialog button unavailable.")?;
+                if let Some(text) = text {
+                    let field = views
+                        .iter()
+                        .filter_map(|v| v.downcast_ref::<NSTextField>())
+                        .find(|f| f.isEditable())
+                        .ok_or("Dialog has no editable field.")?;
+                    field.setStringValue(&ns(&text));
+                }
+                unsafe {
+                    button.performClick(None);
+                }
+                Ok(json!({"clicked":true}))
+            }
+            WorkspaceUiTest::Input { session, event } => {
+                let all = self.ivars().workspace_browsers.borrow();
+                let p = all
+                    .get(&session)
+                    .filter(|p| p.window.isVisible())
+                    .ok_or("Viewer unavailable.")?;
+                let now = NSProcessInfo::processInfo().systemUptime();
+                let key = |kind, code, flags, timestamp: Option<f64>| {
+                    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                        kind, NSPoint::new(0.0,0.0), NSEventModifierFlags(flags),
+                        timestamp.unwrap_or(now), p.window.windowNumber(), None, &ns(""), &ns(""), false, code)
+                        .ok_or("Could not construct native event.")
+                };
+                match event {
+                    NativeEvent::Close => {
+                        p.window.close();
+                    }
+                    NativeEvent::Blur => {
+                        p.view.resignFirstResponder();
+                    }
+                    NativeEvent::Modifiers { flags, timestamp } => {
+                        p.view
+                            .flagsChanged(&*key(NSEventType::FlagsChanged, 0, flags, timestamp)?)
+                    }
+                    NativeEvent::Key {
+                        code,
+                        down,
+                        flags,
+                        timestamp,
+                    } => {
+                        let event = key(
+                            if down {
+                                NSEventType::KeyDown
+                            } else {
+                                NSEventType::KeyUp
+                            },
+                            code,
+                            flags,
+                            timestamp,
+                        )?;
+                        if down {
+                            p.view.keyDown(&event);
+                        } else {
+                            p.view.keyUp(&event);
+                        }
+                    }
+                    NativeEvent::Shortcut {
+                        code,
+                        flags,
+                        timestamp,
+                    } => {
+                        p.window.makeKeyAndOrderFront(None);
+                        p.window.makeFirstResponder(Some(&p.view));
+                        let accepted = p.view.performKeyEquivalent(&*key(
+                            NSEventType::KeyDown,
+                            code,
+                            flags,
+                            timestamp,
+                        )?);
+                        return Ok(
+                            json!({"accepted":accepted,"key_window":p.window.isKeyWindow()}),
+                        );
+                    }
+                    NativeEvent::Click { x, y, timestamp } => {
+                        let location = p.view.convertPoint_toView(NSPoint::new(x, y), None);
+                        let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                            NSEventType::LeftMouseDown,location,NSEventModifierFlags::empty(),timestamp.unwrap_or(now),
+                            p.window.windowNumber(),None,0,1,1.0).ok_or("Could not construct native event.")?;
+                        p.view.mouseDown(&event);
+                    }
+                }
+                Ok(json!({"submitted":true}))
+            }
+        }
+    }
+}

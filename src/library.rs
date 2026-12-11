@@ -3208,6 +3208,9 @@ impl Manager {
     // ------------------------------------------------------------------ control socket
 
     pub(crate) fn handle(&self, line: &str) -> String {
+        if let Some(request) = line.strip_prefix("workspace-ui ") {
+            return self.workspace_ui_test(request);
+        }
         let mut parts = line.split_whitespace();
         let cmd = parts.next().unwrap_or("");
         let name = parts.next().unwrap_or("").to_string();
@@ -3690,3 +3693,4 @@ fn _unused(_: Duration) {}
 
 include!("workspace_activity.rs");
 include!("workspace_browser.rs");
+include!("workspace_ui_test.rs");

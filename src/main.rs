@@ -16,6 +16,8 @@ mod certs;
 mod cli;
 mod debian;
 mod firstboot;
+mod keyboard;
+mod workspace_input;
 mod login;
 mod omarchy;
 mod ops;
@@ -2601,7 +2603,7 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
-        "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
+        "workspace-ui" | "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {

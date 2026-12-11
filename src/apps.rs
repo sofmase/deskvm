@@ -1179,28 +1179,9 @@ impl AppView {
     /// Modifier keys, from the device-dependent bits so left and right are told apart.
     /// ⌘ is Ctrl in the guest and ⌃ is Meta (Super).
     fn modifiers(&self, flags: usize) {
-        const MAP: [(usize, u32); 8] = [
-            (0x02, 42),   // left shift
-            (0x04, 54),   // right shift
-            (0x01, 125),  // left control → left meta
-            (0x2000, 126), // right control → right meta
-            (0x20, 56),   // left option → left alt
-            (0x40, 100),  // right option → right alt (AltGr)
-            (0x08, 29),   // left command → left ctrl
-            (0x10, 97),   // right command → right ctrl
-        ];
         let old = self.ivars().mods.replace(flags);
-        for (bit, code) in MAP {
-            let (was, is) = (old & bit != 0, flags & bit != 0);
-            if was != is {
-                self.send_key(code, is);
-            }
-        }
-        // Caps Lock reports its state, not the key: tap it when the state changes.
-        let caps = 1 << 16;
-        if (old ^ flags) & caps != 0 {
-            self.send_key(58, true);
-            self.send_key(58, false);
+        for (code, pressed) in crate::keyboard::modifier_changes(old, flags) {
+            self.send_key(code, pressed);
         }
     }
 
@@ -1209,19 +1190,7 @@ impl AppView {
     /// into shortcuts), and press one that is down but was never sent.
     fn sync_mods(&self, f: NSEventModifierFlags) {
         let old = self.ivars().mods.get();
-        let mut m = old;
-        for (flag, both, left) in [
-            (NSEventModifierFlags::Shift, 0x02 | 0x04, 0x02),
-            (NSEventModifierFlags::Control, 0x01 | 0x2000, 0x01),
-            (NSEventModifierFlags::Option, 0x20 | 0x40, 0x20),
-            (NSEventModifierFlags::Command, 0x08 | 0x10, 0x08),
-        ] {
-            if !f.contains(flag) {
-                m &= !both;
-            } else if m & both == 0 {
-                m |= left;
-            }
-        }
+        let m = crate::keyboard::sync_modifiers(old, f);
         if m != old {
             // Should be rare: log it, it points at a missed flagsChanged somewhere.
             vm_log_name(&self.ivars().vm, &format!("app window {}: modifiers resynced {old:#x} → {m:#x}", self.ivars().id));

@@ -5,12 +5,17 @@ use objc2_foundation::{NSDataBase64DecodingOptions, NSProcessInfo};
 use sessions::window::Input as BrowserInput;
 
 struct BrowserViewIvars {
-    input: mpsc::SyncSender<(i64, u32, BrowserInput)>,
+    input: crate::workspace_input::Queue,
+    reset: Cell<Option<crate::workspace_input::Reset>>,
+    generation: Cell<u64>,
+    input_error: RefCell<Option<String>>,
     version: Cell<i64>,
     window_id: Cell<u32>,
     human: Cell<bool>,
     enabled_at: Cell<f64>,
     logical: Cell<(f64, f64)>,
+    modifiers: Cell<usize>,
+    pressed: RefCell<std::collections::BTreeSet<u32>>,
 }
 define_class!(
     #[unsafe(super(NSImageView))]
@@ -19,6 +24,15 @@ define_class!(
     #[ivars=BrowserViewIvars]
     struct BrowserView;
     unsafe impl NSObjectProtocol for BrowserView {}
+    unsafe impl NSWindowDelegate for BrowserView {
+        #[unsafe(method(windowDidResignKey:))]
+        fn lost_focus(&self, _notification:&NSNotification) { self.release_keys(); }
+        #[unsafe(method(windowWillClose:))]
+        fn closing(&self, _notification:&NSNotification) {
+            self.release_keys();
+            self.ivars().human.set(false);
+        }
+    }
     impl BrowserView {
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self)->bool {true}
@@ -32,29 +46,157 @@ define_class!(
         }
         #[unsafe(method(keyDown:))]
         fn key_down(&self,event:&NSEvent){
-            if let Some(code)=crate::apps::evdev_key(event.keyCode()){
-                self.submit(event,BrowserInput::Key{code,pressed:true});
-            }
+            self.key(event, true);
         }
         #[unsafe(method(keyUp:))]
-        fn key_up(&self,event:&NSEvent){
-            if let Some(code)=crate::apps::evdev_key(event.keyCode()){
-                self.submit(event,BrowserInput::Key{code,pressed:false});
+        fn key_up(&self,event:&NSEvent){ self.key(event, false); }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self,event:&NSEvent){
+            if self.accepts_event(event) { self.modifiers(event.modifierFlags().0); }
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self,event:&NSEvent)->objc2::runtime::Bool {
+            let me = self as *const Self as *const u8;
+            let focused = self.window().is_some_and(|w| w.isKeyWindow()
+                && w.firstResponder().is_some_and(|r| Retained::as_ptr(&r) as *const u8 == me));
+            if !focused || event.keyCode()==0x32 || !self.accepts_event(event) {
+                return objc2::runtime::Bool::NO;
             }
+            self.key(event,true);
+            objc2::runtime::Bool::YES
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self)->bool {
+            self.release_keys();
+            true
         }
     }
 );
 impl BrowserView {
-    fn submit(&self, e: &NSEvent, input: BrowserInput) {
+    fn accepts_event(&self, event: &NSEvent) -> bool {
         let v = self.ivars();
-        if v.human.get() && v.window_id.get() != 0 && e.timestamp() >= v.enabled_at.get() {
-            if v.input
-                .try_send((v.version.get(), v.window_id.get(), input))
-                .is_err()
-            {
-                self.show_input_error("Input queue is full. Return control to release held keys.");
+        v.human.get()
+            && v.reset.get().is_none()
+            && v.window_id.get() != 0
+            && event.timestamp() >= v.enabled_at.get()
+    }
+    fn submit(&self, e: &NSEvent, input: BrowserInput) {
+        if self.accepts_event(e) {
+            let flags =
+                crate::keyboard::sync_modifiers(self.ivars().modifiers.get(), e.modifierFlags());
+            self.modifiers(flags);
+            self.send_input(input);
+        }
+    }
+    fn send_input(&self, input: BrowserInput) {
+        let v = self.ivars();
+        if v.human.get() && v.reset.get().is_none() {
+            if let Err(error) = v.input.send(v.version.get(), v.window_id.get(), input) {
+                self.reset_input(v.version.get(), v.window_id.get(), &error);
             }
         }
+    }
+    fn reset_input(&self, version: i64, window: u32, error: &str) {
+        let v = self.ivars();
+        if v.version.get() != version || v.window_id.get() != window || v.reset.get().is_some() {
+            return;
+        }
+        let generation = v.generation.get() + 1;
+        v.generation.set(generation);
+        let reset = crate::workspace_input::Reset {
+            version,
+            window,
+            generation,
+        };
+        v.reset.set(Some(reset));
+        let message = format!("{error} Input paused while held keys are released.");
+        *v.input_error.borrow_mut() = Some(message.clone());
+        self.show_input_error(&message);
+        if let Err(error) = v.input.release(reset) {
+            self.finish_reset(reset, Err(error));
+        }
+    }
+    fn finish_reset(&self, reset: crate::workspace_input::Reset, result: Result<(), String>) {
+        let v = self.ivars();
+        if v.reset.get() != Some(reset)
+            || v.version.get() != reset.version
+            || v.window_id.get() != reset.window
+        {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                v.pressed.borrow_mut().clear();
+                v.modifiers.set(v.modifiers.get() & (1 << 16));
+                v.reset.set(None);
+                v.input_error.borrow_mut().take();
+                v.enabled_at
+                    .set(NSProcessInfo::processInfo().systemUptime());
+            }
+            Err(error) => {
+                let message =
+                    format!("{error} Input paused. Return control before taking it again.");
+                *v.input_error.borrow_mut() = Some(message.clone());
+                self.show_input_error(&message);
+            }
+        }
+    }
+    fn modifiers(&self, flags: usize) {
+        let old = self.ivars().modifiers.replace(flags);
+        for (code, pressed) in crate::keyboard::modifier_changes(old, flags) {
+            self.send_input(BrowserInput::Key { code, pressed });
+        }
+    }
+    fn key(&self, event: &NSEvent, down: bool) {
+        if !self.accepts_event(event) {
+            return;
+        }
+        self.modifiers(crate::keyboard::sync_modifiers(
+            self.ivars().modifiers.get(),
+            event.modifierFlags(),
+        ));
+        let Some(code) = crate::apps::evdev_key(event.keyCode()) else {
+            return;
+        };
+        if down {
+            if event.isARepeat() {
+                return;
+            }
+            self.send_input(BrowserInput::Key {
+                code,
+                pressed: true,
+            });
+            if event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Command)
+            {
+                // AppKit omits keyUp for Command combinations.
+                self.send_input(BrowserInput::Key {
+                    code,
+                    pressed: false,
+                });
+            } else {
+                self.ivars().pressed.borrow_mut().insert(code);
+            }
+        } else if self.ivars().pressed.borrow_mut().remove(&code) {
+            self.send_input(BrowserInput::Key {
+                code,
+                pressed: false,
+            });
+        }
+    }
+    fn release_keys(&self) {
+        let keys = std::mem::take(&mut *self.ivars().pressed.borrow_mut());
+        for code in keys {
+            self.send_input(BrowserInput::Key {
+                code,
+                pressed: false,
+            });
+        }
+        self.modifiers(self.ivars().modifiers.get() & (1 << 16));
     }
     fn show_input_error(&self, msg: &str) {
         if let Some(w) = self.window() {
@@ -86,6 +228,13 @@ impl BrowserView {
         if v.version.get() != s.version || human != v.human.get() {
             v.enabled_at
                 .set(NSProcessInfo::processInfo().systemUptime());
+            v.pressed.borrow_mut().clear();
+            v.modifiers.set(v.modifiers.get() & (1 << 16));
+        }
+        if v.version.get() != s.version {
+            // The ownership transition has already fenced and released old guest input.
+            v.reset.set(None);
+            v.input_error.borrow_mut().take();
         }
         v.logical.set(size);
         v.window_id.set(
@@ -109,6 +258,9 @@ impl BrowserView {
                 controller,
                 frame["title"].as_str().unwrap_or("Firefox")
             )));
+            if let Some(error) = v.input_error.borrow().as_deref() {
+                self.show_input_error(error);
+            }
         }
         Ok(())
     }
@@ -124,58 +276,78 @@ impl Manager {
     fn open_workspace_browser(&self, id: &str) {
         let mtm = self.mtm();
         let mut all = self.ivars().workspace_browsers.borrow_mut();
-        if let Some(p) = all.get(id).filter(|p| p.window.isVisible()) {
+        if let Some(p) = all.get(id) {
+            p.view
+                .ivars()
+                .enabled_at
+                .set(NSProcessInfo::processInfo().systemUptime());
+            p.window.makeFirstResponder(Some(&p.view));
             p.window.makeKeyAndOrderFront(None);
             return;
         }
         let Ok(instance) = getrandom::u64() else {
             return;
         };
-        let (input, events) = mpsc::sync_channel(64);
         let session = id.to_owned();
-        std::thread::spawn(move || {
-            for (version, window, event) in events {
-                let Ok(request) = getrandom::u64() else { break };
+        let report_session = session.clone();
+        let input = crate::workspace_input::Queue::new(
+            move |version, window, event| {
+                let request = getrandom::u64().map_err(|e| e.to_string())?;
                 let result = sessions::human(OwnerCommand::WindowInput {
                     session: session.clone(),
                     version,
                     operation: format!("viewer-{request:016x}"),
                     window,
-                    event,
+                    event: event.clone(),
                 });
-                if let Err(e) = result.and_then(|r| {
+                result.and_then(|r| {
                     if r["status"] == "delivered" {
                         Ok(())
                     } else {
                         Err("Input declined. Refresh the window before trying again.".into())
                     }
-                }) {
-                    let session = session.clone();
-                    DispatchQueue::main().exec_async(move || {
-                        MANAGER.with(|m| {
-                            if let Some(m) = m.get()
-                                && let Some(p) = m
-                                    .ivars()
-                                    .workspace_browsers
-                                    .borrow()
-                                    .get(&session)
-                                    .filter(|p| p.instance == instance)
-                            {
-                                p.view.show_input_error(&e);
+                })
+            },
+            move |outcome| {
+                let session = report_session.clone();
+                DispatchQueue::main().exec_async(move || {
+                    MANAGER.with(|m| {
+                        if let Some(m) = m.get()
+                            && let Some(p) = m
+                                .ivars()
+                                .workspace_browsers
+                                .borrow()
+                                .get(&session)
+                                .filter(|p| p.instance == instance)
+                        {
+                            match outcome {
+                                crate::workspace_input::Outcome::Failed {
+                                    version,
+                                    window,
+                                    error,
+                                } => p.view.reset_input(version, window, &error),
+                                crate::workspace_input::Outcome::Released { reset, result } => {
+                                    p.view.finish_reset(reset, result)
+                                }
                             }
-                        })
-                    });
-                }
-            }
-        });
+                        }
+                    })
+                });
+            },
+        );
         let bounds = rect(0.0, 0.0, 768.0, 576.0);
         let this = BrowserView::alloc(mtm).set_ivars(BrowserViewIvars {
             input,
+            reset: Cell::new(None),
+            generation: Cell::new(0),
+            input_error: RefCell::default(),
             version: Cell::new(0),
             window_id: Cell::new(0),
             human: Cell::new(false),
             enabled_at: Cell::new(f64::INFINITY),
             logical: Cell::new((0.0, 0.0)),
+            modifiers: Cell::new(0),
+            pressed: RefCell::default(),
         });
         let view: Retained<BrowserView> = unsafe { msg_send![super(this),initWithFrame:bounds] };
         view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
@@ -193,6 +365,7 @@ impl Manager {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&ns("Connecting to Firefox"));
         window.setContentView(Some(&view));
+        window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         window.makeFirstResponder(Some(&view));
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -211,18 +384,30 @@ impl Manager {
     }
     fn refresh_workspace_browsers(&self) {
         let mut panels = self.ivars().workspace_browsers.borrow_mut();
-        panels.retain(|_, p| p.window.isVisible());
+        // Retain a closed viewer and its input queue until its workspace ends.
+        // Reopening must not race old key releases from a second queue.
         for (session, p) in panels.iter_mut().filter(|(_, p)| !p.loading) {
             p.loading = true;
             let id = session.clone();
             let seq = p.sequence;
             let instance = p.instance;
             std::thread::spawn(move || {
+                let mut terminal = false;
                 let result = (|| {
                     let s = sessions::activity()?
                         .into_iter()
                         .find(|s| s.session == id)
-                        .ok_or("Workspace unavailable.")?;
+                        .filter(|s| {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs() as i64;
+                            s.phase == "ready" && s.expires > now
+                        });
+                    let Some(s) = s else {
+                        terminal = true;
+                        return Err("Workspace unavailable.".into());
+                    };
                     let frame = sessions::human(OwnerCommand::WindowObserve {
                         session: id.clone(),
                         version: s.version,
@@ -239,6 +424,10 @@ impl Manager {
                             return;
                         };
                         p.loading = false;
+                        if !p.window.isVisible() && terminal {
+                            all.remove(&id);
+                            return;
+                        }
                         let update = result.and_then(|(s, frame)| {
                             p.view.install(&s, &frame)?;
                             p.sequence = frame["sequence"].as_u64();
@@ -246,6 +435,7 @@ impl Manager {
                         });
                         if let Err(e) = update {
                             p.sequence = None;
+                            p.view.release_keys();
                             p.view.ivars().human.set(false);
                             p.view.setImage(None);
                             p.view.show_input_error(&e);

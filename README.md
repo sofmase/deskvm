@@ -342,6 +342,8 @@ Install the managed browser pack from this development build with `deskvm worksp
 
 Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Workspace Activity**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in Activity to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
 
+The native viewer forwards Shift and Option and maps Mac Command to Linux Control. Losing focus or closing the viewer releases held keys. If input fills its queue, the viewer pauses while an ordered release reaches the guest. A missing release acknowledgment keeps input paused and shows recovery guidance. An ownership transfer establishes a new input boundary before the next controller receives access. Reopening the viewer uses its existing input queue.
+
 ## Status
 
 See [AGENTS.md](AGENTS.md) for the backlog and the progress log, and

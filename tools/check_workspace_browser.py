@@ -7,7 +7,7 @@ import time
 from workspace_browser_fixture import button_visible
 
 
-def prepare_browser_project(lib):
+def prepare_browser_project(lib, html=None):
     def cli(*args):
         result=lib.cli(*args)
         if result.returncode:
@@ -22,7 +22,7 @@ def prepare_browser_project(lib):
     src=lib.root/"web-project"
     src.mkdir()
     page=src/"index.html"
-    page.write_text("""<!doctype html><meta charset=utf-8><style>body{font:36px sans-serif}button{position:fixed;inset:0;width:100%;height:100%;font:inherit;background:#244271;color:white}</style>
+    page.write_text(html if html is not None else """<!doctype html><meta charset=utf-8><style>body{font:36px sans-serif}button{position:fixed;inset:0;width:100%;height:100%;font:inherit;background:#244271;color:white}</style>
 <button id=b>Layout</button><script>let clicks=0,keys='',id=crypto.randomUUID();function show(){document.title=id+'|'+clicks+'|'+keys;b.textContent='Choice '+clicks+' '+keys}document.onclick=()=>{clicks++;show()};document.onkeydown=e=>{if(e.key.length===1){keys+=e.key;show()}};show()</script>""")
     def git(*args):
         subprocess.run(["git","-C",src,*args],check=True,capture_output=True)
