@@ -413,6 +413,13 @@ impl Manager {
                 );
                 y += 22.0;
             }
+            if s.cleanup_pending {
+                text(
+                    "VM retirement or disk cleanup pending",
+                    12.0, false, true, 29.0, y, w - 60.0,
+                );
+                y += 22.0;
+            }
             if s.phase == "finalized" {
                 let kept = saved_results
                     .as_ref()

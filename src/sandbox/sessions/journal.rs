@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub network: Option<Grant>,
     pub queue_position: Option<i64>,
     pub origin: Option<HumanOrigin>,
+    pub cleanup_pending: bool,
 }
 fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
@@ -49,7 +50,7 @@ fn public_policy<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase='queued' AND s.expires>unixepoch() THEN (SELECT count(*) FROM sessions q JOIN clients qc ON qc.id=q.client WHERE q.phase='queued' AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND q.rowid<=s.rowid) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         session: r.get(0)?,
@@ -81,6 +82,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
                 )
             })?,
         queue_position: r.get(19)?,
+        cleanup_pending: r.get(21)?,
         origin: r
             .get::<_, Option<String>>(20)?
             .map(|s| serde_json::from_str(&s))
@@ -1014,6 +1016,7 @@ mod tests {
         db.reconcile().unwrap();
         let state = db.get(id).unwrap();
         assert_eq!(state.phase, "lost");
+        assert!(!state.cleanup_pending);
         assert!(state.admit("agent", 1).is_err());
         assert_eq!(
             db.replay(&state, "one", "first-hash").unwrap().unwrap()["stdout"],
@@ -1026,12 +1029,14 @@ mod tests {
         assert!(db.replay(&state, "two", "another-hash").is_err());
         db.end(id, "expired").unwrap();
         assert_eq!(db.cleanup_pending().unwrap(), vec![id.clone()]);
+        assert!(db.get(id).unwrap().cleanup_pending);
         assert!(
             db.replay(&db.get(id).unwrap(), "one", "first-hash")
                 .is_err()
         );
         db.cleaned(id).unwrap();
         assert!(db.cleanup_pending().unwrap().is_empty());
+        assert!(!db.get(id).unwrap().cleanup_pending);
         drop(db);
         fs::remove_dir_all(path).unwrap();
     }

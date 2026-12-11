@@ -37,23 +37,56 @@ def check(lib):
     def ui(action="inspect",**fields):
         result=lib.cli("workspace-ui",json.dumps(dict(action=action,**fields)))
         value=json.loads(result.stdout);assert value["ok"],value;return value["result"]
-    def press(action,identity=""):
-        view=until(ui,lambda v:any(b["action"]==action and b["session"]==identity and b["enabled"] for b in v["actions"]))
-        button=next(b for b in view["actions"] if b["action"]==action and b["session"]==identity and b["enabled"])
-        ui("press",tag=button["tag"])
+    def press(action,identity="",deadline=None):
+        # An API handoff may precede the next native render. Wait for the button
+        # from that exact lease instead of scheduling an older human control.
+        deadline=deadline if deadline is not None else time.monotonic()+45
+        def attempt():
+            current=next((s for s in all_states() if s["session"]==identity),None)
+            button=next((b for b in ui()["actions"] if b["action"]==action and
+                         b["session"]==identity and b["enabled"] and
+                         (current is None or b["version"]==current["version"])),None)
+            if button is None:return None
+            response=lib.cli("workspace-ui",json.dumps(dict(action="press",tag=button["tag"])))
+            value=json.loads(response.stdout)
+            if not value["ok"] and value["error"]=="Stale Activity control.":
+                return None  # The hook rejected it before scheduling any action.
+            assert value["ok"],value
+            return button
+        remaining=deadline-time.monotonic()
+        assert remaining>0,"Timed out opening a current Activity control"
+        return until(attempt,bool,seconds=remaining)
     def modal(button):return until(ui,lambda v:v["modal"] and button in v["modal"]["buttons"])["modal"]
     def answer(button,text=None):
         view=modal(button);ui("answer",window=view["window"],button=button,text=text)
     def native_create(action="copies",identity=None,second="Approach B"):
         before={s["session"] for s in all_states()}
-        press(action,identity or client)
-        view=modal("Create copies")
+        deadline=time.monotonic()+45
+        selected=press(action,identity or client,deadline=deadline)
+        def form():
+            nonlocal selected
+            view=ui()
+            if view["modal"]:
+                assert "Create copies" in view["modal"]["buttons"],view["modal"]
+                return view["modal"]
+            replacement=any(b["action"]==action and b["session"]==(identity or client) and
+                            b["enabled"] and b["tag"]!=selected["tag"] for b in view["actions"])
+            if replacement and not any(b["tag"]==selected["tag"] for b in view["actions"]):
+                # Press is deferred through the AppKit loop. A render can retire
+                # its tag before delivery, which production correctly rejects.
+                # Reopen only the form after proven tag retirement; never replay
+                # the Create copies confirmation or a mutation with unknown result.
+                selected=press(action,identity or client,deadline=deadline)
+            return None
+        remaining=deadline-time.monotonic()
+        assert remaining>0,"Timed out opening the copy form"
+        view=until(form,bool,seconds=remaining)
         text="\n".join(view["text"])
         assert "index.html" in text and "revocation ends these copies" in text
         assert "Network:" in text and "Command limit:" in text
         if action=="fork_copy":assert "The source stays running" in text and "source deadline:" in text and "selected lifetime is a maximum" in text
         ui("field",window=view["window"],tag=2302,value=second)
-        answer("Create copies")
+        ui("answer",window=view["window"],button="Create copies")
         expected=2 if second else 1
         added=until(all_states,lambda rows:len([s for s in rows if s["session"] not in before])==expected)
         return [s for s in added if s["session"] not in before]

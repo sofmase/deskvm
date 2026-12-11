@@ -55,6 +55,37 @@ the exact reviewed patch, while parking must retain a recoverable runtime.
 not expose it. Its direct calls bypass the broker lifecycle, so it cannot establish
 lease authorization, restart recovery, queue fairness or production retention.
 
+## Implemented worker retirement exclusion
+
+Retained workers now inherit a per-workspace file lock at
+`.workspaces/worker-locks/<session>.lock`, outside live disks and future checkpoint
+or attempt paths. The broker closes its reference after spawning the worker.
+The worker verifies the inherited inode, restores close-on-exec, and keeps this
+lock and its capacity reservation until process exit, including error reporting
+and asynchronous VZ teardown. Cleanup never unlocks or replaces the lock inode.
+
+End, release, revocation, expiry, failed preparation and finalization use the same
+guarded deletion. A surviving worker leaves cleanup pending. Session responses
+expose `cleanup_pending`, and Activity says **VM retirement or disk cleanup
+pending** separately from ended access. A filesystem failure after access is
+revoked does not turn that committed change into a failed End or stop revocation
+of other sessions. The durable cleanup intent survives a broker restart.
+
+An empty new lock is not evidence that a worker launched by an older build has
+exited. Such cleanup holds the admission lock and both actual capacity slots
+through deletion. An unrelated active VM can therefore delay legacy cleanup.
+The version marker is written only before a new guarded launch; inspecting or
+cleaning a legacy workspace never upgrades that marker. Unknown or damaged
+markers fail closed. Stable lock files remain after cleanup; session IDs and live
+directories are not reused after End.
+
+The isolated queue fixture checks a stopped surviving worker across a broker
+crash and End: its disk, lock inode and reservation remain until exit, an
+unauthorized duplicate worker cannot touch its disk, and native Activity reports
+pending cleanup. It also checks cleanup errors across restart and multi-session
+revocation. With `--legacy-binary`, it runs an actual previous-build worker
+through an upgrade and two broker crashes before allowing cleanup.
+
 ## Required lifecycle integration
 
 ```mermaid
@@ -82,10 +113,10 @@ Implementation gates, in dependency order:
    current policy, original expiry, resume owner and pending human request. Reject
    unsupported profiles before closing live admission. Validate save support for
    the actual device configuration before beginning the transition.
-2. Hold `worker.lock` at a stable session path outside all live disks, attempts and
-   checkpoints. The worker inherits that lock and the existing capacity reservation.
-   Never replace the inode while a worker might still survive. A complete saved
-   set does not establish worker exit or free a reservation.
+2. Reuse the implemented stable worker exclusion for every future restore attempt.
+   Never replace its inode while a worker might still survive. A complete saved
+   set does not establish worker exit or free a reservation. The existing guarded
+   cleanup covers live workspaces; checkpoint and attempt cleanup must join it.
 3. Add transactional lifecycle request/replay records. Parking invalidates old
    leases, grants and adoption offers. It rejects active commands and in-use grants.
    A failed park may return to Ready only after a confirmed resume and new fence;

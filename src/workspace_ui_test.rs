@@ -104,6 +104,7 @@ impl Manager {
             }
             WorkspaceUiTest::Inspect => {
                 let mut actions = Vec::new();
+                let mut activity_text = Vec::new();
                 if let Some(panel) = self
                     .ivars()
                     .activity
@@ -112,6 +113,11 @@ impl Manager {
                     .filter(|p| p.window.isVisible())
                 {
                     for view in panel.content.subviews().iter() {
+                        if let Some(label) = view.downcast_ref::<NSTextField>() {
+                            if !label.isEditable() {
+                                activity_text.push(label.stringValue().to_string());
+                            }
+                        }
                         if let Some(button) = view.downcast_ref::<NSButton>() {
                             if let Some(target) = panel.actions.get(button.tag() as usize) {
                                 actions.push(json!({"tag":button.tag(),"label":button.title().to_string(),
@@ -154,7 +160,7 @@ impl Manager {
                             .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
                         json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
-                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal}))
+                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text}))
             }
             WorkspaceUiTest::CheckReset { session } => {
                 let all = self.ivars().workspace_browsers.borrow();

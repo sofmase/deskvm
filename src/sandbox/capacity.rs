@@ -159,6 +159,21 @@ pub(super) fn configure(
     )
 }
 
+// Legacy workers have no per-workspace exclusion. Hold the admission lock and
+// every slot until their disks are removed; checking occupancy alone races a
+// new VM. Nonblocking acquisition leaves cleanup pending while any VM survives.
+pub(super) fn idle_guard(root: &Path) -> Result<Option<Vec<File>>, String> {
+    prepare_root(root)?;
+    let mut locks = Vec::new();
+    for name in ["admission.lock", "slot-0.lock", "slot-1.lock"] {
+        let Some(lock) = Slot::try_lock(&root.join(name), true)? else {
+            return Ok(None);
+        };
+        locks.push(lock);
+    }
+    Ok(Some(locks))
+}
+
 pub(super) struct Slot {
     pub(super) index: u8,
     pub(super) dir: PathBuf,
@@ -314,9 +329,11 @@ mod tests {
         };
         let first = acquire(2);
         let inherited = first.lock.try_clone().unwrap();
+        assert!(idle_guard(&root).unwrap().is_none());
         fs::write(root.join(format!("slot-{}.json", first.index)), b"broken").unwrap();
         assert!(Slot::reserve(&root, 2, true).unwrap().is_none());
         drop(first);
+        assert!(idle_guard(&root).unwrap().is_none());
         assert!(Slot::reserve(&root, 2, true).unwrap().is_none());
         drop(inherited);
         let replacement = acquire(4);
@@ -338,6 +355,19 @@ mod tests {
         };
         assert!(error.contains("reducing capacity"), "{error}");
         drop(replacement);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let guard = loop {
+            if let Some(guard) = idle_guard(&root).unwrap() { break guard; }
+            assert!(Instant::now() < deadline, "idle pool stayed occupied");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(Slot::reserve(&root, 2, true).unwrap().is_none());
+        // Legacy cleanup holds both slots, even if configured capacity is one.
+        for index in 0..2 {
+            assert!(Slot::try_lock(&root.join(format!("slot-{index}.lock")), false).unwrap().is_none());
+        }
+        drop(guard);
+        drop(acquire(2));
         fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 }

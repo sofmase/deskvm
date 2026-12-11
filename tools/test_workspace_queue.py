@@ -1,6 +1,7 @@
 """Real-VM admission, queue recovery and native capacity controls in one isolated library."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -205,6 +206,17 @@ print('PASS: Deep Agents pending exception preserves IDs and explicit cancellati
     first = ready(acquire("broker-crash"))
     queued = acquire("after-broker-crash")
     survivor = worker_pid(first)
+    workspace = lib.root / ".workspaces" / first["session"]
+    lock = lib.root / ".workspaces/worker-locks" / (first["session"] + ".lock")
+    inode = lock.stat().st_ino
+    disk_before = (workspace / "disk").stat()
+    def lock_busy():
+        with lock.open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
     os.kill(survivor, signal.SIGSTOP)
     try:
         lib.stop(crash=True)
@@ -215,12 +227,29 @@ print('PASS: Deep Agents pending exception preserves IDs and explicit cancellati
         assert status["phase"] == "queued" and status["expires"] == queued["expires"]
         assert capacity()["used_vms"] == 1
         assert acquire("after-broker-crash")["session"] == queued["session"]
+        ended = end(first)
+        assert ended["phase"] == "ended" and ended["cleanup_pending"], ended
+        assert lock_busy() and lock.stat().st_ino == inode
+        assert workspace.is_dir()
+        # A restarted broker may acknowledge End, but its sweeper must not delete
+        # the disk of the stopped, surviving worker or reuse its reservation.
+        time.sleep(1.2)
+        assert state(first)["cleanup_pending"] and workspace.is_dir()
+        assert capacity()["used_vms"] == 1 and state(queued)["phase"] == "queued"
+        duplicate = lib.cli("workspace", "worker", first["session"])
+        assert duplicate.returncode and "Missing workspace worker exclusion" in duplicate.stderr
+        disk_after = (workspace / "disk").stat()
+        assert (disk_before.st_ino, disk_before.st_size) == (disk_after.st_ino, disk_after.st_size)
+        lib.cli("activity").check_returncode()
+        until(ui, lambda v: "VM retirement or disk cleanup pending" in v["activity_text"])
     finally:
         os.kill(survivor, signal.SIGCONT)
     queued = ready(queued)
+    until(lambda: state(first), lambda v: not v["cleanup_pending"])
+    assert not workspace.exists() and not lock_busy() and lock.stat().st_ino == inode
     end(queued)
     idle()
-    print("PASS: broker crash preserves queued identity/deadline and inherited lock until old worker exits", flush=True)
+    print("PASS: broker crash and End preserve live disk, stable exclusion, queued deadline and capacity until worker exit; Activity reports pending cleanup", flush=True)
 
     first = ready(acquire("revocation-gap-holder"))
     revoked_key, revoked_client = lib.pair("Revocation gap")
@@ -256,12 +285,110 @@ print('PASS: Deep Agents pending exception preserves IDs and explicit cancellati
     assert (source / "hello").read_text() == "baseline\n"
     print("PASS: failed launch releases capacity, preserves sibling and never changes source files", flush=True)
 
+    def corrupt_marker(s):
+        path = lib.root / ".workspaces/worker-locks" / (s["session"] + ".lock")
+        original = path.read_bytes()
+        path.write_bytes(b"unknown format")
+        return path, original
+    # Access changes commit even if subsequent disk cleanup fails. A bad marker
+    # is a deterministic fail-closed filesystem condition without changing permissions.
+    first = ready(acquire("end-cleanup-error"))
+    broken, original = corrupt_marker(first)
+    ended = end(first)
+    assert ended["phase"] == "ended" and ended["cleanup_pending"]
+    assert (lib.root / ".workspaces" / first["session"]).is_dir()
+    lib.stop(crash=True)
+    lib.start()
+    assert state(first)["cleanup_pending"]
+    broken.write_bytes(original)
+    until(lambda: state(first), lambda s: not s["cleanup_pending"])
+    assert not (lib.root / ".workspaces" / first["session"]).exists()
+
+    revoke_key, revoke_client = lib.pair("Cleanup error revocation")
+    pending = [rpc(revoke_key, "acquire", project="project-a", conversation="revoke-errors",
+                   profile="offline", request_id=f"revoke-{i}", ttl_seconds=180) for i in range(2)]
+    victims = [until(lambda s=s: rpc(revoke_key, "reconnect", **scope(s))["workspace"],
+                     lambda s: s["phase"] == "ready") for s in pending]
+    broken, original = corrupt_marker(victims[0])
+    rpc(None, "revoke", client=revoke_client)
+    ended = {s["session"]: s for s in rpc(None, "activity")}
+    assert all(ended[s["session"]]["phase"] == "ended" for s in victims)
+    assert ended[victims[0]["session"]]["cleanup_pending"]
+    idle()
+    broken.write_bytes(original)
+    until(lambda: rpc(None, "activity"), lambda rows: all(
+        not s["cleanup_pending"] for s in rows if s["session"] in {v["session"] for v in victims}))
+    assert all(not (lib.root / ".workspaces" / s["session"]).exists() for s in victims)
+    print("PASS: End commits despite cleanup error; restart preserves retry; revocation still terminates every VM", flush=True)
+
+
+def check_legacy_cleanup(lib, current_binary):
+    """Upgrade a library whose actual previous-build worker is still alive."""
+    key, _ = lib.pair("Previous build")
+    def acquire(request_id):
+        return lib.rpc(key, "acquire", project="project-a", conversation="upgrade",
+                       request_id=request_id, profile="offline", ttl_seconds=180)
+    def state(s):
+        return lib.rpc(key, "reconnect", session=s["session"], run=s["run"])["workspace"]
+    def capacity():
+        return lib.rpc(None, "capacity", limits=None)
+    lib.rpc(None, "capacity", limits=dict(max_vms=1, memory_gib=2))
+    first = acquire("legacy-worker")
+    first = until(lambda: state(first), lambda s: s["phase"] == "ready")
+    queued = acquire("after-upgrade")
+    workspace = lib.root / ".workspaces" / first["session"]
+    lock = lib.root / ".workspaces/worker-locks" / (first["session"] + ".lock")
+    assert not lock.exists(), "Use a previous binary without per-workspace exclusion"
+    children = subprocess.check_output(["/usr/bin/pgrep", "-P", str(lib.process.pid)], text=True).split()
+    survivors = [int(pid) for pid in children if subprocess.check_output(
+        ["/bin/ps", "-p", pid, "-o", "command="], text=True).strip() ==
+        f"{lib.binary} workspace worker {first['session']}"]
+    assert len(survivors) == 1
+    survivor = survivors[0]
+    os.kill(survivor, signal.SIGSTOP)
+    try:
+        lib.stop(crash=True)
+        lib.binary = current_binary.resolve(strict=True)
+        lib.start()
+        lost = state(first)
+        assert lost["phase"] == "lost"
+        ended = lib.rpc(None, "end", session=lost["session"], version=lost["version"])
+        assert ended["phase"] == "ended" and ended["cleanup_pending"], ended
+        assert lock.read_bytes() == b"" and workspace.is_dir()
+        inode = lock.stat().st_ino
+        # Pending cleanup survives another broker crash. Merely acquiring the
+        # new empty lock must never label the legacy live worker as guarded.
+        lib.stop(crash=True)
+        lib.start()
+        time.sleep(1.2)
+        assert state(first)["cleanup_pending"] and workspace.is_dir()
+        assert lock.read_bytes() == b"" and lock.stat().st_ino == inode
+        assert state(queued)["phase"] == "queued" and capacity()["used_vms"] == 1
+    finally:
+        os.kill(survivor, signal.SIGCONT)
+    until(lambda: state(first), lambda s: not s["cleanup_pending"])
+    assert not workspace.exists() and lock.stat().st_ino == inode
+    next_vm = until(lambda: state(queued), lambda s: s["phase"] == "ready")
+    assert next_vm["expires"] == queued["expires"]
+    lib.rpc(None, "end", session=next_vm["session"], version=next_vm["version"])
+    until(capacity, lambda s: s["used_vms"] == 0)
+    print("PASS: actual previous-build survivor retains disk/capacity through upgrade, End and repeated broker crash; legacy cleanup completes only after exit", flush=True)
+
+
+def finish(lib):
+    if lib.process and lib.process.poll() is None:
+        for s in lib.rpc(None, "activity"):
+            if s["phase"] not in ("ended", "expired", "finalized"):
+                lib.rpc(None, "end", session=s["session"], version=s["version"])
+    lib.stop(crash=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("binary", "template"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--deepagents-python", type=Path)
+    parser.add_argument("--legacy-binary", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="dvm-queue-") as directory:
         lib = Library(args, Path(directory))
@@ -269,8 +396,13 @@ if __name__ == "__main__":
             lib.start()
             check(lib)
         finally:
-            if lib.process and lib.process.poll() is None:
-                for s in lib.rpc(None, "activity"):
-                    if s["phase"] not in ("ended", "expired"):
-                        lib.rpc(None, "end", session=s["session"], version=s["version"])
-            lib.stop(crash=True)
+            finish(lib)
+    if args.legacy_binary:
+        with tempfile.TemporaryDirectory(prefix="dvm-upgrade-") as directory:
+            lib = Library(args, Path(directory))
+            lib.binary = args.legacy_binary.resolve(strict=True)
+            try:
+                lib.start()
+                check_legacy_cleanup(lib, args.binary)
+            finally:
+                finish(lib)

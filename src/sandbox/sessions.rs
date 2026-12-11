@@ -25,6 +25,7 @@ mod journal;
 mod parking_probe;
 pub(crate) mod links;
 mod scheduler;
+mod worker_lock;
 pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
@@ -348,6 +349,9 @@ struct Worker {
 }
 impl Worker {
     fn spawn(id: &str, browser: bool, slot: Slot) -> Result<Self> {
+        let guard = worker_lock::Guard::acquire(&root(), id)?
+            .ok_or("Workspace already has a live worker.")?;
+        guard.mark_managed()?;
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command
             .args(["workspace", "worker", id])
@@ -355,6 +359,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         slot.attach(&mut command);
+        guard.attach(&mut command);
         let (window, child_socket) = if browser {
             let (parent, child) = UnixStream::pair().map_err(|e| e.to_string())?;
             window::transport::attach(&mut command, &child);
@@ -363,6 +368,9 @@ impl Worker {
             (None, None)
         };
         let mut child = command.spawn().map_err(|e| e.to_string())?;
+        // The child owns this exclusion through its complete VM lifetime. Do not
+        // keep the parent reference in Worker: old request Arcs may outlive exit.
+        drop(guard);
         drop(child_socket);
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
@@ -396,6 +404,10 @@ fn worker(id: &str) -> Result<()> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid workspace reference.".into());
     }
+    // Adopt before touching the disk or launching helpers; CLOEXEC is restored.
+    // This entry point only runs in its own CLI process. Keep both exclusions
+    // until process exit, including asynchronous VZ teardown and error reporting.
+    let _worker_guard = std::mem::ManuallyDrop::new(worker_lock::Guard::inherited(&root(), id)?);
     let dir = root().join(id);
     // The broker creates an empty directory for a single launch. A duplicate
     // worker must never prepare or replace an existing machine's disk.
@@ -406,7 +418,7 @@ fn worker(id: &str) -> Result<()> {
         .open(dir.join("launched"))
         .map_err(|e| format!("Workspace cannot be launched: {e}"))?;
     // Acquire the same machine budget as disposable commands.
-    let _slot = Slot::inherited(&vms_root().join(".sandboxes"))?;
+    let _slot = std::mem::ManuallyDrop::new(Slot::inherited(&vms_root().join(".sandboxes"))?);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -520,12 +532,33 @@ struct Broker {
 }
 type Shared = Arc<Mutex<Broker>>;
 
-fn remove_workspace_disk(id: &str) -> Result<()> {
+fn remove_workspace_disk(id: &str) -> Result<bool> {
+    let Some(guard) = worker_lock::Guard::acquire(&root(), id)? else {
+        return Ok(false);
+    };
+    // Workers from earlier builds only hold capacity locks. An empty new lock
+    // cannot prove their retirement, so keep all slots reserved while cleaning.
+    let _legacy = if guard.is_managed()? {
+        None
+    } else {
+        let Some(slots) = super::capacity::idle_guard(&vms_root().join(".sandboxes"))? else {
+            return Ok(false);
+        };
+        Some(slots)
+    };
     match fs::remove_dir_all(root().join(id)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn cleanup(b: &Broker, id: &str) -> Result<bool> {
+    if !remove_workspace_disk(id)? {
+        return Ok(false);
+    }
+    b.db.cleaned(id)?;
+    Ok(true)
 }
 
 fn terminate(b: &mut Broker, id: &str, phase: &str) -> Result<()> {
@@ -534,8 +567,12 @@ fn terminate(b: &mut Broker, id: &str, phase: &str) -> Result<()> {
     if let Some(worker) = b.workers.remove(id) {
         worker.kill();
     }
-    remove_workspace_disk(id)?;
-    b.db.cleaned(id)
+    // Access has already ended. Filesystem errors cannot undo that transaction
+    // or prevent a multi-session revocation from visiting the remaining VMs.
+    if let Err(error) = cleanup(b, id) {
+        eprintln!("Ended workspace cleanup: {error}");
+    }
+    Ok(())
 }
 fn lost(b: &mut Broker, id: &str, reason: &str) -> Result<()> {
     if let Some(w) = b.workers.remove(id) {
@@ -545,8 +582,9 @@ fn lost(b: &mut Broker, id: &str, reason: &str) -> Result<()> {
     b.db.lost(id, reason)?;
     if preparing {
         b.db.queue_cleanup(id)?;
-        remove_workspace_disk(id)?;
-        b.db.cleaned(id)?;
+        if let Err(error) = cleanup(b, id) {
+            eprintln!("Interrupted workspace cleanup: {error}");
+        }
     }
     Ok(())
 }
@@ -605,7 +643,7 @@ pub(crate) fn start() -> Result<()> {
             let mut b = sweeper.lock().unwrap();
             if let Ok(ids) = b.db.cleanup_pending() {
                 for id in ids {
-                    if let Err(e) = remove_workspace_disk(&id).and_then(|_| b.db.cleaned(&id)) {
+                    if let Err(e) = cleanup(&b, &id) {
                         eprintln!("Workspace cleanup: {e}");
                     }
                 }
@@ -1263,13 +1301,13 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             if let Some(worker) = b.workers.remove(&session) {
                 worker.kill();
             }
-            if let Err(error) = remove_workspace_disk(&session).and_then(|_| b.db.cleaned(&session))
-            {
-                eprintln!("Finalized workspace cleanup: {error}");
-                result["cleanup_pending"] = json!(true);
-            } else {
-                result["cleanup_pending"] = json!(false);
-            }
+            result["cleanup_pending"] = json!(match cleanup(&b, &session) {
+                Ok(cleaned) => !cleaned,
+                Err(error) => {
+                    eprintln!("Finalized workspace cleanup: {error}");
+                    true
+                }
+            });
             Ok(result)
         }
         OwnerCommand::SavedResults => Ok(json!(b.db.saved_results()?)),
