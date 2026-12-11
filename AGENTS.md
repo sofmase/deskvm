@@ -71,9 +71,14 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
+- Codex · main · Personal app launchers and window ownership, isolated clone · 2026-12-11 23:34 IST · coordinate integration with Phase 3.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 ### Owner decisions
+- **Personal Mac apps** (2026-12-11). The owner approved 2A, 3A and 3B. Give personal
+  Apps Mode windows a distinct Dock and switcher identity per machine and app, with
+  badged icons, opt-in Applications shortcuts, custom names and optional idle suspension.
+  Keep agent workspace control separate.
 - **No X11.** Wayland only; no fallbacks, migrations or X11 test VMs ("I don't care about
   x11 and don't want x11").
 - **Scope is Apps mode working perfectly**; new distros or features need his go ("apps mode
@@ -394,6 +399,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `in progress (2026-12-11)` Personal Mac launchers, Dock and Command-Tab integration.
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.

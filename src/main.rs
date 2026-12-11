@@ -2266,8 +2266,10 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
             manager.start_vm(&n);
         }
     }
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    if !std::env::args().any(|arg| arg == "--from-mac-app") {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
     app.run();
     let _ = std::fs::remove_file(socket_path());
 }
@@ -2332,6 +2334,9 @@ fn flag(args: &[String], name: &str, default: u64) -> u64 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if apps::mac_apps::run_bundle(&args) {
+        return;
+    }
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),

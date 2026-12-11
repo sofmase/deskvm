@@ -770,7 +770,7 @@ impl Manager {
         MainThreadMarker::from(self)
     }
 
-    fn window(&self) -> &NSWindow {
+    pub(crate) fn window(&self) -> &NSWindow {
         self.ivars().window.get().unwrap()
     }
 
@@ -811,7 +811,7 @@ impl Manager {
         a.runModal();
     }
 
-    fn confirm(&self, title: &str, text: &str, ok: &str, destructive: bool) -> bool {
+    pub(crate) fn confirm(&self, title: &str, text: &str, ok: &str, destructive: bool) -> bool {
         let a = NSAlert::new(self.mtm());
         if destructive {
             a.setAlertStyle(NSAlertStyle::Warning);
@@ -824,7 +824,7 @@ impl Manager {
     }
 
     /// Ask for one line of text.
-    fn ask(&self, title: &str, text: &str, ok: &str, value: &str) -> Option<String> {
+    pub(crate) fn ask(&self, title: &str, text: &str, ok: &str, value: &str) -> Option<String> {
         let mtm = self.mtm();
         let a = NSAlert::new(mtm);
         a.setMessageText(&ns(title));
@@ -996,7 +996,9 @@ impl Manager {
         }
         let _ = self.window().setFrameAutosaveName(&autosave);
         self.rebuild();
-        self.window().makeKeyAndOrderFront(None);
+        if !std::env::args().any(|arg| arg == "--from-mac-app") {
+            self.window().makeKeyAndOrderFront(None);
+        }
     }
 
     // ------------------------------------------------------------------ sidebar
@@ -2458,14 +2460,16 @@ impl Manager {
     /// Drop the waiting Quick Launch request (the progress window's Cancel). A VM that is
     /// starting keeps starting.
     pub(crate) fn cancel_quick_launch(&self) {
-        self.ivars().quick_launch.borrow_mut().take();
+        if let Some(q) = self.ivars().quick_launch.borrow_mut().take() {
+            apps::mac_apps::cancel(&q.vm);
+        }
     }
 
     pub(crate) fn start_vm(&self, name: &str) -> String {
         self.start_vm_with_desktop(name, true)
     }
 
-    fn start_vm_with_desktop(&self, name: &str, show_desktop: bool) -> String {
+    pub(crate) fn start_vm_with_desktop(&self, name: &str, show_desktop: bool) -> String {
         let existing = self.ivars().running.borrow().get(name).cloned();
         if let Some(w) = existing {
             if !is_down(w.raw_state()) {
@@ -2525,7 +2529,7 @@ impl Manager {
         }
     }
 
-    fn open_quick_app(&self, app: debian::App, notify: bool, preferred: Option<&str>) -> Result<String, String> {
+    pub(crate) fn open_quick_app(&self, app: debian::App, notify: bool, preferred: Option<&str>) -> Result<String, String> {
         if self.ivars().quitting.get() {
             return Err("DeskVM is quitting.".into());
         }
@@ -2715,6 +2719,7 @@ impl Manager {
             } else {
                 eprintln!("{}: {error}", request.vm);
             }
+            apps::mac_apps::failed(&request.vm, error);
             let stuck = matches!(request.preparation, Some(QuickAppPreparation::WaitingForSession(_)))
                 && self.is_up(&request.vm) && !apps::connected(&request.vm);
             if request.notify && stuck {
@@ -2845,6 +2850,7 @@ impl Manager {
                 apps::show_desktop(&name, self.mtm());
             }
             self.check_quick_launch();
+            apps::mac_apps::tick(self);
         }
         let mut up = BTreeSet::new();
         let mut apps_mode = BTreeSet::new();
@@ -3118,6 +3124,7 @@ impl Manager {
     // ------------------------------------------------------------------ control socket
 
     pub(crate) fn handle(&self, line: &str) -> String {
+        if let Some(reply) = apps::mac_apps::control(self, line) { return reply; }
         let mut parts = line.split_whitespace();
         let cmd = parts.next().unwrap_or("");
         let name = parts.next().unwrap_or("").to_string();
