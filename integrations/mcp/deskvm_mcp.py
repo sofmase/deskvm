@@ -30,13 +30,15 @@ def server(binary: Path, *, client_key: Path | None = None, conversation: str | 
         return chat
 
     @app.tool(structured_output=True)
-    async def run_in_vm(argv: list[str], ctx: Context, timeout: Annotated[int, Field(ge=1, le=600)] = 60) -> dict[str, Any]:
+    async def run_in_vm(argv: list[str], ctx: Context, timeout: Annotated[int, Field(ge=1, le=600)] | None = None) -> dict[str, Any]:
         """Run one self-contained command in a fresh offline Debian VM. Its workspace starts empty and expires on exit. Use a retained workspace for project files or follow-up work."""
         if not argv or not argv[0] or any("\0" in arg for arg in argv):
             raise ValueError("Pass the program and its arguments as separate strings.")
         if len("\0".join(argv).encode()) > 128 * 1024:
             raise ValueError("Command arguments exceed 128 KiB.")
         scope = []
+        if timeout is not None:
+            scope.extend(["--timeout", str(timeout)])
         if key is not None:
             scope.extend(["--client-key", str(key), "--call-id", str(ctx.request_id)])
             chat = conversation_for(ctx)
@@ -44,7 +46,7 @@ def server(binary: Path, *, client_key: Path | None = None, conversation: str | 
                 scope.extend(["--conversation", chat])
         proc = await asyncio.create_subprocess_exec(
             executable, "sandbox", "run", "--json", "--cancel-on-stdin-close",
-            *scope, "--timeout", str(timeout), "--", *argv,
+            *scope, "--", *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

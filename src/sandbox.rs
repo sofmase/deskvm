@@ -2,7 +2,7 @@
 mod browser;
 mod policy;
 pub(super) mod projects;
-use policy::WorkspacePolicy;
+pub(crate) use policy::WorkspacePolicy;
 use sessions::disposable;
 pub(super) mod sessions;
 use super::*;
@@ -540,7 +540,7 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
         return Err(HELP.into());
     }
     let mut options = args[1..delimiter].iter();
-    let mut timeout = 60;
+    let mut timeout = None;
     let mut capture = false;
     let mut cancel_on_close = false;
     let mut context = disposable::Context::default();
@@ -557,11 +557,11 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
                 }
             }
             "--timeout" => {
-                timeout = options
+                timeout = Some(options
                     .next()
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| (1..=600).contains(n))
-                    .ok_or("timeout must be 1 to 600 seconds")?
+                    .ok_or("timeout must be 1 to 600 seconds")?)
             }
             _ => return Err(HELP.into()),
         }
@@ -592,7 +592,7 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     let invocation = format!("{:032x}", u128::from_be_bytes(random));
     let result = execute(
         request,
-        Duration::from_secs(timeout),
+        timeout.map(Duration::from_secs),
         capture,
         &invocation,
         context,
@@ -621,7 +621,7 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
 
 fn execute(
     request: Vec<u8>,
-    timeout: Duration,
+    timeout: Option<Duration>,
     capture: bool,
     id: &str,
     context: disposable::Context<'_>,
@@ -640,7 +640,7 @@ fn execute(
             Err("canceled".into())
         } else {
             call.running()
-                .and_then(|_| machine.execute(request, timeout, capture))
+                .and_then(|_| machine.execute(request, call.timeout, capture))
         };
         machine.stop()?;
         result

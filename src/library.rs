@@ -67,6 +67,7 @@ struct Pane {
 
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
+    pairing: Cell<bool>,
     opened_workspace_link: Cell<bool>,
     workspace_browsers:RefCell<HashMap<String,BrowserPanel>>,
     window: OnceCell<Retained<NSWindow>>,
@@ -192,6 +193,11 @@ define_class!(
         #[unsafe(method(workspaceAction:))]
         fn workspace_action(&self, sender:Option<&AnyObject>) {
             if let Some(tag)=tag_of(sender) { self.act_on_workspace(tag); }
+        }
+
+        #[unsafe(method(pairingReply:))]
+        fn pairing_reply_action(&self, value: &NSString) {
+            self.receive_pairing_reply(value);
         }
 
         #[unsafe(method(newVM:))]
@@ -763,6 +769,7 @@ impl Manager {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
+            pairing: Cell::new(false),
             opened_workspace_link: Cell::new(false),
             workspace_browsers:RefCell::default(),
             window: OnceCell::new(),
@@ -3692,5 +3699,6 @@ fn strip_ansi(s: &str) -> String {
 fn _unused(_: Duration) {}
 
 include!("workspace_activity.rs");
+include!("workspace_pairing.rs");
 include!("workspace_browser.rs");
 include!("workspace_ui_test.rs");

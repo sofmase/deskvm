@@ -18,19 +18,21 @@ def make_run_in_vm(deskvm: Path, *, client_key: Path | None = None, conversation
 
     @tool
     def run_in_vm(argv: list[str], tool_call_id: Annotated[str, InjectedToolCallId],
-                  timeout: int = 60) -> ToolMessage:
+                  timeout: int | None = None) -> ToolMessage:
         """Run one self-contained command in a fresh offline Debian VM. Its workspace starts empty and expires on exit. Use a retained workspace for project files or follow-up work."""
         if not argv or not argv[0] or any("\0" in item for item in argv):
             raise ValueError("Pass the program and each argument as a separate string.")
-        if not 1 <= timeout <= 600:
+        if timeout is not None and not 1 <= timeout <= 600:
             raise ValueError("Timeout must be between 1 and 600 seconds.")
         scope = []
+        if timeout is not None:
+            scope.extend(["--timeout", str(timeout)])
         if key is not None:
             scope.extend(["--client-key", str(key), "--call-id", tool_call_id])
             if conversation is not None:
                 scope.extend(["--conversation", conversation])
         completed = subprocess.run(
-            [executable, "sandbox", "run", "--json", *scope, "--timeout", str(timeout), "--", *argv],
+            [executable, "sandbox", "run", "--json", *scope, "--", *argv],
             stdin=subprocess.DEVNULL, capture_output=True, check=False,
         )
         try:

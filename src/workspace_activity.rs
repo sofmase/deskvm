@@ -132,10 +132,23 @@ impl Manager {
             Ok((sessions, calls)) => (sessions, calls, None),
             Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
+        let connections = if panel.link.is_none() {
+            sessions::connections().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
-        let signature =
-            serde_json::to_string(&(&sessions, &calls, &personal, &error, &panel.link, w as i64))
-                .unwrap_or_default();
+        let signature = serde_json::to_string(&(
+            &sessions,
+            &calls,
+            &personal,
+            &error,
+            &connections,
+            &panel.link,
+            w as i64,
+            self.ivars().pairing.get(),
+        ))
+        .unwrap_or_default();
         if signature == panel.signature {
             return;
         }
@@ -158,6 +171,63 @@ impl Manager {
             button.setFrame(rect(20.0, y, 108.0, 28.0));
             panel.content.addSubview(&button);
             y += 38.0;
+        } else {
+            let button = make_button(
+                "Connect a harness…",
+                sel!(workspaceAction:),
+                self,
+                self.mtm(),
+            );
+            button.setTag(panel.actions.add((String::new(), 0, "connect", None)));
+            button.setEnabled(!self.ivars().pairing.get());
+            button.setFrame(rect(20.0, y, 175.0, 28.0));
+            panel.content.addSubview(&button);
+            let runtime = make_button(
+                "Install Firefox runtime…",
+                sel!(workspaceAction:),
+                self,
+                self.mtm(),
+            );
+            runtime.setTag(
+                panel
+                    .actions
+                    .add((String::new(), 0, "install_browser", None)),
+            );
+            runtime.setEnabled(!self.ivars().pairing.get());
+            runtime.setFrame(rect(202.0, y, 196.0, 28.0));
+            panel.content.addSubview(&runtime);
+            if self.ivars().pairing.get() {
+                text("Preparing…", 12.0, false, true, 410.0, y + 3.0, w - 430.0);
+            }
+            y += 40.0;
+        }
+        if !connections.is_empty() {
+            text("Connected harnesses", 17.0, true, false, 20.0, y, w - 40.0);
+            y += 30.0;
+            for client in &connections {
+                let id = client["client"].as_str().unwrap_or("");
+                let revoked = client["revoked"] == true;
+                let description = format!(
+                    "{} · {} · {}{}",
+                    client["label"].as_str().unwrap_or(""),
+                    client["project"].as_str().unwrap_or(""),
+                    &id[..id.len().min(8)],
+                    if revoked { " · Revoked" } else { "" }
+                );
+                text(&description, 12.0, false, revoked, 29.0, y, w - 230.0);
+                for (title, key, x, width) in [
+                    ("Settings…", "connection", w - 198.0, 93.0),
+                    ("Revoke…", "disconnect", w - 102.0, 82.0),
+                ] {
+                    let button = make_button(title, sel!(workspaceAction:), self, self.mtm());
+                    button.setTag(panel.actions.add((id.into(), 0, key, None)));
+                    button.setFrame(rect(x, y - 3.0, width, 27.0));
+                    button.setEnabled(!revoked);
+                    panel.content.addSubview(&button);
+                }
+                y += 32.0;
+            }
+            y += 10.0;
         }
         if !personal.is_empty() {
             text("Personal VMs", 17.0, true, false, 20.0, y, w - 40.0);
@@ -477,6 +547,23 @@ impl Manager {
         let Some((session, version, action, network_request)) = target else {
             return;
         };
+        if action == "connect" {
+            self.connect_workspace();
+            return;
+        }
+        if action == "install_browser" {
+            self.install_workspace_browser();
+            return;
+        }
+        if action == "connection" {
+            if let Some(client) = sessions::connections().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|c| c["client"] == session && c["revoked"] == false)
+            }) {
+                self.show_connection(&client);
+            }
+            return;
+        }
         if action == "browser" {
             if sessions::activity().is_ok_and(|rows| {
                 rows.iter().any(|s| {
@@ -510,6 +597,10 @@ impl Manager {
             "stop_disposable" => OwnerCommand::StopDisposable {
                 invocation_id: session,
             },
+            "disconnect" => {
+                if !self.confirm("Revoke this harness?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export any needed results first.", "Revoke access", true) { return; }
+                OwnerCommand::Revoke { client: session }
+            }
             "review" => OwnerCommand::Review { session, version },
             "take" => OwnerCommand::Take { session, version },
             "return" | "decline" => {

@@ -89,7 +89,7 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
     @app.tool(structured_output=True)
     async def acquire_workspace(
         request_id: Identifier, ctx: Context,
-        ttl_seconds: Annotated[int, Field(ge=10, le=86400)] = 1800,
+        ttl_seconds: Annotated[int, Field(ge=10, le=86400)] | None = None,
         profile: Literal["offline", "approved_https"] = "offline",
         from_baseline_of: Lease | None = None,
     ) -> dict[str, Any]:

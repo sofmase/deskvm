@@ -52,7 +52,10 @@ On an Apple M5 with 24 GiB RAM, all 20 cached single launches and all 20 cached 
 
 Retained workspaces are now available through the same MCP stdio adapter when a paired project is configured. Tools cover lifecycle, baseline forks, commands, files, Firefox input and observations, matching human decisions, and destination requests. Cancellation preserves the workspace and prevents an early canceled command from starting later. The MCP SDK tests exercised two chats, reverse-order handoffs, obsolete-answer rejection, multipart file cancellation, server restart, and owner-approved HTTPS. Personal input and unlocked-host resume remain acceptance checks.
 
+**Native onboarding now available in the local preview.** Activity's **Connect a harness…** reviews the actual Git root and captured files, applies CPU/RAM, file-access and duration limits, then creates a private local key and displays chat-bound MCP or Deep Agents settings. Saved connections can be inspected and revoked individually. Firefox requires the pinned runtime. Native controls, stale previews, short-policy defaults, reconnect and scoped revocation passed real-VM tests. Actual file-picker navigation remains an acceptance check. This pairs the external harness; installing an agent CLI inside the guest is optional.
+
 ### Holes to close before calling it a sandbox
+
 Found in the code on 2026-12-10. Until these are fixed, do not claim "the agent cannot touch
 your Mac":
 1. **Mac localhost is reachable**: `net/main.go` maps the guest's host address

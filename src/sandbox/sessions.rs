@@ -126,7 +126,7 @@ enum Request {
         conversation: String,
         project: String,
         profile: String,
-        ttl_seconds: u32,
+        ttl_seconds: Option<u32>,
         from_baseline_of: Option<ForkSource>,
     },
     Reconnect {
@@ -638,6 +638,8 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             for v in [&request_id, &conversation, &project] {
                 name(v)?;
             }
+            let ttl_seconds =
+                ttl_seconds.unwrap_or(1800.min(b.db.client_policy(client)?.max_ttl_seconds));
             if !matches!(profile.as_str(), "offline" | "approved_https")
                 || !(10..=86400).contains(&ttl_seconds)
             {
@@ -1007,6 +1009,29 @@ pub(crate) fn activity_snapshot() -> Result<(Vec<Session>, Vec<disposable::Call>
         .unwrap();
     Ok((b.db.activity()?, b.db.calls()?))
 }
+pub(crate) fn connections() -> Result<Vec<Value>> {
+    let b = SERVICE
+        .get()
+        .ok_or("Workspace service unavailable.")?
+        .lock()
+        .unwrap();
+    let mut clients = b.db.clients()?;
+    for client in &mut clients {
+        let id = client["client"].as_str().ok_or("Invalid client record.")?;
+        let file = root().join("clients").join(format!("{id}.key"));
+        if file.is_file() && client["revoked"] == false {
+            client["client_key"] = json!(file);
+        }
+    }
+    Ok(clients)
+}
+
+pub(crate) fn browser_installed() -> bool {
+    super::browser::installed()
+}
+pub(crate) fn install_browser(path: &Path) -> Result<()> {
+    super::browser::install(path)
+}
 pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
     owner(
         SERVICE.get().ok_or("Workspace service unavailable.")?,
@@ -1232,13 +1257,14 @@ fn call(token: &str, request: Request) -> Result<()> {
     Ok(())
 }
 
-fn pair(
+fn pair_client(
+    id: &str,
     label: &str,
     project: &str,
-    file: &str,
+    file: &Path,
     baseline: Option<&str>,
     policy: &super::WorkspacePolicy,
-) -> Result<()> {
+) -> Result<Value> {
     policy.validate()?;
     if let Some(id) = baseline {
         super::projects::checked_path(id)?;
@@ -1248,7 +1274,6 @@ fn pair(
     if !root().is_dir() {
         return Err("Open the DeskVM library before pairing.".into());
     }
-    let id = unique()?;
     let token = unique()? + &unique()?;
     let db = Journal::open(&root())?;
     let mut keyfile = OpenOptions::new()
@@ -1260,7 +1285,7 @@ fn pair(
     let saved = writeln!(keyfile, "{token}")
         .and_then(|_| keyfile.sync_all())
         .map_err(|e| e.to_string())
-        .and_then(|_| db.pair(&id, label, project, &token, baseline, policy));
+        .and_then(|_| db.pair(id, label, project, &token, baseline, policy));
     if let Err(e) = saved {
         let _ = fs::remove_file(file);
         return Err(e);
@@ -1270,10 +1295,50 @@ fn pair(
     } else {
         &["offline"]
     };
+    Ok(
+        json!({"client":id,"project":project,"baseline":baseline,"profile":"offline",
+               "available_profiles":profiles,"policy":policy}),
+    )
+}
+
+pub(crate) fn pair_local(
+    label: &str,
+    project: &str,
+    baseline: &str,
+    policy: &super::WorkspacePolicy,
+) -> Result<Value> {
+    let directory = root().join("clients");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|e| e.to_string())?;
+    let id = unique()?;
+    let file = directory.join(format!("{id}.key"));
+    // Store only the token digest in the journal. The owner UI can rediscover
+    // this private key path by client identity after an application restart.
+    let mut result = pair_client(&id, label, project, &file, Some(baseline), policy)?;
+    result["client_key"] = json!(file);
+    Ok(result)
+}
+
+fn pair(
+    label: &str,
+    project: &str,
+    file: &str,
+    baseline: Option<&str>,
+    policy: &super::WorkspacePolicy,
+) -> Result<()> {
     println!(
         "{}",
-        json!({"client":id,"project":project,"baseline":baseline,"profile":"offline",
-               "available_profiles":profiles,"policy":policy})
+        pair_client(
+            &unique()?,
+            label,
+            project,
+            Path::new(file),
+            baseline,
+            policy
+        )?
     );
     Ok(())
 }

@@ -29,6 +29,7 @@ pub(in crate::sandbox) struct Recording<'a> {
     db: Journal,
     id: &'a str,
     pub policy: WorkspacePolicy,
+    pub timeout: Duration,
 }
 
 impl<'a> Recording<'a> {
@@ -36,7 +37,7 @@ impl<'a> Recording<'a> {
         id: &'a str,
         slot: &Slot,
         context: Context<'_>,
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) -> Result<Self> {
         for value in [context.conversation, context.call_id]
             .into_iter()
@@ -77,7 +78,7 @@ impl<'a> Recording<'a> {
                 policy = serde_json::from_str(&config).map_err(|e| e.to_string())?;
             }
             policy.validate()?;
-            if timeout.as_secs() > u64::from(policy.max_command_seconds) {
+            if timeout.is_some_and(|t| t.as_secs() > u64::from(policy.max_command_seconds)) {
                 return Err("Command timeout exceeds this client's grant.".into());
             }
             // A disposable command always starts empty and offline. Keep resource, time and write limits.
@@ -95,7 +96,18 @@ impl<'a> Recording<'a> {
             params![id, slot.index, client, context.conversation, context.call_id, now()],
         ).msg()?;
         tx.commit().msg()?;
-        Ok(Self { db, id, policy })
+        let timeout = timeout.unwrap_or_else(|| {
+            Duration::from_secs(u64::from(
+                60.min(policy.max_command_seconds)
+                    .min(policy.max_ttl_seconds),
+            ))
+        });
+        Ok(Self {
+            db,
+            id,
+            policy,
+            timeout,
+        })
     }
 
     pub(in crate::sandbox) fn running(&self) -> Result<()> {

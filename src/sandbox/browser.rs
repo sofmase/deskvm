@@ -11,6 +11,11 @@ fn pack_path() -> PathBuf {
     vms_root().join(".cache").join(PACK)
 }
 
+pub(super) fn installed() -> bool {
+    inspect(&pack_path())
+        .is_ok_and(|digest| matches!(digest.as_str(), CURRENT_SHA256 | LEGACY_SHA256))
+}
+
 fn inspect(path: &Path) -> Result<String, String> {
     let mut src = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     template_disk::sha256(&mut src)

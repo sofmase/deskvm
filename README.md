@@ -261,7 +261,11 @@ A shared MCP server accepts a per-request conversation reference in `_meta["io.d
 
 ### Keep a workspace for an external harness
 
-Open the DeskVM library on the Mac. Pair a trusted local harness with a project name. The command creates a new owner-readable key file. Keep its path in the harness configuration.
+Open **Activity → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
+
+After **Grant access**, Activity shows the private key path and adapter settings. Use the displayed `mcp_args` with `deskvm_mcp.py`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
+
+CLI pairing remains available. The command creates a new owner-readable key file. Keep its path in the harness configuration.
 
 ```sh
 deskvm workspace pair "My coding agent" demo ./demo.key
@@ -305,7 +309,7 @@ Present the `activity_url` from `ask_workspace_human` in the originating chat an
 
 Use `read_workspace_file` and `write_workspace_file` for base64 transfers up to 4 MiB under `/workspace`. Writes publish atomically. After cancellation, restart an upload with a new operation ID. The adapter attempts to remove its staging file under the current lease. If a takeover or library failure prevents cleanup, the remaining guest file can be reviewed before export or removed when the workspace ends. A lost response can be recovered using the original operation and bytes. An MCP process restart preserves retained sessions owned by the running library. Check their status and recorded result before retrying work. `release_workspace` ends the run and deletes its disk after required results have been reviewed and exported.
 
-A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
+A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends the run and deletes its disk. When omitted, the VM lifetime is the smaller of 30 minutes and the paired limit. Omitted command timeouts also fit the paired limits (up to 60 seconds). Explicit values exceeding the grant are rejected. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
 
 
 ### Open a retained run from its chat

@@ -44,7 +44,7 @@ class Client:
             raise RuntimeError(envelope["error"])
         return envelope["result"]
 
-    def acquire(self, request_id, ttl_seconds=1800, startup_timeout=120, *, from_baseline_of=None, profile="offline"):
+    def acquire(self, request_id, ttl_seconds=None, startup_timeout=120, *, from_baseline_of=None, profile="offline"):
         workspace = self.call("acquire", project=self.project, conversation=self.conversation,
                               request_id=request_id, profile=profile, ttl_seconds=ttl_seconds,
                               from_baseline_of=from_baseline_of)
@@ -120,7 +120,7 @@ class DeskVMSandbox(BaseSandbox):
             raise RuntimeError("Waiting for control of this workspace.")
         return DeskVMSandbox(self.client, state)
 
-    def fork_baseline(self, conversation, request_id, ttl_seconds=1800):
+    def fork_baseline(self, conversation, request_id, ttl_seconds=None):
         """Start an independent guest using the source files the Mac owner approved."""
         client = replace(self.client, conversation=conversation)
         return client.acquire(request_id, ttl_seconds,

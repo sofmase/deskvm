@@ -1,0 +1,251 @@
+"""Pair and revoke a harness through native Activity, then use its real Debian tools."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+from mcp import StdioServerParameters
+from test_retained_mcp import SERVER, connect, lease, scope
+
+fixture = runpy.run_path(str(Path(__file__).with_name("test-workspaces.py")))
+Library, until = fixture["Library"], fixture["until"]
+
+
+def check(lib):
+    repo = lib.root / "source"
+    repo.mkdir()
+    nested = repo / "web"
+    nested.mkdir()
+    (nested / "page.txt").write_text("committed")
+    (repo / "sibling.txt").write_text("also included")
+    (repo / "index.html").write_text("<!doctype html><title>Native pairing</title><h1>Native pairing</h1>")
+    (repo / "link").symlink_to("/etc/passwd")
+    (repo / ".gitignore").write_text("ignored.txt\n")
+    def git(*args):
+        subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+    (nested / "page.txt").write_text("edited01")
+    (repo / "ignored.txt").write_text("private ignored")
+    (repo / "untracked.txt").write_text("private untracked")
+
+    def ui(action="inspect", *, denied=False, **fields):
+        result = lib.cli("workspace-ui", json.dumps(dict(action=action, **fields)))
+        reply = json.loads(result.stdout)
+        assert reply["ok"] != denied, reply
+        return reply if denied else reply["result"]
+
+    def press(action, client=""):
+        view = until(ui, lambda v: any(b["session"] == client and b["action"] == action and b["enabled"] for b in v["actions"]))
+        button = next(b for b in view["actions"] if b["session"] == client and b["action"] == action and b["enabled"])
+        ui("press", tag=button["tag"])
+
+    def modal(button):
+        return until(ui, lambda v: v["modal"] and button in v["modal"]["buttons"])["modal"]
+
+    def answer(button):
+        view = modal(button)
+        ui("answer", window=view["window"], button=button)
+
+    def fill(source=0, browser=False, short=0):
+        press("connect")
+        view = modal("Review files")
+        for tag, value in ((2001, "Identical harness"), (2002, "native-project"), (2003, str(nested))):
+            ui("field", window=view["window"], tag=tag, value=value)
+        # Firefox is not offered until the pinned runtime is installed.
+        ui("field", window=view["window"], tag=2006, choice=1, denied=not browser)
+        for tag, choice in ((2004, source), (2005, 1), (2007, 0), (2009, short), (2010, short)):
+            ui("field", window=view["window"], tag=tag, choice=choice)
+        answer("Review files")
+        review = modal("Grant access")
+        text = "\n".join(review["text"])
+        assert f"Repository: {repo.resolve()}\n" in text and "sibling.txt" in text and "web/page.txt" in text, text
+        assert "private ignored" not in text and "untracked.txt" not in text and "ignored.txt  (" not in text
+        assert "Read-only files; 1 CPUs; 2 GiB RAM" in text
+        assert f"Command limit: {[10,30][short]} seconds. VM lifetime ceiling: {[300,900][short]} seconds." in text
+        assert "Skipped paths:\nlink" in text
+        assert ("saved tracked files" if source == 0 else "latest commit (HEAD)") in text
+        return review
+
+    def no_grant():
+        assert not list((lib.root / ".workspaces/clients").glob("*.key"))
+        assert not any(b["action"] == "connection" for b in ui()["actions"])
+
+    def connection_settings():
+        dialog = modal("Done")
+        config = next(json.loads(t) for t in dialog["text"] if t.startswith("{\n"))
+        assert "YOUR_CHAT_ID" in config["mcp_args"]
+        assert "io.deskvm/conversation" in "\n".join(dialog["text"])
+        answer("Done")
+        return config
+
+    def displayed_mcp(config):
+        arguments = ["alpha" if value == "YOUR_CHAT_ID" else value for value in config["mcp_args"]]
+        return StdioServerParameters(command=sys.executable,
+            args=[str(SERVER), *arguments], env=dict(os.environ, DESKVM_ROOT=config["DESKVM_ROOT"]))
+
+    lib.cli("activity").check_returncode()
+    press("connect")
+    modal("Review files")
+    answer("Cancel")
+    no_grant()
+    fill(source=1)
+    answer("Cancel")
+    no_grant()
+    fill()
+    (nested / "page.txt").write_text("edited02")  # Same size, different reviewed bytes.
+    answer("Grant access")
+    rejected = modal("OK")
+    assert "selected files changed" in "\n".join(rejected["text"])
+    answer("OK")
+    no_grant()
+    fill()
+    answer("Grant access")
+    config = connection_settings()
+    key = Path(config["client_key"])
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert key.parent.stat().st_mode & 0o777 == 0o700
+    assert key.name == config["client"] + ".key"
+    assert config["project"] == "native-project" and config["DESKVM_ROOT"] == str(lib.root)
+    assert config["policy"]["max_command_seconds"] == 10
+    assert config["policy"]["max_ttl_seconds"] == 300
+    assert config["policy"]["read_only"] and config["policy"]["outbound"] is None
+    baseline = config["baseline"]
+    (nested / "page.txt").write_text("later source change")
+    lib.stop()
+    lib.start()
+    lib.cli("activity").check_returncode()
+    press("connection", config["client"])
+    reopened = connection_settings()
+    assert reopened == config
+    print("PASS: native cancel, HEAD and worktree root disclosure, same-size stale preview rejection, private key, policy, chat setup and restart discovery", flush=True)
+
+    async def first_calls():
+        async with connect(displayed_mcp(config)) as harness:
+            state = await harness.ready(await harness.call("acquire_workspace", request_id="native-default"))
+            assert 0 < state["expires"] - time.time() <= 300
+            assert state["baseline"] == baseline and state["policy"]["cpus"] == 1
+            output = await harness.command(state, "read", ["sh", "-c", "cat web/page.txt; test ! -e untracked.txt; test ! -e ignored.txt; test ! -e .git; test ! -e link"])
+            assert output["stdout"] == "edited02" and output["exit_code"] == 0
+            denied = await harness.command(state, "write", ["sh", "-c", "echo changed > web/page.txt"])
+            assert denied["exit_code"] != 0
+            await harness.command(state, "over-limit", ["true"], timeout=11, denied=True)
+            await harness.call("acquire_workspace", request_id="over-ttl", ttl_seconds=301, denied=True)
+            await harness.call("acquire_workspace", request_id="network", profile="approved_https", denied=True)
+            result = await harness.call("run_in_vm", argv=["uname", "-s"])
+            assert result["stdout"].strip() == "Linux" and result["exit_code"] == 0, result
+            explicit = await harness.call("run_in_vm", argv=["true"], timeout=11)
+            assert explicit["outcome"] == "runtime_error" and "grant" in explicit["error"], explicit
+            expired = await harness.call("run_in_vm", argv=["sleep", "30"])
+            assert expired["outcome"] == "runtime_error" and "deadline" in expired["error"], expired
+            await harness.call("release_workspace", lease=lease(state))
+    asyncio.run(first_calls())
+    if lib.args.deepagents_python:
+        program = """
+import json,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from deskvm_backend import Client
+from deskvm_tool import make_run_in_vm
+binary,key=map(Path,sys.argv[2:4])
+client=Client(binary,key,'native-project','deepagents-chat')
+backend=client.acquire('native-default')
+assert backend.execute('cat web/page.txt').output == 'edited02'
+fork=backend.fork_baseline('deepagents-fork','native-default-fork')
+assert fork.execute('cat web/page.txt').output == 'edited02'
+assert fork.status()['workspace']['policy']['max_ttl_seconds'] == 300
+client.call('release',**fork._scope,version=fork._version)
+client.call('release',**backend._scope,version=backend._version)
+tool=make_run_in_vm(binary,client_key=key,conversation='deepagents-chat')
+result=tool.invoke(dict(type='tool_call',name='run_in_vm',id='default-short',args=dict(argv=['uname','-s'])))
+assert result.artifact['stdout'].strip() == 'Linux', result
+print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults respect the native short limits',flush=True)
+"""
+        subprocess.run([lib.args.deepagents_python, "-c", program,
+            str(Path(__file__).resolve().parents[1] / "integrations/langchain"), str(lib.binary), str(key)], env=lib.env, check=True)
+    print("PASS: native short policy accepts default MCP calls, rejects explicit excess, preserves the captured baseline and enforces read-only/offline", flush=True)
+
+    if lib.args.browser_pack:
+        subprocess.run(["cp", "-c", lib.args.desktop_template,
+            lib.root / ".cache/deskvm-debian13-desktop-v2-arm64.qcow2"], check=True)
+        lib.cli("workspace", "install-browser-runtime", lib.args.browser_pack).check_returncode()
+        before = set(key.parent.glob("*.key"))
+        fill(browser=True, short=1)
+        installed = lib.root / ".cache/deskvm-workspace-browser-v1.tar"
+        parked = lib.root / "parked-runtime.tar"
+        installed.rename(parked)
+        answer("Grant access")
+        unavailable = modal("OK")
+        assert "Firefox runtime is unavailable" in "\n".join(unavailable["text"])
+        answer("OK")
+        assert set(key.parent.glob("*.key")) == before
+        parked.rename(installed)
+        fill(browser=True, short=1)
+        answer("Grant access")
+        browser_config = connection_settings()
+        assert browser_config["policy"]["browser"] and browser_config["policy"]["max_ttl_seconds"] == 900
+        async def browser_first_call():
+            async with connect(displayed_mcp(browser_config)) as harness:
+                state = await harness.ready(await harness.call("acquire_workspace", request_id="browser-default"))
+                assert 0 < state["expires"] - time.time() <= 900
+                observed = await harness.client.call_tool("observe_workspace_window", dict(lease=lease(state)))
+                assert not observed.isError and any(c.type == "image" for c in observed.content), observed
+                assert (await harness.call("run_in_vm", argv=["uname", "-s"]))["stdout"].strip() == "Linux"
+                await harness.call("release_workspace", lease=lease(state))
+        asyncio.run(browser_first_call())
+        print("PASS: missing Firefox runtime prevents a new grant; installed runtime supports the native 900/30-second profile through displayed MCP settings", flush=True)
+
+    # Same-name connections stay distinct, and revocation targets only one grant.
+    other_key, other_id = lib.pair("Identical harness")
+    press("connection", other_id)
+    legacy = modal("Done")
+    assert "configured outside Activity" in "\n".join(legacy["text"])
+    answer("Done")
+    first = lib.rpc(key, "acquire", request_id="revoke", project="native-project", conversation="alpha", profile="offline")
+    other = lib.rpc(other_key, "acquire", request_id="sibling", project="project-a", conversation="beta", profile="offline")
+    for credential, state in ((key, first), (other_key, other)):
+        until(lambda: lib.rpc(credential, "reconnect", **scope(state))["workspace"], lambda s: s["phase"] == "ready")
+    press("disconnect", config["client"])
+    answer("Revoke access")
+    until(lambda: lib.rpc(None, "activity"), lambda all: any(s["session"] == first["session"] and s["phase"] == "ended" for s in all))
+    lib.rpc(key, "reconnect", **scope(first), denied=True)
+    assert not (lib.root / ".workspaces" / first["session"]).exists()
+    intact = lib.rpc(other_key, "exec", **scope(other), version=1, operation="still-mine", argv=["printf", "independent"], timeout=10)
+    assert intact["stdout"] == "independent"
+    lib.rpc(other_key, "release", **scope(other), version=1)
+    assert (nested / "page.txt").read_text() == "later source change"
+    print("PASS: native revocation ends only the selected same-name connection; sibling work and source files survive", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("binary", "template"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--deepagents-python", type=Path)
+    parser.add_argument("--desktop-template", type=Path)
+    parser.add_argument("--browser-pack", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="dvm-native-pair-") as directory:
+        lib = Library(args, Path(directory))
+        completed = False
+        try:
+            lib.start()
+            check(lib)
+            completed = True
+        finally:
+            try:
+                lib.stop()
+            except Exception:
+                if lib.process and lib.process.poll() is None:
+                    lib.process.kill()
+                    lib.process.wait(timeout=10)
+                if completed:
+                    raise
+            lib.log.close()

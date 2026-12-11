@@ -195,6 +195,44 @@ impl Journal {
             .msg()?
             .ok_or_else(|| "Unpaired client.".into())
     }
+    pub(super) fn clients(&self) -> Result<Vec<Value>> {
+        let mut query = self.0.prepare("SELECT c.id,c.label,c.project,c.key_digest LIKE 'revoked-%',b.baseline,p.config FROM clients c LEFT JOIN client_baselines b ON b.client=c.id LEFT JOIN policies p ON p.client=c.id ORDER BY c.label,c.id").msg()?;
+        let rows = query
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            })
+            .msg()?;
+        rows.map(|r| {
+            let (id,label,project,revoked,baseline,config) = r.msg()?;
+            let policy = config.map(|s| serde_json::from_str::<super::super::WorkspacePolicy>(&s))
+                .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+            Ok(json!({"client":id,"label":label,"project":project,"revoked":revoked,"baseline":baseline,"policy":policy}))
+        }).collect()
+    }
+    pub(super) fn client_policy(&self, client: &str) -> Result<super::super::WorkspacePolicy> {
+        let config: Option<String> = self
+            .0
+            .query_row(
+                "SELECT p.config FROM clients c LEFT JOIN policies p ON p.client=c.id WHERE c.id=?",
+                [client],
+                |r| r.get(0),
+            )
+            .msg()?;
+        let policy: super::super::WorkspacePolicy = config
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        policy.validate()?;
+        Ok(policy)
+    }
     pub(super) fn revoke(&mut self, client: &str) -> Result<Vec<String>> {
         let tx = self.0.transaction().msg()?;
         let found = tx

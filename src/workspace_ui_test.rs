@@ -15,6 +15,12 @@ enum WorkspaceUiTest {
         button: String,
         text: Option<String>,
     },
+    Field {
+        window: isize,
+        tag: isize,
+        value: Option<String>,
+        choice: Option<usize>,
+    },
     Input {
         session: String,
         event: NativeEvent,
@@ -115,7 +121,17 @@ impl Manager {
                             .filter_map(|v| v.downcast_ref::<NSButton>())
                             .map(|b| b.title().to_string())
                             .collect::<Vec<_>>();
-                        json!({"window":window.windowNumber(),"buttons":buttons})
+                        let text = views.iter().filter_map(|v| {
+                            if let Some(t) = v.downcast_ref::<NSTextView>() {
+                                Some(t.string().to_string())
+                            } else { v.downcast_ref::<NSTextField>().filter(|f| !f.isEditable()).map(|f| f.stringValue().to_string()) }
+                        }).collect::<Vec<_>>();
+                        let fields = views.iter().filter_map(|v| {
+                            if let Some(p) = v.downcast_ref::<NSPopUpButton>() {
+                                Some(json!({"tag":p.tag(),"choice":p.indexOfSelectedItem()}))
+                            } else { v.downcast_ref::<NSTextField>().filter(|f| f.isEditable()).map(|f| json!({"tag":f.tag(),"value":f.stringValue().to_string()})) }
+                        }).collect::<Vec<_>>();
+                        json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields})
                     });
                 Ok(json!({"actions":actions,"browsers":browsers,"modal":modal}))
             }
@@ -202,6 +218,42 @@ impl Manager {
                     button.performSelector_withObject_afterDelay(sel!(performClick:), None, 0.01);
                 }
                 Ok(json!({"scheduled":true}))
+            }
+            WorkspaceUiTest::Field {
+                window,
+                tag,
+                value,
+                choice,
+            } => {
+                let modal = NSApplication::sharedApplication(self.mtm())
+                    .modalWindow()
+                    .filter(|w| w.windowNumber() == window)
+                    .ok_or("Dialog changed.")?;
+                let content = modal.contentView().ok_or("Dialog unavailable.")?;
+                let views = descendants(&content);
+                match (value, choice) {
+                    (Some(value), None) => {
+                        let field = views
+                            .iter()
+                            .filter_map(|v| v.downcast_ref::<NSTextField>())
+                            .find(|f| f.isEditable() && f.tag() == tag)
+                            .ok_or("Editable field unavailable.")?;
+                        field.setStringValue(&ns(&value));
+                    }
+                    (None, Some(index)) => {
+                        let field = views
+                            .iter()
+                            .filter_map(|v| v.downcast_ref::<NSPopUpButton>())
+                            .find(|p| p.tag() == tag)
+                            .ok_or("Choice field unavailable.")?;
+                        if index >= field.numberOfItems() as usize {
+                            return Err("Choice unavailable.".into());
+                        }
+                        field.selectItemAtIndex(index as isize);
+                    }
+                    _ => return Err("Supply one field value or choice.".into()),
+                }
+                Ok(json!({"changed":true}))
             }
             WorkspaceUiTest::Answer {
                 window,

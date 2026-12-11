@@ -235,23 +235,40 @@ pub(super) fn checked_path(id: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(crate) fn cli(args: &[String]) -> Result<(), String> {
-    let (repo,rev,reviewed,paths)=match args {
-        [cmd,repo,rev,paths @ ..] if cmd=="preview"=>(repo,rev,None,paths),
-        [cmd,repo,rev,id,paths @ ..] if cmd=="save"=>(repo,rev,Some(id),paths),
-        _=>return Err("usage: deskvm project preview REPO REV [PATH ...] | save REPO REV REVIEWED_BASELINE [PATH ...]".into())
-    };
-    let (packed, review) = if rev == "WORKTREE" {
-        working::capture(Path::new(repo), paths)?
+pub(crate) fn prepare(
+    repo: &Path,
+    rev: &str,
+    reviewed: Option<&str>,
+    paths: &[String],
+) -> Result<serde_json::Value, String> {
+    let top = git_output(repo, &["rev-parse", "--show-toplevel"])?;
+    let top = std::str::from_utf8(&top)
+        .map_err(|_| "Unsupported repository path.")?
+        .strip_suffix('\n')
+        .ok_or("Invalid repository path.")?;
+    let repo = Path::new(top);
+    let (packed, mut review) = if rev == "WORKTREE" {
+        working::capture(repo, paths)?
     } else {
-        capture(Path::new(repo), rev, paths)?
+        capture(repo, rev, paths)?
     };
+    review["repository"] = serde_json::json!(repo);
     if let Some(reviewed) = reviewed {
         if review["baseline"].as_str() != Some(reviewed) {
             return Err("The selected files changed. Preview them again.".into());
         }
         publish(&packed, reviewed)?;
     }
+    Ok(review)
+}
+
+pub(crate) fn cli(args: &[String]) -> Result<(), String> {
+    let (repo,rev,reviewed,paths)=match args {
+        [cmd,repo,rev,paths @ ..] if cmd=="preview"=>(repo,rev,None,paths),
+        [cmd,repo,rev,id,paths @ ..] if cmd=="save"=>(repo,rev,Some(id),paths),
+        _=>return Err("usage: deskvm project preview REPO REV [PATH ...] | save REPO REV REVIEWED_BASELINE [PATH ...]".into())
+    };
+    let review = prepare(Path::new(repo), rev, reviewed.map(String::as_str), paths)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&review).map_err(|e| e.to_string())?
