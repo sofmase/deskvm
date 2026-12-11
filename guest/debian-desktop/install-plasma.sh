@@ -13,7 +13,7 @@ touch /var/lib/deskvm/plasma-attempted
 export DEBIAN_FRONTEND=noninteractive
 apt-get -q -o Acquire::Retries=3 update
 apt-get -q -y --no-install-recommends -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 \
-    -o Dpkg::Use-Pty=0 install plasma-desktop plasma-workspace breeze systemsettings \
+    -o Dpkg::Use-Pty=0 install plasma-desktop plasma-workspace breeze systemsettings konsole \
     kscreen plasma-pa powerdevil polkit-kde-agent-1
 test -x /usr/bin/startplasma-wayland
 

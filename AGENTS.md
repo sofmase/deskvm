@@ -98,6 +98,8 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   comes to the front (2026-12-10).
 - **Opening the desktop means Desktop mode**: programs opened inside the VM stay inside it
   (2026-12-10).
+- **Overview fits without scrolling at the library window's minimum size** (2026-12-11).
+- **The standard Plasma panel includes Konsole** (2026-12-11).
 - **Game relay**: after deferring it on 2026-12-09, the owner asked on 2026-12-10 to use
   a Cloudflare Worker on his Free account for multiplayer. It was deployed and verified.
 - **Craterline online matches** can start with CPU opponents before friends arrive.
@@ -384,6 +386,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
+- `done (2026-12-11)` **Konsole in the default Plasma panel**.
+- `done (2026-12-11)` **Remove the broken default Discover launcher on minimal Plasma**.
+- `done (2026-12-11)` **Overview fits the library window without scrolling**.
 - `done (2026-12-11)` **Sharp mode on the lightweight Debian desktop**.
 - `done (2026-12-11)` **Debian lightweight default desktop, Quick Launch resources and terminal locale**.
 - `done (2026-12-11)` **Chrome encrypted profile**: automatically unlock a private
@@ -564,11 +569,31 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Cached sandbox template verification and personal desktop regression** (`11b79f9`). On cache creation the sandbox verifies the pinned input through the same open file used for conversion. A bad cached fixture was rejected before a disk was created. 28 Rust tests passed. In an isolated personal VM, the native Wayland terminal opened, and both the same Linux boot and a running process survived suspend/resume with the saved file intact. The personal-VM recovery dialog still needs an interaction test.
 - **Workspace hardening** (`97e8fa6`). Pairing supports a read-only project, CPU and RAM settings, command timeouts and a hard session deadline. Verified on real Debian that a one-vCPU guest could read a reviewed file, rejected writes by the agent and human, and passed its limits to a fork. Writable Deep Agents handoff and project export still pass. Destination approval and same-window graphical handoff remain in progress.
 - **Reviewed project copies and patch export** (`adbfeb7`). A revision or `WORKTREE` file preview pins bytes before import. Two VMs used the same starting files and kept independent edits. A reviewed export included binary content, an executable change, a deletion and a spaced name. The patch applied in a disposable checkout and the original uncommitted edit survived. Verified stale preview, denied export and no-overwrite. 27 Rust tests passed. The scripted Deep Agents model yielded to a real human-control operation and then read the chosen value in the same Linux VM. Benchmarked 20 cached single and 20 paired launches (p95 3.63 s for one and 4.07 s for both on this M5). A live browser handoff and approved guest egress remain open.
 - **Retained external-harness workspaces** (`512c5b3`). A Deep Agents graph wrote and read a file and ran a shell command in a single offline Debian guest. Verified chunked binary file replay, authenticated two-conversation routing, privacy of human command output, active writer cancellation including a detached child, stale control rejection in both directions, continued execution in a second VM, broker restart with an unknown operation outcome, expiry, and native Activity rendering. 26 Rust tests passed. The deterministic model fixture exercised real SDK tools. Same-window graphical handoff and destination grants remain open.
 - **Disposable workspace tool and fork experiment** (`49242b4`). The Mac-side CLI and LangChain adapter run one command in a clean Debian guest over vsock. Two concurrent calls returned Linux aarch64, distinct invocation IDs, separate disk writes, separate stderr and the original exit statuses. Timed-out and missing commands cleaned up their disks. Checked 25 Rust tests. The same-identity warm copy retained the fixture PID and boot ID. VZ failed restore with a fresh machine identity. Keep independent workspaces on the disk path.
 - **Personal VM resume recovery** (`5b93a1d`). Failed restores preserve saved memory and defer a disk boot to a user choice. A live mismatched-identity fixture kept its saved-state checksum and its disk and EFI timestamps. The isolated library stayed responsive and then resumed a healthy VM with its original boot ID and in-memory marker. A filesystem test covered failed and successful preservation. The native recovery dialog buttons still need an end-to-end UI check.
+- **Konsole in Plasma** (Dev 22): include Konsole in Debian's optional Plasma
+  install and pin it in the stock Debian and Fedora taskbars when present. Migrate
+  Dev 21's known default pin list without changing other configured lists. Pinned
+  Konsole on the owner's running Fedora session, verified the package and default
+  pin at first login on isolated Debian, and opened a 2× Konsole window there.
+  The launcher guards and all 22 Rust tests passed.
+- **Plasma default taskbar** (Dev 21): omit Discover from the stock pins on
+  Debian and Fedora when the application is absent. Preserve explicitly configured
+  pins and retain the preferred browser and file manager. Verified the startup
+  migration and custom pins in isolated Debian Plasma, and removed the broken pin
+  in the owner's running Fedora session without restarting Plasma. Corrected the
+  guest settings shell script and added a syntax regression check. All 22 Rust
+  tests passed.
+- **Overview layout** (Dev 20): fit the machine, usage and connection rows into the
+  minimum 920×560 library window. Keep the Plasma action next to its status and retain
+  the connection controls. Track the form's natural height separately so a height-only
+  resize cannot leave an empty scroll range. Verified identical viewport and document
+  heights in AppKit for stopped and running Debian, Ubuntu first setup, height-only
+  resize and switching tabs. Full Ubuntu setup was outside this check.
 - **Sharp browsers on the lightweight desktop** (Dev 19): the standalone KWin session ran
   at 1× when Qt Wayland was missing, even if DeskVM requested 2×. Include the Qt plugin in
   `debian-template-4` and install it on demand for older images. Apply display settings
