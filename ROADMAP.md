@@ -84,7 +84,9 @@ useful result, including preparation and policy activation.
    output and exit code. For work that spans multiple calls, the harness explicitly acquires
    a retained session for a project, runs file and command tools in Linux,
    then requests a person when the task needs a decision. Activity groups runs by project and
-   VM and shows which agent or person holds control. After the person finishes, the harness
+   VM and shows which agent or person holds control. The harness can return a run-specific
+   link that opens its current Activity row after a fresh local access check.
+   After the person finishes, the harness
    continues the same conversation against the same VM. Start with one local Deep Agents
    client. A guest-hosted agent CLI is an optional compatibility path. Personal VMs keep
    their own entry points. Disposable calls also appear in Activity. Each has a host-issued invocation ID, a caller derived from pairing, and an optional chat reference supplied by the harness. The owner can stop a single invocation. [LangChain sandbox backends](https://docs.langchain.com/oss/python/deepagents/sandboxes)

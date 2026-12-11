@@ -113,7 +113,13 @@ def check_browser(client, session, run):
         observe(child,"|1|h")
         first, second = ask(parent), ask(child)
         assert first["request"]==second["request"]
+        assert first["activity_url"]==parent.activity_url() and second["activity_url"]==child.activity_url()
+        assert first["activity_url"]!=second["activity_url"]
         for vm, pending, answer in [(child,second,"Keep wide"),(parent,first,"Keep compact")]:
+            opened=subprocess.run([client.binary,"open-workspace",pending["activity_url"]],
+                                  capture_output=True,text=True,check=True)
+            assert opened.stdout=="ok\n"
+            assert vm.status()["workspace"]["owner"]=="waiting"
             held=call_owner(vm,"take",version=pending["version"])
             call_owner(vm,"return",version=held["version"],note=answer)
             resumed,event=vm.await_decision(pending["request"],timeout=3)
@@ -131,7 +137,7 @@ def check_browser(client, session, run):
         else:
             raise AssertionError("A historical handback resumed a later control version.")
         print("PASS: graph clicked and typed into Firefox, then rejected a historical handback after control changed.",flush=True)
-        print("PASS: two real Firefox VMs in one chat, graph received PNG tool messages, identical request IDs answered in reverse order, independent sibling command.",flush=True)
+        print("PASS: two real Firefox VMs in one chat, graph received PNG tool messages and distinct run links, identical request IDs answered in reverse order, independent sibling command.",flush=True)
     finally:
         # Only fixtures created in this test.
         call_owner(child,"end",version=child.status()["workspace"]["version"])

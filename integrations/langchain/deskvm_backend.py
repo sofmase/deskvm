@@ -132,6 +132,10 @@ class DeskVMSandbox(BaseSandbox):
     def id(self):
         return self._scope["session"]
 
+    def activity_url(self):
+        """Get a navigation link for this run. The receiving Mac rechecks owner access."""
+        return self.client.call("activity_link", **self._scope)["url"]
+
     def status(self, after=0):
         return self.client.call("reconnect", **self._scope, after=after)
 

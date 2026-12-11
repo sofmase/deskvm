@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod egress;
 mod journal;
+pub(crate) mod links;
 pub(crate) mod window;
 use journal::Journal;
 pub(crate) use journal::Session;
@@ -96,6 +97,10 @@ struct ForkSource {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    ActivityLink {
+        session: String,
+        run: String,
+    },
     WindowObserve {
         session: String,
         run: String,
@@ -165,6 +170,9 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    ResolveLink {
+        url: String,
+    },
     WindowObserve {
         session: String,
         version: i64,
@@ -587,6 +595,10 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
     match req {
+        Request::ActivityLink { session, run } => {
+            let s = b.db.authorized(client, &session, &run)?;
+            Ok(json!({"url":links::url(&s)?}))
+        }
         Request::WindowObserve {
             session,
             run,
@@ -757,8 +769,12 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
                 return Err("Supply a question of at most 2048 bytes.".into());
             }
             let s = b.db.authorized(client, &session, &run)?;
-            let reply = b.db.ask(&s, version, &operation, &question)?;
+            let mut reply = b.db.ask(&s, version, &operation, &question)?;
             fence_changed(&mut b, &s)?;
+            // Replayed decisions still navigate to the current authorized run.
+            if let Ok(url) = links::url(&b.db.get(&s.session)?) {
+                reply["activity_url"] = json!(url);
+            }
             Ok(reply)
         }
         Request::Release {
@@ -932,6 +948,15 @@ pub(crate) fn activity() -> Result<Vec<Session>> {
         .db
         .activity()
 }
+pub(crate) fn linked_activity(url: &str) -> Result<Session> {
+    SERVICE
+        .get()
+        .ok_or(links::UNAVAILABLE)?
+        .lock()
+        .unwrap()
+        .db
+        .resolve_link(url)
+}
 pub(crate) fn activity_snapshot() -> Result<(Vec<Session>, Vec<disposable::Call>)> {
     let b = SERVICE
         .get()
@@ -949,6 +974,7 @@ pub(crate) fn human(command: OwnerCommand) -> Result<Value> {
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
+        OwnerCommand::ResolveLink { url } => Ok(json!(b.db.resolve_link(&url)?)),
         OwnerCommand::WindowObserve {
             session,
             version,

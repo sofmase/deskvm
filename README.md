@@ -288,6 +288,20 @@ A one-shot disk expires when its command exits. Acquire a retained workspace bef
 
 A person opens **Activity** from the library or menu bar to find the conversation, take control, run a private guest command, and return a decision. The harness host can poll `workspace.status(after=cursor)` for events. A standalone `ask_human` tool call yields the graph. The host can use `workspace.await_decision(request_id)` to receive a fresh backend and the matching decision, then supply that backend, the prior messages, and the decision to the next graph turn in the same conversation. `workspace.release()` ends the run and deletes its disk. The default lifetime is 30 minutes. An app restart marks unfinished work as interrupted. A completed result can still be replayed until expiry. A result with an unknown outcome requires inspection before retrying.
 
+
+### Open a retained run from its chat
+
+The trusted harness can get `workspace.activity_url()`. A successful `ask_human` response also contains `activity_url`. Present it as an **Open in DeskVM** action in the originating chat. The URL has the form `deskvm://workspace/SESSION_ID/RUN_ID`. Chat clients vary in how they expose custom URL schemes. The CLI accepts the same reference.
+
+```sh
+deskvm open-workspace "deskvm://workspace/SESSION_ID/RUN_ID"
+```
+
+Opening a link displays that run's current Activity row. The person can inspect its question and choose **Take control**. The URL contains session and run references. Access comes from the Mac owner's local library. DeskVM checks the session, run, client revocation, state and deadline when opening and refreshing the view. An ended, expired, revoked or foreign-library run shows an unavailable view. A live link always shows the current question and controller. Decisions require the current request and control version.
+
+The app bundle registers the `deskvm` URL scheme. A native URL launch forwards to the existing library when one is running. A cold URL launch opens the focused Activity view. **All activity** returns to the full list. To target a particular development bundle, use `open -a /path/to/deskvm.app "deskvm://workspace/SESSION_ID/RUN_ID"`. Use the same configured VM root for the app and harness.
+
+
 ### Give a harness a reviewed project copy
 
 Use a Git commit for a reproducible copy, or `WORKTREE` for current tracked files. Optional path arguments select exact files. Explicit selection also admits untracked, unignored files in `WORKTREE` mode. The preview lists regular files and omissions. Review this list, especially tracked configuration files. Copy the returned baseline ID into the save and pairing commands. A change between preview and save requires a fresh review.

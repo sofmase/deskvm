@@ -66,6 +66,10 @@ def check(lib, until):
     print(f"Acquisition to first confirmed Firefox click: {time.monotonic()-started:.2f} s",flush=True)
     req=lib.rpc(key,"ask",**scope,version=1,operation="pick",question="Which layout?")
     look(key,req["version"],denied=True)
+    assert lib.cli("open-workspace",req["activity_url"]).stdout=="ok\n"
+    resolved=lib.rpc(None,"resolve_link",url=req["activity_url"])
+    assert resolved["session"]==sess["session"] and resolved["run"]==sess["run"]
+    assert resolved["owner"]=="waiting"
     held=lib.rpc(None,"take",**target,version=req["version"])
     epoch=held["version"]
     assert lib.cli("activity",sess["session"]).stdout.strip()=="ok"

@@ -67,6 +67,7 @@ struct Pane {
 
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
+    opened_workspace_link: Cell<bool>,
     workspace_browsers:RefCell<HashMap<String,BrowserPanel>>,
     window: OnceCell<Retained<NSWindow>>,
     sidebar: OnceCell<Retained<FlippedView>>,
@@ -127,6 +128,20 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             // Register the item once AppKit has connected to the macOS menu bar.
             apps::install_status_item(self.mtm());
+            if !self.ivars().opened_workspace_link.get() {
+                self.window().makeKeyAndOrderFront(None);
+                for name in login::autostart_vms() {
+                    if !self.is_up(&name) { self.start_unattended(&name); }
+                }
+            }
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            if let Some(url) = urls.lastObject() {
+                let value = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+                self.open_workspace_link(&value);
+            }
         }
 
         #[unsafe(method(applicationShouldTerminate:))]
@@ -748,6 +763,7 @@ impl Manager {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
+            opened_workspace_link: Cell::new(false),
             workspace_browsers:RefCell::default(),
             window: OnceCell::new(),
             sidebar: OnceCell::new(),
@@ -1008,7 +1024,6 @@ impl Manager {
         }
         let _ = self.window().setFrameAutosaveName(&autosave);
         self.rebuild();
-        self.window().makeKeyAndOrderFront(None);
     }
 
     // ------------------------------------------------------------------ sidebar
@@ -3513,6 +3528,15 @@ impl Manager {
                     }
                     None => "not running\n".into(),
                 }
+            }
+            "show-library" => {
+                self.window().makeKeyAndOrderFront(None);
+                NSApplication::sharedApplication(self.mtm()).activate();
+                "ok\n".into()
+            }
+            "open-workspace" => {
+                let valid = parts.next().is_none() && self.open_workspace_link(&name);
+                if valid { "ok\n".into() } else { format!("{}\n", sessions::links::UNAVAILABLE) }
             }
             "activity" => {
                 if !name.is_empty(){

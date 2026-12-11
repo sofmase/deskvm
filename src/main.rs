@@ -2156,6 +2156,7 @@ fn make_button<T: objc2::Message>(title: &str, action: Sel, target: &T, mtm: Mai
 }
 
 pub(crate) mod library;
+mod workspace_launch;
 use library::Manager;
 
 fn check_limits(cpus: usize, mem: u64, disk: u64) -> Result<(), String> {
@@ -2263,18 +2264,19 @@ fn install_full_screen_hotkey() {
     std::mem::forget(monitor);
 }
 
-fn run_gui(start: Option<String>, quick: Option<debian::App>) {
+fn run_gui(start: Option<String>, quick: Option<debian::App>, link: Option<String>) {
     std::fs::create_dir_all(vms_root()).ok();
     if UnixStream::connect(socket_path()).is_ok() {
-        // Already running: just ask it to start/show.
-        if let Some(n) = start {
+        if let Some(url) = link {
+            let value = if sandbox::sessions::links::parse(&url).is_ok() { &url } else { "unavailable" };
+            print!("{}", send(&format!("open-workspace {value}")).unwrap_or_default());
+        } else if let Some(n) = start {
             print!("{}", send(&format!("start {n}")).unwrap_or_default());
-        }
-        if let Some(app) = quick {
+        } else if let Some(app) = quick {
             print!("{}", send(&format!("quick-app {}", app.id())).unwrap_or_default());
-            return;
+        } else {
+            workspace_launch::forward();
         }
-        let _ = Command::new("osascript").args(["-e", "tell application \"System Events\" to set frontmost of (first process whose name is \"deskvm\") to true"]).status();
         return;
     }
     let mtm = MainThreadMarker::new().expect("main thread");
@@ -2316,10 +2318,8 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>) {
     if let Some(app) = quick {
         manager.open_quick_app_from_menu(app, None);
     }
-    for n in login::autostart_vms() {
-        if !manager.is_up(&n) {
-            manager.start_unattended(&n);
-        }
+    if let Some(url) = link {
+        manager.open_workspace_link(&url);
     }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
@@ -2389,7 +2389,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
-        "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
+        "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None, None),
+        "open-workspace" => {
+            if args.len() != 2 {
+                eprintln!("usage: deskvm open-workspace URL");
+                exit(1);
+            }
+            run_gui(None, None, Some(args[1].clone()));
+        },
         "project" => { if let Err(e) = sandbox::projects::cli(&args[1..]) { eprintln!("deskvm project: {e}"); exit(1); } },
         "workspace" => match sandbox::sessions::cli(&args[1..]) {
             Ok(()) => (),
@@ -2410,7 +2417,7 @@ fn main() {
             }
         },
         "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
-            Some(app) => run_gui(None, Some(app)),
+            Some(app) => run_gui(None, Some(app), None),
             None => {
                 eprintln!("usage: deskvm quick-app firefox|chrome|terminal|dolphin|craterline");
                 exit(2);

@@ -30,10 +30,28 @@ struct ActivityWindow {
     content: Retained<FlippedView>,
     actions: ActivityActions,
     signature: String,
+    link: Option<String>,
 }
 
 impl Manager {
     pub(crate) fn show_activity(&self) {
+        self.show_activity_for(None);
+    }
+
+    pub(crate) fn open_workspace_link(&self, url: &str) -> bool {
+        self.ivars().opened_workspace_link.set(true);
+        let valid = sessions::linked_activity(url).is_ok();
+        // Invalid input is represented by a fixed unavailable view, never by a full list.
+        let link = if sessions::links::parse(url).is_ok() {
+            url
+        } else {
+            "unavailable"
+        };
+        self.show_activity_for(Some(link.into()));
+        valid
+    }
+
+    fn show_activity_for(&self, link: Option<String>) {
         let mtm = self.mtm();
         if self.ivars().activity.borrow().is_none() {
             let window = unsafe {
@@ -70,11 +88,15 @@ impl Manager {
                 content,
                 actions: ActivityActions::default(),
                 signature: String::new(),
+                link: None,
             });
         }
         {
-            let panel = self.ivars().activity.borrow();
-            panel.as_ref().unwrap().window.makeKeyAndOrderFront(None);
+            let mut panel = self.ivars().activity.borrow_mut();
+            let panel = panel.as_mut().unwrap();
+            panel.link = link;
+            panel.signature.clear();
+            panel.window.makeKeyAndOrderFront(None);
         }
         NSApplication::sharedApplication(mtm).activate();
         self.refresh_activity();
@@ -89,20 +111,31 @@ impl Manager {
             return;
         }
         let w = panel.window.contentView().unwrap().bounds().size.width - 18.0;
-        let personal = self
-            .ivars()
-            .names
-            .borrow()
-            .iter()
-            .map(|name| (name.clone(), self.state_text(name)))
-            .collect::<Vec<_>>();
-        let (mut sessions, calls, error) = match sessions::activity_snapshot() {
+        let personal = if panel.link.is_none() {
+            self.ivars()
+                .names
+                .borrow()
+                .iter()
+                .map(|name| (name.clone(), self.state_text(name)))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let snapshot = if let Some(url) = &panel.link {
+            sessions::linked_activity(url)
+                .map(|s| (vec![s], Vec::new()))
+                .map_err(|_| sessions::links::UNAVAILABLE.to_string())
+        } else {
+            sessions::activity_snapshot()
+        };
+        let (mut sessions, calls, error) = match snapshot {
             Ok((sessions, calls)) => (sessions, calls, None),
             Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
         sessions.sort_by(|a, b| a.project.cmp(&b.project).then(b.expires.cmp(&a.expires)));
-        let signature = serde_json::to_string(&(&sessions, &calls, &personal, &error, w as i64))
-            .unwrap_or_default();
+        let signature =
+            serde_json::to_string(&(&sessions, &calls, &personal, &error, &panel.link, w as i64))
+                .unwrap_or_default();
         if signature == panel.signature {
             return;
         }
@@ -120,6 +153,12 @@ impl Manager {
                 content.addSubview(&field);
             };
         let mut y = 18.0;
+        if panel.link.is_some() {
+            let button = make_button("All activity", sel!(showActivity:), self, self.mtm());
+            button.setFrame(rect(20.0, y, 108.0, 28.0));
+            panel.content.addSubview(&button);
+            y += 38.0;
+        }
         if !personal.is_empty() {
             text("Personal VMs", 17.0, true, false, 20.0, y, w - 40.0);
             y += 31.0;

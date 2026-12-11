@@ -321,6 +321,14 @@ impl Journal {
             .msg()?
             .ok_or_else(|| "Unknown workspace or run.".into())
     }
+    pub(super) fn resolve_link(&self, url: &str) -> Result<Session> {
+        let (session, run) = links::parse(url)?;
+        let result = self.0.query_row(
+            &format!("{SELECT} WHERE s.id=? AND s.run=? AND s.expires>? AND s.phase IN ('preparing','ready') AND c.key_digest!=('revoked-'||c.id)"),
+            params![session, run, now()], row,
+        ).optional().msg()?;
+        result.ok_or_else(|| links::UNAVAILABLE.into())
+    }
     pub(super) fn ready(&mut self, id: &str) -> Result<()> {
         let tx = self.0.transaction().msg()?;
         tx.execute(
