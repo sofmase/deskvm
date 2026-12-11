@@ -28,6 +28,13 @@ fn path(root: &Path, id: &str) -> Result<PathBuf> {
 
 pub(super) struct Guard(File);
 impl Guard {
+    pub fn helper_inheritance(&self, enabled: bool) -> Result<()> {
+        let flags = if enabled { 0 } else { libc::FD_CLOEXEC };
+        if unsafe { libc::fcntl(self.0.as_raw_fd(),libc::F_SETFD,flags) } == -1 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
     pub fn is_managed(&self) -> Result<bool> {
         let length = self.0.metadata().map_err(|e| e.to_string())?.len();
         if length == 0 {
@@ -96,15 +103,30 @@ impl Guard {
     }
 
     pub fn inherited(root: &Path, id: &str) -> Result<Self> {
+        Self::inherited_mode(root, id, true)
+    }
+
+    // The owner has already cloned a legacy source under the all-slots idle
+    // guard. Recovery keeps its stable exclusion without upgrading that marker.
+    pub fn inherited_recovery(root: &Path, id: &str) -> Result<Self> {
+        Self::inherited_mode(root, id, false)
+    }
+
+    fn inherited_mode(root: &Path, id: &str, managed: bool) -> Result<Self> {
         let fd = std::env::var(ENV)
             .ok()
             .and_then(|s| s.parse::<i32>().ok())
             .filter(|fd| *fd >= 3)
             .ok_or("Missing workspace worker exclusion.")?;
-        Self::from_fd(root, id, fd)
+        Self::adopt(root, id, fd, managed)
     }
 
+    #[cfg(test)]
     fn from_fd(root: &Path, id: &str, fd: i32) -> Result<Self> {
+        Self::adopt(root, id, fd, true)
+    }
+
+    fn adopt(root: &Path, id: &str, fd: i32, managed: bool) -> Result<Self> {
         // Restore close-on-exec before the worker can launch any helper process.
         let file = unsafe { File::from_raw_fd(fd) };
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
@@ -125,7 +147,7 @@ impl Guard {
             return Err("Workspace already has a live worker.".into());
         }
         let guard = Self(file);
-        if !guard.is_managed()? {
+        if !guard.is_managed()? && managed {
             return Err("Missing workspace worker exclusion marker.".into());
         }
         Ok(guard)

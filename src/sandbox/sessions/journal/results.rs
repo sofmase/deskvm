@@ -34,7 +34,6 @@ impl Journal {
         version: i64,
         review: &str,
     ) -> Result<Value> {
-        self.get(session)?.admit("human", version)?;
         let body: String = self
             .0
             .query_row(
@@ -46,6 +45,11 @@ impl Journal {
             .msg()?
             .ok_or("Review this workspace first.")?;
         let side: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        if side["review"]["recovered"] == true {
+            self.recovery_session(session, version)?;
+        } else {
+            self.get(session)?.admit("human", version)?;
+        }
         if side["workspace"]["version"] != version || side["review"]["review"] != review {
             return Err("This patch differs from the selected review.".into());
         }
@@ -55,6 +59,14 @@ impl Journal {
     pub(in crate::sandbox::sessions) fn expire_results(&self) -> Result<()> {
         self.0.execute("UPDATE saved_reviews SET state='expired',body=NULL,summary=NULL WHERE state='available' AND expires<=?", [now()]).msg()?;
         Ok(())
+    }
+
+    pub(in crate::sandbox::sessions) fn commit_capture_export(
+        &self, session: &str, version: i64, review: &str,
+        staged: &crate::sandbox::projects::review::StagedPatch, path: &Path,
+    ) -> Result<()> {
+        self.capture(session,version,review)?;
+        staged.commit(path)
     }
 
     pub(in crate::sandbox::sessions) fn saved_result(&self, id: &str) -> Result<Value> {
@@ -149,6 +161,9 @@ impl Journal {
             return Ok(json!({"result":id,"state":state,"expires":expires}));
         }
         let mut side = self.capture(session, version, review)?;
+        if side["review"]["recovered"] == true {
+            return Err("Export this recovered patch explicitly. Recovery cannot finalize or resume the interrupted workspace.".into());
+        }
         if side["review"]["capture"] != capture {
             return Err("This capture differs from the displayed review. Review again.".into());
         }

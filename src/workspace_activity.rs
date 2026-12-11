@@ -624,6 +624,7 @@ impl Manager {
                 "parking" | "parked" | "resume_queued" | "restoring" | "recovery_pending" | "lost"
             ) {
                 let action = match s.phase.as_str() {
+                    "lost" => Some(("Recover saved files…", "recover_review", 170.0)),
                     "parked" => Some(("Resume workspace", "resume", 160.0)),
                     "resume_queued" | "restoring" => {
                         Some(("Cancel resume", "cancel_resume", 130.0))
@@ -997,6 +998,12 @@ impl Manager {
             }
             "cancel_offer" => OwnerCommand::CancelOffer { session, version },
             "review" => OwnerCommand::Review { session, version },
+            "recover_review" => {
+                if !self.confirm("Recover saved project files?", "DeskVM will read a private copy of the interrupted disk in a clean VM. The original disk is preserved. This recovers saved project files only; memory, browser state and unflushed writes are absent. Interrupted commands remain unknown.", "Recover files", false) {
+                    return;
+                }
+                OwnerCommand::RecoverReview { session, version }
+            }
             "compare" => {
                 let Some((right, right_version)) = self.choose_comparison(&session, version) else {
                     return;
@@ -1098,7 +1105,7 @@ impl Manager {
                         return;
                     };
                     match result {
-                        Ok(r) if action == "review" => {
+                        Ok(r) if matches!(action,"review"|"recover_review") => {
                             manager.defer_activity_reply(ActivityReply::Review {
                                 session: review_session,
                                 version,
@@ -1134,15 +1141,18 @@ impl Manager {
         let files = review["files"].as_array().map_or(0, Vec::len);
         let panel = NSAlert::new(self.mtm());
         let saved = review["saved_result"].is_string();
+        let recovered = review["recovered"] == true;
         panel.setMessageText(&ns(if saved {
             "Saved project result"
+        } else if recovered {
+            "Recovered project files"
         } else {
             "Review workspace changes"
         }));
         panel.setInformativeText(&ns(&format!(
             "{files} changed files. Captured {}. {} Last recorded harness operation: {}. This is not a test verdict.",
             result_time(&review["captured_at"]),
-            if saved { format!("Kept until {}. Workspace access has ended.", result_time(&review["retained_until"])) } else { "You can keep this exact reviewed capture and stop the VM to free its slot. Later changes and browser/runtime state will be discarded.".into() },
+            if saved { format!("Kept until {}. Workspace access has ended.", result_time(&review["retained_until"])) } else if recovered { "Recovered saved files only. Memory, browser state and unflushed writes are absent. Interrupted operations remain unknown. The original disk is preserved until End or expiry.".into() } else { "You can keep this exact reviewed capture and stop the VM to free its slot. Later changes and browser/runtime state will be discarded.".into() },
             review["last_harness_result"]
         )));
         let preview = NSTextView::scrollableTextView(self.mtm());
@@ -1162,13 +1172,13 @@ impl Manager {
         panel
             .addButtonWithTitle(&ns("Save patch…"))
             .setEnabled(files > 0);
-        if !saved {
+        if !saved && !recovered {
             panel.addButtonWithTitle(&ns("Keep reviewed result & stop…"));
         }
         panel.addButtonWithTitle(&ns("Close"));
         match panel.runModal() {
             1000 => self.save_review_patch(session, version, review),
-            1001 if !saved => self.keep_result(session, version, review),
+            1001 if !saved && !recovered => self.keep_result(session, version, review),
             _ => {}
         }
     }
@@ -1176,7 +1186,7 @@ impl Manager {
     fn save_review_patch(&self, session: &str, version: i64, review: &serde_json::Value) {
         let saved = review["saved_result"].as_str();
         let available = saved.map_or_else(
-            || sessions::review_available(session, version),
+            || sessions::captured_review_available(session, version, review),
             |id| sessions::human(OwnerCommand::SavedResult { result: id.into() }).is_ok(),
         );
         if !available {

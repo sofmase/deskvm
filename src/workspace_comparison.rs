@@ -27,7 +27,7 @@ impl Manager {
                 version,
                 review,
             }) => {
-                if sessions::review_available(&session, version) {
+                if sessions::captured_review_available(&session, version, &review) {
                     self.review_export(&session, version, &review);
                 } else {
                     self.alert(

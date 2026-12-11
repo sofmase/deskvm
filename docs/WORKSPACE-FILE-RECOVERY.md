@@ -1,0 +1,30 @@
+# Recovering saved files from an interrupted workspace
+
+The local development implementation adds **Recover saved files…** to an Interrupted row in Activity. It collects a patch for the Mac owner without resuming the interrupted guest or replaying its commands. This is a file-recovery increment; physical native acceptance and the rest of Phase 3 remain open.
+
+## Human and harness journey
+
+1. The harness reconnects and sees that the workspace is interrupted. A command with an ambiguous outcome remains `unknown`; retrying its identifier cannot execute it again. The harness can explain the situation in its existing chat and direct the person to Activity.
+2. The person chooses **Recover saved files…** and confirms the scope. Recovery includes saved project files only. RAM, browser state and unflushed writes are absent.
+3. DeskVM first confirms worker retirement. A surviving original worker or another recovery attempt causes a clear busy response. Recovery uses the same per-library VM/RAM admission as other agent work and respects its queue.
+4. A clean, offline command VM boots without the interrupted disk. After checking its fresh nonce and actual mounted root identity, DeskVM attaches a private copy of the interrupted disk through USB storage. The trusted service mounts its explicit project partition read-only. Journal replay can change only that private copy.
+5. The person reviews the patch and chooses **Save patch…** or **Close**. Saving exports the displayed bytes; it does not apply them to the original project. Recovered captures do not offer Keep-and-stop, resume, or ordinary guest tools. The original interrupted disk remains until explicit End, revocation, or expiry.
+
+The harness does not receive a renewed lease or automatic recovery authority. Recovered reviews are owner-only and temporary; reopening the broker clears them. The owner can explicitly recover again while the interrupted workspace remains available.
+
+## Safety and lifecycle contract
+
+- A durable Ready-disk receipt identifies the original working disk or the exact successfully resumed attempt. Starting a restore or a new Park does not advance it. A missing authoritative disk produces an error, never a fallback to an older checkpoint. Older sessions use conservative complete-event-history evidence.
+- Cloning uses macOS `clonefile` with failure propagated. Recovery requires CoW support and macOS 15+ USB hotplug. The guest checks its root device by major/minor and virtio ancestry, then checks root identity, boot ID, source identity and read-only mount flags again around export.
+- The clean command image has no desktop automounter; recovery rejects unexpected swap, removable storage, or installed storage-autoactivation helpers. It ignores the source's labels, fstab, EFI partitions and executable contents. The exporter runs as the restricted workspace user with isolated Python imports.
+- Missing roots, unreadable subtrees, symlinks, special files and bounds violations fail the entire capture. Limits remain 4,096 regular files, 4 MiB per file, 32 MiB uncompressed and 6 MiB compressed archive; source disks are bounded to 16 GiB.
+- Scratch has a conservative storage reservation and durable parent directories. The recovery child and trusted preparation descendants retain source/capacity exclusions. An independent watchdog kills their owned process group on broker EOF or timeout. Cleanup and publication require fresh worker-exclusion acquisition after retirement; unresolved retirement preserves scratch and its charge.
+- Lost/version/expiry/revocation checks precede publication and follow export staging. Recovery cannot finalize a workspace. Ending access intentionally authorizes normal disk cleanup after workers retire.
+
+## Verification and remaining acceptance
+
+The seven-scenario real-VM suite covers original-disk recovery; recovery after two Park/Resume cycles; a held original worker; concurrent recovery rejection; broker EOF during blocked preparation; unreadable and symlink capture rejection; and End/revoke/expiry during preparation. Successful captures preserve the original disk hash and an old guest startup counter, retain unknown operation outcomes, export exact bytes and reject Finalize and stale exports. Every fixture root retired.
+
+The final export authorization helper is also tested with End, revocation and expiry after a patch has already been staged. A filesystem/journal test covers orphan reservations with missing scratch ancestors. These tests do not substitute for physical native interaction.
+
+Still required: the native Recover confirmation and actual Save accept/cancel walkthrough, controlled interruption during cloning and mounting, incomplete-restore source rejection in a real VM, and unsupported-filesystem behavior. The complete Phase 3 acceptance checklist remains in [PHASE-3-COMPLETION.md](PHASE-3-COMPLETION.md).

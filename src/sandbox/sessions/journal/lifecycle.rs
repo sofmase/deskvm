@@ -78,7 +78,7 @@ pub(super) fn restart(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn reserve(tx: &Connection, id: &str, items: &[(&str, &str, u64)], free: u64) -> Result<()> {
+pub(super) fn reserve(tx: &Connection, id: &str, items: &[(&str, &str, u64)], free: u64) -> Result<()> {
     for (kind, key, bytes) in items {
         if *bytes > i64::MAX as u64 {
             return Err("Storage reservation is too large.".into());
@@ -398,6 +398,7 @@ impl Journal {
         if tx.execute("UPDATE workspace_runtime SET consumed=1 WHERE session=? AND generation=? AND attempt=? AND consumed=0 AND manifest IS NOT NULL",params![id,generation,attempt]).msg()?!=1 {return Err("Saved generation was changed or already consumed.".into());}
         if tx.execute("UPDATE sessions SET phase='ready',detail=NULL WHERE id=? AND phase='restoring' AND version=? AND expires>unixepoch() AND client IN (SELECT id FROM clients WHERE key_digest!=('revoked-'||id))",params![id,version]).msg()?!=1 {return Err("Workspace ended before restore readiness.".into());}
         tx.execute("UPDATE workspace_transitions SET status='succeeded' WHERE session=? AND id=(SELECT request FROM workspace_runtime WHERE session=?) AND status='pending'",params![id,id]).msg()?;
+        super::recovery::record_ready(&tx, id, "attempt", attempt, generation)?;
         event(&tx, id, "resumed", &json!({"version":version}))?;
         tx.commit().msg()
     }

@@ -7,11 +7,20 @@ import stat
 import struct
 
 root = Path("/workspace")
+if root.is_symlink() or not root.is_dir():
+    raise ValueError("The workspace directory is missing or is a link")
+
+
+def walk_error(error):
+    # An unreadable subtree must not masquerade as a successful deletion patch.
+    raise error
+
+
 size = count = 0
 buffer = io.BytesIO()
 with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as out:
     out.write(b"DVMBASE1")
-    for base, dirs, files in os.walk(root, followlinks=False):
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
         dirs.sort()
         dirs[:] = [d for d in dirs if d != ".git"]
         if any((Path(base) / d).is_symlink() for d in dirs):

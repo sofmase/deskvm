@@ -24,6 +24,7 @@ mod egress;
 mod journal;
 mod lifecycle;
 mod parking_probe;
+mod recovery;
 pub(crate) mod links;
 mod scheduler;
 mod worker_lock;
@@ -257,6 +258,10 @@ pub(crate) enum OwnerCommand {
         decision: String,
     },
     Review {
+        session: String,
+        version: i64,
+    },
+    RecoverReview {
         session: String,
         version: i64,
     },
@@ -726,6 +731,9 @@ pub(crate) fn start() -> Result<()> {
             }
             if let Err(e) = lifecycle::sweep(&sweeper, &mut b) {
                 eprintln!("Workspace recovery: {e}");
+            }
+            if let Err(e) = recovery::sweep(&b) {
+                eprintln!("File recovery cleanup: {e}");
             }
             if let Err(e) = scheduler::admit(&sweeper, &mut b) {
                 eprintln!("Workspace queue: {e}");
@@ -1260,6 +1268,13 @@ pub(crate) fn review_available(session: &str, version: i64) -> bool {
             .is_ok()
     })
 }
+pub(crate) fn captured_review_available(session: &str, version: i64, review: &Value) -> bool {
+    let Some(digest) = review["review"].as_str() else { return false; };
+    SERVICE.get().is_some_and(|shared| {
+        shared.lock().unwrap().db.capture(session,version,digest)
+            .is_ok_and(|side| side["review"]["capture"] == review["capture"])
+    })
+}
 fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     match command {
@@ -1423,6 +1438,10 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
                 .commit_result_export(&result, &review, &staged, &path)?;
             Ok(json!({"result":result,"review":review,"bytes":data.len(),"path":path}))
         }
+        OwnerCommand::RecoverReview { session, version } => {
+            drop(b);
+            recovery::capture(shared,&session,version)
+        }
         OwnerCommand::Review { session, version } => {
             let current = b.db.get(&session)?;
             let baseline = current.baseline.clone();
@@ -1477,8 +1496,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             drop(b);
             let staged = super::projects::review::stage(&path, &data)?;
             let broker = shared.lock().unwrap();
-            broker.db.capture(&session, version, &review)?;
-            staged.commit(&path)?;
+            broker.db.commit_capture_export(&session, version, &review, &staged, &path)?;
             Ok(json!({"review":review,"bytes":data.len(),"path":path}))
         }
         OwnerCommand::Take { session, version } => {
@@ -1686,6 +1704,9 @@ fn cli_input<T: serde::de::DeserializeOwned>() -> Result<T> {
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
     match args {
+        [cmd,session,version,key] if cmd == "recover-worker" => recovery::worker(session,version,key).inspect_err(|e| {
+            let _ = send(&mut io::stdout().lock(),&json!({"error":e}));
+        }),
         [cmd,mode,directory,baseline,kind] if cmd == "probe-parking" => parking_probe::run(mode,Path::new(directory),baseline,kind),
         [cmd,file] if cmd == "install-browser-runtime" => super::browser::install(Path::new(file)),
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {

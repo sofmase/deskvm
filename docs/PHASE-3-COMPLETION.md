@@ -10,7 +10,7 @@ This December 11 completion audit preserves the original plan. The core external
 
 ## Implementation gaps
 
-- Owner-controlled recovery/export of saved files from an interrupted unparked workspace after confirmed worker retirement. Preserve the original and unknown operation outcome; do not replay commands or reuse old access.
+- Interrupted-file recovery now has a local implementation and bounded real-VM evidence: clean boot followed by hotplug of a private CoW disk, owner-only review/export, confirmed worker retirement, original-disk preservation and unchanged unknown outcomes. [Recovery journey, contract and remaining acceptance](WORKSPACE-FILE-RECOVERY.md). Native Recover/Save interaction and the listed finer interruption cases remain open.
 - Bounded incremental retained-command output, reconnect/cursors and cancellation without leaking private human output to stale clients.
 - Explicit harness task status with attribution/freshness, attention-first requests and notification/inbox behavior. Idle Ready is not task completion.
 - Separate run/help deadlines and workspace deletion, permitted bounded Extend/Keep choices and export/expiry behavior. Independently retained patch results already exist; they do not retain the whole VM.

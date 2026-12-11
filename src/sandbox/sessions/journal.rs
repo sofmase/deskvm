@@ -1,6 +1,7 @@
 use super::*;
 mod adoption;
 mod results;
+mod recovery;
 mod lifecycle;
 pub(crate) use lifecycle::Action as LifecycleAction;
 pub(super) use lifecycle::Runtime;
@@ -211,6 +212,7 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS saved_reviews(id TEXT PRIMARY KEY,session TEXT NOT NULL UNIQUE REFERENCES sessions(id),fingerprint TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,body TEXT,summary TEXT);
         CREATE INDEX IF NOT EXISTS by_session ON events(session,seq); COMMIT;").msg()?;
         lifecycle::schema(&db)?;
+        recovery::schema(&db)?;
         Ok(Self(db))
     }
     pub(super) fn pair(
@@ -495,6 +497,7 @@ impl Journal {
         if changed != 1 {
             return Err("Workspace ended before readiness was confirmed.".into());
         }
+        recovery::record_ready(&tx, id, "live", "", "")?;
         event(&tx, id, "ready", &Value::Null)?;
         tx.commit().msg()
     }
