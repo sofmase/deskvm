@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import time
+from workspace_browser_fixture import button_visible
 
 
 def check(lib, until):
@@ -19,7 +20,7 @@ def check(lib, until):
     src=lib.root/"web-project"
     src.mkdir()
     page=src/"index.html"
-    page.write_text("""<!doctype html><meta charset=utf-8><style>body{font:36px sans-serif}button{position:fixed;inset:0;width:100%;height:100%;font:inherit}</style>
+    page.write_text("""<!doctype html><meta charset=utf-8><style>body{font:36px sans-serif}button{position:fixed;inset:0;width:100%;height:100%;font:inherit;background:#244271;color:white}</style>
 <button id=b>Layout</button><script>let clicks=0,keys='',id=crypto.randomUUID();function show(){document.title=id+'|'+clicks+'|'+keys;b.textContent='Choice '+clicks+' '+keys}document.onclick=()=>{clicks++;show()};document.onkeydown=e=>{if(e.key.length===1){keys+=e.key;show()}};show()</script>""")
     def git(*args):
         subprocess.run(["git","-C",src,*args],check=True,capture_output=True)
@@ -44,18 +45,18 @@ def check(lib, until):
         return lib.rpc(key_or_owner,"window_observe",version=version,**(scope if key_or_owner else target),**kw)
     def enter(key_or_owner,version,op,window,event,**kw):
         return lib.rpc(key_or_owner,"window_input",version=version,operation=op,window=window,event=event,**(scope if key_or_owner else target),**kw)
-    first=until(lambda:look(key,1,image=True),lambda w:"|0|" in w["title"],seconds=20)
+    first=until(lambda:look(key,1,image=True),lambda w:"|0|" in w["title"] and button_visible(w["png"]),seconds=20)
     assert base64.b64decode(first["png"],validate=True).startswith(b"\x89PNG\r\n\x1a\n")
     token=first["title"].split("|")[0]
     win=first["window"]
     click=dict(type="click",x=170,y=200)
-    print(f"Guest page ready for input in {time.monotonic()-started:.2f} s",flush=True)
     def expect(key_or_owner,epoch,suffix):
         view=until(lambda:look(key_or_owner,epoch),lambda w:token+suffix in w["title"],seconds=12)
         assert view["window"]==win
     ack=enter(key,1,"agent-1",win,click)
     assert ack==enter(key,1,"agent-1",win,click)
     expect(key,1,"|1|")
+    print(f"Acquisition to first confirmed Firefox click: {time.monotonic()-started:.2f} s",flush=True)
     req=lib.rpc(key,"ask",**scope,version=1,operation="pick",question="Which layout?")
     look(key,req["version"],denied=True)
     held=lib.rpc(None,"take",**target,version=req["version"])

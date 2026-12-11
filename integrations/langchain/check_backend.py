@@ -49,6 +49,9 @@ def check_network(client, session, run):
 def check_browser(client, session, run):
     """Exercise actual graph tool messages against two Firefox VMs in one conversation."""
     import base64
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    from workspace_browser_fixture import button_visible
     from deskvm_backend import DeskVMSandbox
     current = client.call("reconnect", session=session, run=run)["workspace"]
     parent = DeskVMSandbox(client, current)
@@ -59,8 +62,8 @@ def check_browser(client, session, run):
         import time
         deadline=time.monotonic()+15
         while True:
-            view=vm.client.call("window_observe",**vm._scope,version=vm._version,image=False)
-            if expected in view["title"]:
+            view=vm.client.call("window_observe",**vm._scope,version=vm._version,image=True)
+            if expected in view["title"] and button_visible(view["png"]):
                 break
             if time.monotonic()>=deadline:
                 raise AssertionError(("project preview not loaded",view["title"],expected))

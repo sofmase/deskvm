@@ -584,6 +584,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ## Progress log (newest first)
 
 ### 2026-12-11
+- **Visible target readiness and locked-host regression check** (`421c775`). The fixture waits for its actual button pixels before clicking and measures through the acknowledged page change. Three fresh graphical libraries took 11.93, 12.32 and 12.11 s. One earlier title-only probe sent the first click before the fixture registered it. Personal terminal launch succeeded. The previous and new development binaries both preserved saved memory after VZ restore failed on the locked Mac. The system logged errSecInteractionNotAllowed during key decryption. An unlocked-host resume retest is pending.
+
 - **Firefox regression coverage** (`fb530a5`, integration `71375bc`). In a scripted Deep Agents graph all three browser tools received real guest responses. Two independent Firefox VMs in one chat received their own answers to identically named requests in reverse order. A delayed decision from an earlier control version was rejected. The native viewer rendered the guest test page. Activity actions wrap to a second row at narrow window sizes.
 
 - **Managed Firefox for an external harness.** An opt-in offline runtime and dedicated screen account expose one Firefox window over vsock. The input endpoint fences controller changes in KWin. A real guest and paired broker rejected stale input and private observations and preserved the page. Two Firefox VMs shared one chat, returned answers in reverse order and produced Deep Agents PNG messages. Native viewer rendering was inspected. The owner API drove the test input. Physical keyboard, mouse and Activity buttons remain a separate acceptance pass.
