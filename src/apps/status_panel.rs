@@ -35,12 +35,17 @@ struct ItemIvars {
     names: RefCell<String>,
     linger: RefCell<Option<Linger>>,
     menu_opens: Cell<u64>,
+    workspace_requests: Cell<usize>,
+    workspace_signals: Cell<u64>,
+    workspace_pulse_until: Cell<Option<Instant>>,
     /// The VM runs but its desktop has not answered for a while: the button restarts it.
     stuck: Cell<bool>,
 }
 
 thread_local! {
     static ITEM: OnceCell<Retained<StatusItem>> = const { OnceCell::new() };
+    // Test the real old AppKit menu item after a newer notice replaces it.
+    static HELD_INBOX_ITEM: RefCell<Option<Retained<NSMenuItem>>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -111,7 +116,7 @@ impl StatusItem {
         item.setMenu(Some(&menu));
         let this = Self::alloc(mtm).set_ivars(ItemIvars {
             item, hud: OnceCell::new(), started: Cell::new(None),
-            names: RefCell::new(String::new()), linger: RefCell::new(None), menu_opens: Cell::new(0),
+            names: RefCell::new(String::new()), linger: RefCell::new(None), menu_opens: Cell::new(0), workspace_requests: Cell::new(0), workspace_signals: Cell::new(0), workspace_pulse_until: Cell::new(None),
             stuck: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
@@ -310,6 +315,45 @@ pub(crate) fn hide_progress() {
     });
 }
 
+pub(super) fn workspace_attention(count: usize, notify: bool) {
+    ITEM.with(|cell| {
+        let Some(status) = cell.get() else { return; };
+        let mtm = status.mtm();
+        let iv = status.ivars();
+        if notify { iv.workspace_signals.set(iv.workspace_signals.get()+1); }
+        let previous = iv.workspace_pulse_until.get();
+        let pulse = if count == 0 { None } else if notify {
+            Some(Instant::now()+Duration::from_secs(4))
+        } else {
+            previous.filter(|until| Instant::now()<*until)
+        };
+        iv.workspace_pulse_until.set(pulse);
+        if (iv.workspace_requests.replace(count) != count || notify || pulse != previous)
+            && let Some(button) = iv.item.button(mtm) {
+            let (symbol, description) = if count == 0 {
+                ("macwindow.on.rectangle", "DeskVM".to_owned())
+            } else {
+                let symbol = if pulse.is_none() { "bell.badge.fill" }
+                    else if iv.workspace_signals.get()%2==0 { "bell.fill" } else { "bell.circle.fill" };
+                let prefix = if pulse.is_some() {"DeskVM · New request"} else {"DeskVM"};
+                (symbol,format!("{prefix} · {count} pending {}",if count==1 {"request"} else {"requests"}))
+            };
+            if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns(&description))) {
+                icon.setTemplate(true);
+                button.setImage(Some(&icon));
+                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+            } else {
+                button.setTitle(&ns(if count==0 {"DeskVM"} else {"●"}));
+            }
+            button.setToolTip(Some(&ns(&description)));
+        }
+        if notify {
+            let app=NSApplication::sharedApplication(mtm);
+            if !app.isActive() { app.requestUserAttention(objc2_app_kit::NSRequestUserAttentionType::InformationalRequest); }
+        }
+    });
+}
+
 pub(super) fn refresh() {
     ITEM.with(|cell| {
         if let Some(item) = cell.get() {
@@ -336,7 +380,15 @@ pub(super) fn diagnostics() -> String {
         let mut s = format!("visible={} length={} menu_bar_visible={} opens={} on_screen={}\n",
                             item.isVisible(), item.length(), NSMenu::menuBarVisible(mtm),
                             status.ivars().menu_opens.get(), status.icon_anchor().is_some());
+        s.push_str(&format!("workspace_requests={} workspace_signals={}\n", status.ivars().workspace_requests.get(), status.ivars().workspace_signals.get()));
         if let Some(button) = item.button(mtm) {
+            if let Some(tiff) = button.image().and_then(|image| image.TIFFRepresentation()) {
+                use std::hash::{DefaultHasher, Hasher};
+                let mut image_hash = DefaultHasher::new();
+                image_hash.write(&tiff.to_vec());
+                s.push_str(&format!("status_image={:x}\n", image_hash.finish()));
+            }
+            s.push_str(&format!("workspace_tooltip={}\n",button.toolTip().map_or_else(String::new,|v|v.to_string())));
             s.push_str(&format!("button frame={:?} image={:?} hidden={} enabled={}\n",
                                button.frame(), button.image().map(|i| i.size()),
                                button.isHiddenOrHasHiddenAncestor(), button.isEnabled()));
@@ -376,7 +428,12 @@ pub(super) fn test_action(kind: &str, title: &str) -> bool {
             unsafe { hud.button.performClick(None) };
             true
         }),
-        "status" => ITEM.with(|cell| {
+        "deliver-inbox-item" => HELD_INBOX_ITEM.with(|held| {
+            let Some(item) = held.borrow_mut().take() else { return false };
+            let app = NSApplication::sharedApplication(item.mtm());
+            unsafe { app.sendAction_to_from(sel!(workspaceInboxAction:), item.target().as_deref(), Some(&item)) }
+        }),
+        "status" | "hold-inbox-item" => ITEM.with(|cell| {
             let Some(s) = cell.get() else { return false };
             let mtm = s.mtm();
             let Some(menu) = s.ivars().item.menu(mtm) else { return false };
@@ -385,6 +442,11 @@ pub(super) fn test_action(kind: &str, title: &str) -> bool {
             }
             let Some(item) = find_item(&menu, title) else { return false };
             let Some(action) = item.action().filter(|_| item.isEnabled()) else { return false };
+            if kind == "hold-inbox-item" {
+                if action != sel!(workspaceInboxAction:) { return false; }
+                HELD_INBOX_ITEM.with(|held| *held.borrow_mut()=Some(item));
+                return true;
+            }
             let app = NSApplication::sharedApplication(mtm);
             unsafe { app.sendAction_to_from(action, item.target().as_deref(), Some(&item)) }
         }),

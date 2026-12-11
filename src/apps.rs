@@ -1523,6 +1523,14 @@ define_class!(
     }
 
     impl AppsMenu {
+        #[unsafe(method(workspaceInboxAction:))]
+        fn workspace_inbox_action(&self, item: &NSMenuItem) {
+            let Some(value) = item.representedObject().and_then(|v| v.downcast::<NSString>().ok()) else {return};
+            if let Ok(entry) = serde_json::from_str(&value.to_string()) {
+                MANAGER.with(|m| { if let Some(manager) = m.get() {manager.open_attention(entry);} });
+            }
+        }
+
         #[unsafe(method(appsAction:))]
         fn apps_action(&self, sender: Option<&AnyObject>) {
             let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
@@ -1802,6 +1810,21 @@ impl AppsMenu {
                 item.setImage(Some(&image));
             }
         };
+        let requests = crate::sandbox::sessions::attention_items().unwrap_or_default();
+        if !requests.is_empty() {
+            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Needs attention"),mtm));
+            for entry in &requests {
+                let item = self.item(menu,&entry.label(),None);
+                // Keep the originating ticket with this item through menu rebuilds.
+                let value = ns(&serde_json::to_string(entry).unwrap());
+                unsafe {
+                    item.setRepresentedObject(Some(&value));
+                    item.setTarget(Some(self));
+                    item.setAction(Some(sel!(workspaceInboxAction:)));
+                }
+                item.setEnabled(true);
+            }
+        }
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Quick Launch"), mtm));
         if let Some(progress) = quick_progress() {
             let item = self.item(menu, &library::capitalize(&progress), None);
@@ -1910,9 +1933,7 @@ impl AppsMenu {
             controls.setSubmenu(Some(&sub));
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let pending=crate::sandbox::sessions::attention_count().unwrap_or(0);
-        let activity=if pending==0 { "Agent workspaces…".into() } else { format!("Agent workspaces · {pending} {} attention", if pending==1 { "needs" } else { "need" }) };
-        self.item(menu,&activity,Some(Action::WorkspaceActivity));
+        self.item(menu,"Agent workspaces…",Some(Action::WorkspaceActivity));
         self.item(menu, "Open Library", Some(Action::Library));
         let quit = self.item(menu, "Quit DeskVM", Some(Action::Quit));
         quit.setKeyEquivalent(&ns("q"));
@@ -1986,6 +2007,9 @@ pub(crate) fn install_status_item(mtm: MainThreadMarker) {
     });
 }
 
+pub(crate) fn update_workspace_attention(count: usize, notify: bool) {
+    status_panel::workspace_attention(count, notify);
+}
 pub(crate) fn refresh_status_panel() {
     status_panel::refresh();
 }

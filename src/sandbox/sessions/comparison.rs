@@ -34,7 +34,7 @@ pub(super) fn capture(
                 version: s.version,
             },
         );
-        let mut side = json!({"workspace":s,"last_harness_result":last_result,
+        let mut side = json!({"workspace":s.review_provenance(),"last_harness_result":last_result,
             "capture_started":started,"capture_finished":now()});
         match review {
             Ok(review) => side["review"] = review,

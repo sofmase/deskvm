@@ -115,13 +115,7 @@ impl Manager {
         } else {
             "unavailable"
         };
-        if NSApplication::sharedApplication(self.mtm()).modalWindow().is_some()
-            || self.window().attachedSheet().is_some() {
-            *self.ivars().deferred_workspace_link.borrow_mut() = Some(link.into());
-        } else {
-            self.ivars().deferred_workspace_link.borrow_mut().take();
-            self.show_activity_for(Some(link.into()));
-        }
+        self.route_workspace(WorkspaceDestination::Link(link.into()));
         valid
     }
 
@@ -291,6 +285,33 @@ impl Manager {
             y += 19.0;
             text(workspace_state(&s), 16.0, true, false, 29.0, y, w-58.0);
             y += 27.0;
+            if let Some(task) = &s.task {
+                let report = reported_task(&s).unwrap_or_default();
+                let field = NSTextField::wrappingLabelWithString(&ns(&report), self.mtm());
+                let width = w - 58.0;
+                let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0,0.0,width,10000.0)).height.ceil()).unwrap_or(24.0).max(24.0);
+                field.setFrame(rect(29.0,y,width,height));
+                panel.content.addSubview(&field);
+                y += height;
+                text(&format!("Reported {}",ops::when(task.reported_at as u64)),12.0,false,true,29.0,y,width);
+                y += 23.0;
+                if let Some(observed) = observed_task_operation(&s) {
+                    text(&observed,12.0,false,true,29.0,y,width);
+                    y += 23.0;
+                }
+                if let Some(review) = &task.pending_review
+                    && (task.state != sessions::TaskState::ReadyForReview
+                        || review.summary != task.summary || !task.fresh)
+                {
+                    let message = if review.summary.is_empty() {
+                        "Result ready for review".to_owned()
+                    } else {
+                        format!("Result ready for review · {}", review.summary)
+                    };
+                    self.workspace_label(panel, &message, 13.0, true, false, 29.0, y, width, 24.0);
+                    y += 25.0;
+                }
+            }
             // Access and lifetime are relevant to a handoff; the run ID is
             // useful only for disambiguation or troubleshooting.
             if panel.more || workspace_finished(&s) {
@@ -589,7 +610,11 @@ impl Manager {
                         button("Return to agent…", "return", 143.0, s.active.is_none());
                     }
                 } else {
-                    button("Take control", "take", 112.0, s.owner != "taking");
+                    if s.owner == "agent" && s.task.as_ref().is_some_and(|t| t.pending_review.is_some()) {
+                        button("Take control to review", "take", 170.0, true);
+                    } else {
+                        button("Take control", "take", 112.0, s.owner != "taking");
+                    }
                     if s.owner == "waiting" {
                         button("Decline…", "decline", 90.0, true);
                     }
@@ -618,6 +643,15 @@ impl Manager {
                     );
                     y += 22.0;
                 }
+            }
+            if let Some(review) = s.task.as_ref().and_then(|t| t.pending_review.as_ref()) {
+                let dismiss = make_button("Dismiss review notice", sel!(workspaceAction:), self, self.mtm());
+                dismiss.setTag(panel.actions.add((
+                    s.session.clone(), review.revision, "ack_review", Some(s.run.clone()),
+                )));
+                dismiss.setFrame(rect(24.0, y, 175.0, 28.0));
+                panel.content.addSubview(&dismiss);
+                y += 34.0;
             }
             if matches!(s.phase.as_str(),"ready"|"parked"|"parking"|"resume_queued"|"restoring"|"recovery_pending"|"lost") {
                 self.workspace_button(panel,if show_more {"Fewer actions"} else {"More actions…"},"more_actions",&s.session,s.version,24.0,y,120.0);
@@ -760,6 +794,15 @@ impl Manager {
             return;
         };
         match action {
+            "ack_review" => {
+                if let Some(run) = network_request {
+                    if let Err(e) = sessions::human(OwnerCommand::AcknowledgeReview {session,run,review_revision:version}) {
+                        self.alert("Review notice changed", &e);
+                    }
+                }
+                self.refresh_activity();
+                return;
+            }
             "open_detail" => { self.navigate_workspaces(LibraryPage::Detail(session)); return; }
             "back_live" => { self.show_activity(); return; }
             "back_history" => { self.navigate_workspaces(LibraryPage::History); return; }

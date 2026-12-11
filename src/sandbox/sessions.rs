@@ -30,7 +30,7 @@ mod scheduler;
 mod worker_lock;
 pub(crate) mod window;
 use journal::Journal;
-pub(crate) use journal::Session;
+pub(crate) use journal::{AttentionItem, AttentionKind, Session, TaskState};
 pub(crate) use journal::LifecycleAction;
 pub(crate) use journal::disposable;
 type Result<T> = std::result::Result<T, String>;
@@ -104,6 +104,10 @@ pub(crate) struct ForkSource {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    ReportTask {
+        session: String, run: String, version: i64, revision: i64,
+        state: TaskState, #[serde(default)] summary: String, review_revision: Option<i64>,
+    },
     Lifecycle {
         session: String,
         run: String,
@@ -199,6 +203,8 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    Attention,
+    AcknowledgeReview { session: String, run: String, review_revision: i64 },
     Lifecycle {
         session: String,
         version: i64,
@@ -573,6 +579,7 @@ fn worker(id: &str) -> Result<()> {
 }
 
 struct Broker {
+    last_polled_attention: Vec<AttentionItem>,
     admin_key: String,
     db: Journal,
     workers: HashMap<String, Arc<Worker>>,
@@ -682,6 +689,7 @@ pub(crate) fn start() -> Result<()> {
         .and_then(|_| fs::rename(&temporary, &keyfile))
         .map_err(|e| e.to_string())?;
     let broker = Arc::new(Mutex::new(Broker {
+        last_polled_attention: Vec::new(),
         admin_key,
         db,
         workers: HashMap::new(),
@@ -783,6 +791,10 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
     match req {
+        Request::ReportTask {session, run, version, revision, state, summary, review_revision} => {
+            let s=b.db.authorized(client,&session,&run)?;
+            Ok(json!(b.db.report_task(&s,version,revision,state,&summary,review_revision)?))
+        }
         Request::Lifecycle { session, run, version, request_id, operation } => {
             let s = b.db.authorized(client, &session, &run)?;
             lifecycle::request(shared, b, s, operation, &request_id, version, "agent")
@@ -1226,9 +1238,25 @@ pub(crate) fn library_workspaces() -> Result<Vec<Session>> {
 pub(crate) fn library_session(id: &str) -> Result<Session> {
     SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.get(id)
 }
-pub(crate) fn attention_count() -> Result<i64> {
-    SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap().db.attention_count()
+pub(crate) fn attention_items() -> Result<Vec<AttentionItem>> {
+    let service = SERVICE.get().ok_or("Workspace service unavailable.")?;
+    service.lock().unwrap().db.attention_items()
 }
+
+pub(crate) fn poll_attention() -> Result<(Vec<AttentionItem>, bool)> {
+    let service = SERVICE.get().ok_or("Workspace service unavailable.")?;
+    let mut broker = service.lock().unwrap();
+    let items = broker.db.attention_items()?;
+    if items == broker.last_polled_attention {
+        return Ok((items, false));
+    }
+    // The journal deduplicates across restarts. Avoid opening a write transaction
+    // on every menu refresh while the same requests are still waiting.
+    let notify = !items.is_empty() && broker.db.claim_notifications(&items)?;
+    broker.last_polled_attention.clone_from(&items);
+    Ok((items, notify))
+}
+
 pub(crate) fn activity_snapshot(history: bool) -> Result<(Vec<Session>, Vec<disposable::Call>)> {
     let b = SERVICE
         .get()
@@ -1345,6 +1373,11 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             let s = b.db.get(&session)?;
             input_window(shared, b, &s, version, &operation, window, &event, true)
         }
+        OwnerCommand::Attention => Ok(json!(b.db.attention_items()?)),
+        OwnerCommand::AcknowledgeReview {session,run,review_revision} => {
+            b.db.acknowledge_review(&session,&run,review_revision)?;
+            Ok(json!({"acknowledged":true}))
+        }
         OwnerCommand::Activity {
             include_disposable: true,
         } => Ok(json!({
@@ -1454,7 +1487,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
         OwnerCommand::Review { session, version } => {
             let current = b.db.get(&session)?;
             let baseline = current.baseline.clone();
-            let mut side = json!({"workspace":current,"last_harness_result":b.db.latest_harness_result(&session)?,"capture_started":now()});
+            let mut side = json!({"workspace":current.review_provenance(),"last_harness_result":b.db.latest_harness_result(&session)?,"capture_started":now()});
             let operation = format!("review-{}", unique()?);
             let job = Job {
                 argv: vec![

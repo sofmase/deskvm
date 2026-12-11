@@ -72,7 +72,7 @@ pub(crate) struct ManagerIvars {
     personal_nav: RefCell<Option<Retained<NSButton>>>,
     pairing: Cell<bool>,
     opened_workspace_link: Cell<bool>,
-    deferred_workspace_link: RefCell<Option<String>>,
+    deferred_workspace_link: RefCell<Option<WorkspaceDestination>>,
     workspace_browsers:RefCell<HashMap<String,BrowserPanel>>,
     window: OnceCell<Retained<NSWindow>>,
     sidebar: OnceCell<Retained<FlippedView>>,
@@ -2974,7 +2974,7 @@ impl Manager {
         if NSApplication::sharedApplication(self.mtm()).modalWindow().is_none()
             && self.window().attachedSheet().is_none() {
             let queued = self.ivars().deferred_workspace_link.borrow_mut().take();
-            if let Some(link) = queued { self.show_activity_for(Some(link)); }
+            if let Some(target) = queued { self.route_workspace(target); }
         }
         apps::clipboard::tick();
         self.refresh_activity();
@@ -3015,10 +3015,12 @@ impl Manager {
         }
         ops::set_watched(up, apps_mode);
 
-        if self.window().isVisible() && t%4==0 && !self.ivars().sidebar.get().unwrap().isHidden() {
-            if let Some(nav)=self.ivars().workspace_nav.borrow().as_ref(){
-                let count=sessions::attention_count().unwrap_or(0);
-                let title=if count>0 {format!("Agent workspaces   ·   {count}")}else{"Agent workspaces".into()};
+        if t % 4 == 0 && let Ok((requests, notify)) = sessions::poll_attention() {
+            apps::update_workspace_attention(requests.len(), notify);
+            if self.window().isVisible() && !self.ivars().sidebar.get().unwrap().isHidden()
+                && let Some(nav) = self.ivars().workspace_nav.borrow().as_ref() {
+                let count=requests.iter().map(|r| &r.session).collect::<BTreeSet<_>>().len();
+                let title=if count>0 {format!("Agent workspaces   ·   {count}")} else {"Agent workspaces".into()};
                 if nav.title().to_string()!=title {nav.setTitle(&ns(&title));}
             }
         }

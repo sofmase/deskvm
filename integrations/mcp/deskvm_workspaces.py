@@ -137,6 +137,18 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         return await checked(ctx, workspace, after)
 
     @app.tool(structured_output=True)
+    async def report_workspace_task(
+        lease: Lease, revision: Annotated[int, Field(ge=1)],
+        state: Literal["working", "ready_for_review", "completed", "failed", "disconnected"],
+        ctx: Context, summary: Annotated[str, Field(max_length=240)] = "",
+        review_revision: Annotated[int, Field(ge=1)] | None = None,
+    ) -> dict[str, Any]:
+        """Report your task in this chat's workspace. Use the latest task revision plus one, starting at 1. Retry identical reports with the same revision. For a new ready_for_review result use this revision as review_revision. Reuse that review_revision for heartbeats about the same result. Write a short status suitable for the Mac owner. A report never changes VM control, files, or lifetime."""
+        await checked(ctx, lease)
+        return await rpc("report_task", **lease.model_dump(), revision=revision,
+                         state=state, summary=summary, review_revision=review_revision)
+
+    @app.tool(structured_output=True)
     async def workspace_decision(workspace: Workspace, request_id: Identifier, ctx: Context,
                                  after: Annotated[int, Field(ge=0)] = 0) -> dict[str, Any]:
         """Validate this human request's answer and return a current lease. Continue only for outcome ready. Use next_cursor to read more events. A superseded answer cannot resume the run."""

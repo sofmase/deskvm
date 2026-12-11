@@ -8,6 +8,40 @@ enum LibraryPage {
     Detail(String),
 }
 
+enum WorkspaceDestination {
+    Link(String),
+    Inbox(sessions::AttentionItem),
+}
+
+fn reported_task(s: &sessions::Session) -> Option<String> {
+    let task = s.task.as_ref()?;
+    let state = if workspace_finished(s) || task.fresh {
+        format!("Agent status · {}", task.state.label())
+    } else {
+        format!("Status unknown · last reported {}", task.state.label())
+    };
+    Some(if task.summary.is_empty() {
+        state
+    } else {
+        format!("{state} · {}", task.summary)
+    })
+}
+
+fn observed_task_operation(s: &sessions::Session) -> Option<String> {
+    if s.active.is_some() {
+        return None;
+    }
+    let last = s.last_command.as_ref()?;
+    let outcome = match last.exit_code {
+        Some(code) if last.outcome == "exited" => format!("exit {code}"),
+        _ => last.outcome.clone(),
+    };
+    Some(format!(
+        "Last confirmed command result · {} · {outcome}",
+        last.operation
+    ))
+}
+
 impl ActivityWindow {
     fn visible(&self) -> bool {
         !self.scroll.isHidden() && self.scroll.window().is_some_and(|w| w.isVisible())
@@ -23,6 +57,7 @@ fn workspace_group(s: &sessions::Session) -> u8 {
         return 4;
     }
     if s.phase == "lost"
+        || s.task.as_ref().is_some_and(|t| t.pending_review.is_some())
         || s.owner == "waiting"
         || s.network
             .as_ref()
@@ -82,6 +117,39 @@ fn workspace_name(s: &sessions::Session) -> &str {
 }
 
 impl Manager {
+    pub(crate) fn open_attention(&self, item: sessions::AttentionItem) {
+        self.route_workspace(WorkspaceDestination::Inbox(item));
+    }
+
+    fn route_workspace(&self, target: WorkspaceDestination) {
+        if NSApplication::sharedApplication(self.mtm())
+            .modalWindow()
+            .is_some()
+            || self.window().attachedSheet().is_some()
+        {
+            *self.ivars().deferred_workspace_link.borrow_mut() = Some(target);
+            return;
+        }
+        self.ivars().deferred_workspace_link.borrow_mut().take();
+        match target {
+            WorkspaceDestination::Link(url) => self.show_activity_for(Some(url)),
+            WorkspaceDestination::Inbox(item) => {
+                if !sessions::attention_items().is_ok_and(|items| items.contains(&item)) {
+                    self.show_activity_for(Some("unavailable".into()));
+                } else if item.kind == sessions::AttentionKind::Interrupted {
+                    // Owner menu only. External chat links never grant recovery access.
+                    self.show_activity();
+                    self.navigate_workspaces(LibraryPage::Detail(item.session));
+                } else {
+                    self.show_activity_for(Some(format!(
+                        "deskvm://workspace/{}/{}",
+                        item.session, item.run
+                    )));
+                }
+            }
+        }
+    }
+
     fn workspace_selected(&self) -> bool {
         self.ivars()
             .activity
@@ -384,6 +452,17 @@ impl Manager {
             }
             let name = workspace_name(s);
             let state = workspace_state(s);
+            let awaiting_review = s
+                .task
+                .as_ref()
+                .is_some_and(|task| task.pending_review.is_some());
+            let review_badge =
+                awaiting_review && s.phase == "ready" && s.owner == "agent" && state == "Ready";
+            let badge = if review_badge {
+                "Review requested"
+            } else {
+                state
+            };
             let title = if s.origin.as_ref().is_some_and(|o| !o.adopted) {
                 format!("{} · Personal copy", s.project)
             } else {
@@ -394,7 +473,28 @@ impl Manager {
             } else {
                 s.question.as_deref().or(s.active.as_deref()).unwrap_or("")
             };
-            let row_h = if detail.is_empty() { 68.0 } else { 89.0 };
+            let task = reported_task(s);
+            let mut lines: Vec<&str> = Vec::new();
+            let last = if s.task.as_ref().is_some_and(|r| !r.fresh) {
+                observed_task_operation(s)
+            } else {
+                None
+            };
+            if !detail.is_empty() {
+                lines.push(detail);
+            }
+            if let Some(last) = last.as_deref() {
+                lines.push(last);
+            }
+            if let Some(task) = task.as_deref() {
+                lines.push(task);
+            }
+            if s.task.as_ref().is_some_and(|t| {
+                t.pending_review.is_some() && t.state != sessions::TaskState::ReadyForReview
+            }) {
+                lines.push("A result is waiting for review");
+            }
+            let row_h = 68.0 + 21.0 * lines.len() as f64;
             let bg = NSBox::initWithFrame(NSBox::alloc(self.mtm()), rect(24.0, y, w - 48.0, row_h));
             bg.setBoxType(NSBoxType::Custom);
             bg.setTitlePosition(NSTitlePosition::NoTitle);
@@ -415,22 +515,22 @@ impl Manager {
                 w - 215.0,
                 22.0,
             );
-            if !detail.is_empty() {
+            for (index, line) in lines.iter().enumerate() {
                 self.workspace_label(
                     p,
-                    detail,
+                    line,
                     12.0,
                     false,
                     false,
                     42.0,
-                    y + 56.0,
+                    y + 56.0 + 21.0 * index as f64,
                     w - 92.0,
                     22.0,
                 );
             }
             let status = self.workspace_label(
                 p,
-                state,
+                badge,
                 12.0,
                 true,
                 false,
@@ -449,9 +549,14 @@ impl Manager {
             };
             status.setTextColor(Some(&color));
             let id = &s.session[..8];
+            let vm_label = if review_badge {
+                format!("VM {id} · Ready  ›")
+            } else {
+                format!("VM {id}  ›")
+            };
             let subtitle = self.workspace_label(
                 p,
-                &format!("VM {id}  ›"),
+                &vm_label,
                 11.0,
                 false,
                 true,
@@ -463,7 +568,7 @@ impl Manager {
             subtitle.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             let hit = self.workspace_button(
                 p,
-                &format!("Open {name}, {title}, {state}, VM {id}"),
+                &format!("Open {name}, {title}, {badge}, VM {id}"),
                 "open_detail",
                 &s.session,
                 s.version,

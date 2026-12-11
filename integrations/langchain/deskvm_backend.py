@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
+from typing import Literal
 
 from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
 from deepagents.backends.sandbox import BaseSandbox
@@ -138,6 +139,20 @@ class DeskVMSandbox(BaseSandbox):
 
     def status(self, after=0):
         return self.client.call("reconnect", **self._scope, after=after)
+
+    def report_task(self, revision, state, summary="", review_revision=None):
+        """Send a run-scoped task update. A new review uses its report revision as its notice ID."""
+        return self.client.call("report_task", **self._scope, version=self._version,
+                                revision=revision, state=state, summary=summary,
+                                review_revision=review_revision)
+
+    def task_status_tool(self):
+        @tool
+        def report_workspace_task(revision: int, state: Literal["working", "ready_for_review", "completed", "failed", "disconnected"],
+                                  summary: str = "", review_revision: int | None = None) -> dict:
+            """Report task progress to the Mac owner. Start at revision 1 and increment by one. Use the current revision as review_revision for a new result and reuse that review_revision for the same result."""
+            return self.report_task(revision, state, summary, review_revision)
+        return report_workspace_task
 
     def resume(self):
         """Trusted harness calls this after observing the user's explicit handback."""

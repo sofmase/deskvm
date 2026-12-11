@@ -1,5 +1,7 @@
 use super::*;
 mod adoption;
+mod task;
+pub(crate) use task::{AttentionItem, AttentionKind, TaskReport, TaskState};
 mod results;
 mod recovery;
 mod lifecycle;
@@ -50,6 +52,10 @@ pub(crate) struct Session {
     pub lifecycle: Option<Value>,
     pub park_supported: bool,
     pub park_unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_command: Option<task::ObservedCommand>,
 }
 fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
@@ -57,9 +63,25 @@ fn public_policy<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)}).serialize(serializer)
 }
-const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() THEN (SELECT count(*) FROM workspace_queue aq JOIN sessions q ON q.id=aq.session JOIN clients qc ON qc.id=q.client WHERE q.phase IN ('queued','resume_queued') AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND aq.seq<=(SELECT seq FROM workspace_queue WHERE session=s.id)) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id),(SELECT json_object('checkpoint_available',json(CASE WHEN r.manifest IS NOT NULL AND r.consumed=0 THEN 'true' ELSE 'false' END),'request',r.request,'action',t.action,'status',t.status) FROM workspace_runtime r JOIN workspace_transitions t ON t.session=r.session AND t.id=r.request WHERE r.session=s.id),EXISTS(SELECT 1 FROM workspace_capabilities c WHERE c.session=s.id AND c.park_error IS NULL),(SELECT park_error FROM workspace_capabilities c WHERE c.session=s.id) FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
+const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() THEN (SELECT count(*) FROM workspace_queue aq JOIN sessions q ON q.id=aq.session JOIN clients qc ON qc.id=q.client WHERE q.phase IN ('queued','resume_queued') AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND aq.seq<=(SELECT seq FROM workspace_queue WHERE session=s.id)) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id),(SELECT json_object('checkpoint_available',json(CASE WHEN r.manifest IS NOT NULL AND r.consumed=0 THEN 'true' ELSE 'false' END),'request',r.request,'action',t.action,'status',t.status) FROM workspace_runtime r JOIN workspace_transitions t ON t.session=r.session AND t.id=r.request WHERE r.session=s.id),EXISTS(SELECT 1 FROM workspace_capabilities c WHERE c.session=s.id AND c.park_error IS NULL),(SELECT park_error FROM workspace_capabilities c WHERE c.session=s.id),
+    (SELECT json_object('revision',tr.revision,'state',tr.state,'summary',tr.summary,'reported_at',tr.reported_at,
+        'review_revision',tr.last_review_ref,'pending_review',json(CASE WHEN tr.review_ack=0 AND tr.review_revision IS NOT NULL THEN json_object('revision',tr.review_revision,'summary',tr.review_summary) END))
+     FROM task_reports tr WHERE tr.session=s.id),
+    (SELECT json_object('operation',last.operation,'outcome',last.outcome,'exit_code',last.exit_code)
+     FROM last_workspace_command last WHERE last.session=s.id)
+    FROM sessions s JOIN clients c ON s.client=c.id LEFT JOIN client_baselines cb ON cb.client=c.id LEFT JOIN forks f ON f.child=s.id LEFT JOIN policies pc ON pc.client=c.id LEFT JOIN network_profiles np ON np.session=s.id";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
+    let mut task: Option<TaskReport> = r.get::<_, Option<String>>(25)?
+        .map(|v| serde_json::from_str(&v)).transpose()
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(25, rusqlite::types::Type::Text, Box::new(e)))?;
+    if let Some(report) = &mut task {
+        report.fresh = matches!(r.get::<_,String>(6)?.as_str(),"queued"|"preparing"|"ready"|"parking"|"parked"|"resume_queued"|"restoring"|"recovery_pending")
+            && r.get::<_,i64>(9)? > now() && (0..task::FRESH_SECONDS).contains(&now().saturating_sub(report.reported_at));
+    }
     Ok(Session {
+        task,
+        last_command: r.get::<_,Option<String>>(26)?.map(|v| serde_json::from_str(&v)).transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(26,rusqlite::types::Type::Text,Box::new(e)))?,
         session: r.get(0)?,
         run: r.get(1)?,
         conversation: r.get(2)?,
@@ -118,6 +140,11 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 impl Session {
+    // A retained patch keeps its established provenance. Workspace status prose and
+    // the attention inbox belong to the live run, with their own deletion boundary.
+    pub(super) fn review_provenance(&self) -> Self {
+        Self { task: None, last_command: None, ..self.clone() }
+    }
     pub(crate) fn comparable_to(&self, other: &Self) -> bool {
         self.session != other.session
             && self.client == other.client
@@ -149,6 +176,7 @@ fn event(tx: &Connection, id: &str, kind: &str, payload: &Value) -> Result<()> {
 
 fn end_session(tx: &Connection, id: &str, phase: &str) -> Result<()> {
     lifecycle::ended(tx, id)?;
+    task::ended(tx, id)?;
     tx.execute("INSERT OR IGNORE INTO cleanup VALUES(?)", [id])
         .msg()?;
     tx.execute("UPDATE adoption_offers SET state='canceled' WHERE session=? AND state IN ('offered','adopting')",[id]).msg()?;
@@ -215,6 +243,7 @@ impl Journal {
         COMMIT;").msg()?;
         lifecycle::schema(&db)?;
         recovery::schema(&db)?;
+        task::schema(&db)?;
         Ok(Self(db))
     }
     pub(super) fn pair(
@@ -636,6 +665,7 @@ impl Journal {
     ) -> Result<Value> {
         reply["operation"] = json!(op);
         let tx = self.0.transaction().msg()?;
+        if !private { task::finished_command(&tx,id,op,&reply)?; }
         tx.execute(
             "UPDATE ops SET status='completed',reply=? WHERE session=? AND id=?",
             params![
@@ -868,9 +898,6 @@ impl Journal {
         query.query_map([],row).msg()?.collect::<rusqlite::Result<_>>().msg()
     }
 
-    pub(super) fn attention_count(&self) -> Result<i64> {
-        self.0.query_row("SELECT count(*) FROM sessions s JOIN clients c ON c.id=s.client WHERE c.key_digest!=('revoked-'||c.id) AND s.expires>unixepoch() AND (s.phase='lost' OR (s.phase NOT IN ('ended','expired','finalized') AND s.owner='waiting') OR (s.phase='ready' AND EXISTS(SELECT 1 FROM grants g WHERE g.session=s.id AND g.version=s.version AND g.state='requested' AND g.expires>unixepoch())))",[],|r|r.get(0)).msg()
-    }
     pub(super) fn activity(&self) -> Result<Vec<Session>> {
         let mut q = self
             .0
@@ -992,9 +1019,9 @@ mod tests {
         let open=db.library_activity(false).unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].session, lost.session);
-        assert_eq!(db.attention_count().unwrap(), 1);
+        assert_eq!(db.attention_items().unwrap().len(), 1);
         db.0.execute("UPDATE sessions SET expires=0 WHERE id=?", [&lost.session]).unwrap();
-        assert_eq!(db.attention_count().unwrap(), 0);
+        assert_eq!(db.attention_items().unwrap().len(), 0);
         drop(db);
         fs::remove_dir_all(path).unwrap();
     }

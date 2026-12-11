@@ -7,6 +7,7 @@ use serde::Deserialize;
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkspaceUiTest {
     Inspect,
+    CloseLibrary,
     Section { index: usize },
     PresentComparison {
         captured: serde_json::Value,
@@ -87,6 +88,10 @@ impl Manager {
     fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match request {
+            WorkspaceUiTest::CloseLibrary => {
+                self.window().performClose(None);
+                Ok(json!({"library_visible":self.window().isVisible()}))
+            }
             WorkspaceUiTest::PresentComparison { captured } => {
                 // Replay a real owner result after a fixture-induced delay. The
                 // production presenter must recheck both leases before display.
@@ -184,7 +189,7 @@ impl Manager {
                             .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
                         json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
-                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text,"page":page,"selected_workspace":detail_id,"scoped":scoped,"more":more,"sidebar_visible":!self.ivars().sidebar.get().unwrap().isHidden()}))
+                Ok(json!({"actions":actions,"browsers":browsers,"modal":modal,"activity_text":activity_text,"page":page,"selected_workspace":detail_id,"scoped":scoped,"more":more,"library_visible":self.window().isVisible(),"sidebar_visible":!self.ivars().sidebar.get().unwrap().isHidden()}))
             }
             WorkspaceUiTest::CheckReset { session } => {
                 let all = self.ivars().workspace_browsers.borrow();

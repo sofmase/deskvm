@@ -271,7 +271,7 @@ pub(super) fn capture(shared: &Shared, session: &str, version: i64) -> Result<Va
         b.db.recovery_session(session, version)?;
         b.db.save_capture(
             session,
-            &json!({"workspace":s,"capture_finished":now(),"review":review}),
+            &json!({"workspace":s.review_provenance(),"capture_finished":now(),"review":review}),
         )?;
     }
     Ok(review)

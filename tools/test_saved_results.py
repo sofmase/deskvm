@@ -98,6 +98,10 @@ def check(lib):
     b = acquire("approach-b")
     assert state(b)["phase"] == "queued"
     assert command(a, "a-check", "printf 'A private result\\n' > choice.txt; exit 7")["exit_code"] == 7
+    markers=["Private review notice for A","Private latest status for A"]
+    for revision, task, summary, notice in [(1,"ready_for_review",markers[0],1),(2,"working",markers[1],None)]:
+        lib.rpc(key,"report_task",session=a["session"],run=a["run"],version=a["version"],
+                revision=revision,state=task,summary=summary,review_revision=notice)
     a = human(a)
     first = capture(a)
     second = capture(a)
@@ -128,6 +132,7 @@ def check(lib):
     assert len(kept) == 1 and "patch" not in kept[0]["review"]
     aid = kept[0]["saved_result"]
     afull = lib.rpc(None, "saved_result", result=aid)
+    assert all(marker not in json.dumps([kept,afull]) for marker in markers)
     assert "+A private result" in afull["review"]["patch"]
     assert afull["last_harness_result"]["exit_code"] == 7
     assert afull["workspace"]["run"] == a["run"]
@@ -167,6 +172,8 @@ def check(lib):
     assert finish(b, breview)["result"] == bid
     assert "different parameters" in lib.rpc(None, "finalize", **dict(finish_args(b, breview), retention_seconds=7200), denied=True)
     lib.rpc(None, "revoke", client=client)
+    retained_after_revocation=[lib.rpc(None,"saved_results"),lib.rpc(None,"saved_result",result=aid)]
+    assert all(marker not in json.dumps(retained_after_revocation) for marker in markers)
     comparison = lib.rpc(None, "compare_saved", left=aid, right=bid)
     assert comparison["complete"] and "+B selected result" in comparison["right"]["review"]["patch"]
     assert "later discarded edit" not in comparison["right"]["review"]["patch"]
