@@ -71,7 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · Combined personal Mac apps, Library, README and skill installer · 2026-12-12 · Public promotion pending.
+- Codex · main · Combined preview, verification and prerelease coordination · 2026-12-12.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 - Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Integrated Library Recover and Save passed. An in-flight kernel clone interruption remains untested, with both restart states covered; no public release or owner installation.
@@ -166,6 +166,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- **Personal recovery UI test.** Selecting a suspended VM does not make the Library key. Bring the isolated app’s library forward and wait for its enabled Resume button before delivering Return to that process. A failed-restore marker alone cannot establish keyboard readiness.
+
 - **Adoption replay** returns the bound workspace’s current status. Test exact replay immediately. After a command, assert the last observed outcome changed while every field of the original lease stayed fixed.
 
 - **Workspace time limits.** The run and any earlier help deadline keep ticking through queueing and parking. Recheck the clock inside the control transaction before clearing a pending question. A parked checkpoint binds controller and question, so record the private stop separately until restore consumes that binding. Use the new version for owner input. A stopped run can only report its final outcome to the harness. A late agent command, Return, Extend or accepted offer cannot reopen it. Check both expiry and revocation after staging live exports. Saved results have a separate lifetime.
@@ -215,6 +217,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 - **Scoped formatting** uses rustfmt on the files being changed. Running it across this legacy tree produces unrelated formatting churn.
 
 - A VZ restore failure can leave a damaged backend. Release the failed VM and its view on the main queue. Calling stop on a failed restore produced a macOS virtualization service crash on this test host.
+
+- Craterline enables SDL key repeat for aiming. A held Enter can cross the scene
+  boundary from a menu into the field and fire immediately. Keep the action key
+  guard in App across scene changes and test both key release and loss of focus.
 
 - Check the running Dock tile after a full DeskVM exit. Directly spawning deskvm from
   a pinned stub can leave the manager owning the guest tile and add a second tile for
@@ -433,7 +439,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Library and workspaces
-- `done locally (2026-12-12)` Portable DeskVM skill, CLI installation, and public project introduction. Publication is pending.
+- `done locally (2026-12-12)` Portable DeskVM skill, CLI installation, and public project introduction. Verify the public install after the merge.
 - `done locally (2026-12-11)` Direct workspace switching and handoff-first detail in the main Library.
 - `done locally (2026-12-11)` Attributed task reports, freshness, owner review notices and native attention inbox.
 - `done locally (2026-12-11)` **Integrated workspaces**: attention-first list, per-run details, separate connection setup and history, scoped deep links and personal VM navigation.
@@ -496,6 +502,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - `done (2026-12-11)` **Compare workspace copies in Activity**: compare compatible human-controlled copies, inspect separate patches and prior harness outcomes, preserve successful captures and reject stale results. Native dialogs, capture races and owner-API export passed; save-chooser acceptance/cancellation remains an unlocked-host check. Native creation/adoption and shared resource queues are implemented separately; durable owner reviews now support consecutive comparison; resumable offline parking is implemented separately.
 - `done (2026-12-11)` **Connect a harness from Activity**: native Git-root and file review, policy limits, private key creation, chat-bound adapter settings, connection recovery and scoped revocation. The native fixture exercised real MCP and Deep Agents defaults under short limits. Actual chooser navigation remains an acceptance check.
 - `done (2026-12-11)` **MCP upload cancellation during takeover**: real MCP cancellation stops a delayed chunk; the native broker rejects delayed cleanup after human takeover, preserves human edits, and still rejects the obsolete lease after handback. A fresh upload and VM teardown succeed.
+- `done (2026-12-12)` **Craterline player experience from first launch through rematch**.
 - `done (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
@@ -681,6 +688,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- **2026-12-12, combined main** (Codex, workspace checks on `323274f`, upstream `d0e4f46`). Integrated Dev 26 without changing its game sources. The updated instructions live in the user guide linked from the shorter README. The workspace DMG passed bundled installer checks for four targets, disposable Linux, streamed commands, deadlines, handoff, live and recovered patch Save and Cancel, and all personal recovery choices. The recovery fixture now waits for the selected Library’s enabled Resume button and key window before posting Return. Physical input from a third-party chat, remaining guest-root checks, reusable templates and richer profiles are still open.
+
 - **2026-12-12, adoption replay and lifecycle checks** (Codex, app `75046db`). The old whole-response assertion ran after an agent command changed its observed result. Check the identical response before any command, then require exactly the observed read outcome to change while retaining the original session, control version, time limits and policy. All eight adoption groups passed in isolated VMs, including browser input, native grants, explicit chat binding, races and restart. All eight offline lifecycle groups passed on the same app.
 
 - **2026-12-12, owner review after agent access ends** (Codex, follows `5a2a00b`). Added separate run and help deadlines across CLI, MCP and Deep Agents, bounded owner Extend and Keep, private continuation, imminent warnings, export verification and current skill guidance. The integrated handoff keeps the question beside Return. All 79 release Rust tests and eight isolated VM scenarios passed. Real help timers covered MCP and Deep Agents. Simulated clock changes covered queued expiration, cancellation, the private review window and restart. Inspected native screenshots during and after takeover. The current policy gives no grace past hard deletion. Background guest apps may continue until deletion. No public promotion or installation.
@@ -700,6 +709,15 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - **2026-12-12, combined Mac apps and agent workspaces** (Codex). Merged personal app identities and persistent shortcuts from `ec504b7` with the Library and portable skill at `5ea9da4`. The integration fixture passed 71 Rust tests and native handoff. The included CLI passed the four-target installer matrix, an interrupted install and retry, preservation of offline local edits and repeat installation into an isolated account.
 
 ### 2026-12-12
+- **Craterline** (Codex, `0333e01`). Added a pixel-art title, one-round Quick Duel,
+  per-seat aim recall, power dragging, optional faster local CPU turns, recent
+  battlefields on the scoreboard and local stars and records on six range courses.
+  Verified 32 Python tests, the four-round self-test on macOS and Debian, 28 Rust
+  tests, a resized Retina duel and rematch, and Quick Launch with input and window
+  captures in an isolated Debian guest. Automated play earned all 18 stars. All
+  eight local relay scenarios agreed across 532 turns on the final run. Mixed
+  Dev 25 games matched over 96 more turns with each version hosting. Production
+  relay and physical audio output remain untested.
 - **Dev 25 release scope** (Codex, `739b44a`, `b9d45e1`, acceptance notes `d4d78a2`).
   This Apple silicon development build adds personal Mac apps to Dev 24. The separate
   local integration build used for compatibility testing is excluded from the release.

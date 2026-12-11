@@ -59,8 +59,10 @@ def _write(name, data, where=None):
         with open(tmp, "w") as f:
             json.dump(data, f, indent=1)
         os.replace(tmp, path)
+        return True
     except OSError as exc:
         print("craterline: could not save", name, exc)
+        return False
 
 
 def load_settings():
@@ -132,3 +134,24 @@ def recent_online(relay):
     if d and d["relay"] == relay and 0 <= time.time() - float(d["t"]) < REJOIN_FOR:
         return d
     return None
+
+
+def load_ranges(courses):
+    data = _read("ranges.json", {})
+    if not isinstance(data, dict):
+        return {}
+    return {c.style: r for c in courses if isinstance(r := data.get(c.style), dict)
+            and type(r.get("shots")) is int and r["shots"] > 0
+            and type(r.get("stars")) is int and 1 <= r["stars"] <= 3}
+
+
+def record_range(records, style, shots, stars):
+    """Fastest clear and most stars may come from different runs."""
+    old = records.get(style, {})
+    best = {"shots": min(shots, old.get("shots", shots)), "stars": max(stars, old.get("stars", 0))}
+    if old == best:
+        return True
+    if not _write("ranges.json", {**records, style: best}):
+        return False
+    records[style] = best
+    return True

@@ -183,6 +183,12 @@ def _font(*names):
         for n in names:
             if os.path.exists(os.path.join(d, n)):
                 return os.path.join(d, n)
+    # Pygame's built-in bitmap-sized fallback is too small and lacks the arrow keys.
+    mac = {"DejaVuSans.ttf": "Arial.ttf", "DejaVuSans-Bold.ttf": "Arial Bold.ttf",
+           "DejaVuSerif-Bold.ttf": "Georgia Bold.ttf"}
+    path = os.path.join("/System/Library/Fonts/Supplemental", mac.get(names[0], ""))
+    if os.path.isfile(path):
+        return path
     return None  # pygame's default font
 
 

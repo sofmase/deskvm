@@ -106,7 +106,15 @@ Publish each reworked image as a new `debian-template-N` release and update
 
 ### Craterline
 
-Open the game through **VMs → Quick Launch → Craterline**. Click the current weapon or press
+Open the game through **VMs → Quick Launch → Craterline**. **Quick Duel** starts a
+single round against the CPU with you going first. Drag on the field to aim, then
+drag the power bar or scroll to adjust power. Press **Space** to fire. On your next
+turn, **T** restores your last angle and power while keeping the current wind and
+weapon. **V** toggles the trail. Hold **Shift** during local CPU turns for triple speed.
+The final standings show the last five battlefields and their winners. Choose **Play
+Again** for a fresh field with the same local settings.
+
+Click the current weapon or press
 **E** during your turn to open the Arsenal. Browse to see what each weapon does, then click it
 or press Enter to equip it. Tab cycles through weapons with ammo. During battle, look near
 the top for the active weapon and its result. Press **F2** or click **Shot log** to review
@@ -114,7 +122,12 @@ the last six shots of the round, including computer and online turns. The Supply
 opens between rounds.
 
 In the **Target Range**, try any weapon with unlimited ammo across six courses. The targets
-never fire. Use **C** for the next course, **W** to change wind, and **T** to recall your last shot.
+never fire. Open the course map with **L**, retry with **R** or move on with **C**.
+Clear three targets for one star, finish at or below par for two, and land hits
+with three different weapons within par for three. Each course saves your highest
+star count and fewest shots separately. **W** changes the wind. Firing in custom wind
+makes that attempt free practice until you restart. Here **T** also restores the
+previous weapon and wind.
 Try **Sunburst** for a large crater, **Pinwheel** for shells that split on impact, and **Rampart**
 to raise dirt cover. Destroyed tanks throw dirt, metal and sparks in three different patterns.
 **Blast effects → Reduced** softens Sunburst and wreck shockwaves. The additional

@@ -184,7 +184,11 @@ def check(binary, template, root, browser_pack):
 
     def answer(title):
         assert control("select " + NAME) == "ok"
-        assert "Resume" in control("dump")
+        assert control("show-library") == "ok"
+        def target():
+            view = control("dump")
+            return {"key": " key=true " in view, "resume": "(Resume)" in view and "(Resume) disabled" not in view}
+        until(target, lambda state: state["key"] and state["resume"], 12)
         assert ui()["modal"] is None
         press_return(process)
         dialog = until(lambda: ui()["modal"], bool, 10)

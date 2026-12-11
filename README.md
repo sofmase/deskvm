@@ -14,7 +14,7 @@ Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of i
 
 Quick Launch also offers Linux apps such as Firefox. Open a full desktop when you want one. Personal VMs support snapshots, disk clones and per-VM networking. [Personal VM guide](docs/GUIDE.md#debian-quick-launch)
 
-In dev.25 and this checkout, **Quick Launch → [your VM] → Mac Apps** lets you save a Linux app as a Mac shortcut. Firefox in your work VM and Firefox in your personal VM get separate Dock icons and ⌘Tab entries. Opening either shortcut starts or resumes the right VM. [Mac app shortcuts](docs/MAC-APPS.md)
+**Quick Launch → [your VM] → Mac Apps** lets you save a Linux app as a Mac shortcut. Firefox in your work VM and Firefox in your personal VM get separate Dock icons and ⌘Tab entries. Opening either shortcut starts or resumes the right VM. [Mac app shortcuts](docs/MAC-APPS.md)
 
 ## Give an agent a VM
 
@@ -25,13 +25,13 @@ deskvm sandbox run -- uname -sm
 # Linux aarch64
 ```
 
-This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. The **dev.25** DMG includes personal Mac apps. For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
+This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. The **dev.26** DMG includes personal Mac apps and [Craterline](docs/GUIDE.md#craterline). For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
 
 For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
 ## Install the agent skill
 
-The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.25 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
+The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
 
 From your project directory, install the skill bundled with your DeskVM build. It uses Node.js 22.20+ and the Vercel `skills` CLI. In a recognized agent environment the installer can select that harness automatically.
 
@@ -45,7 +45,13 @@ Use `--global` to install for your account, or select harnesses directly.
 deskvm skill install --global --agent claude-code --agent codex --yes
 ```
 
-The same portable skill works with the upstream installer. From the destination project, run `npx skills add /path/to/deskvm --skill deskvm --copy` with the path to your checkout. Once the skill is on public main, `npx skills add sofmase/deskvm --skill deskvm --copy` works from another project. For a custom harness, `deskvm skill install --dir /path/to/skills` installs an offline copy. The skill teaches the calling harness how to use DeskVM. Pairing a project and configuring MCP are separate setup steps. [Agent setup and supported installers](docs/AGENT-SETUP.md)
+You can also install the skill directly from GitHub in your project.
+
+```sh
+npx skills add sofmase/deskvm --skill deskvm --copy
+```
+
+For a custom harness, `deskvm skill install --dir /path/to/skills` installs an offline copy. The skill teaches the calling harness how to use DeskVM. Pairing a project and configuring MCP are separate setup steps. [Agent setup and supported installers](docs/AGENT-SETUP.md)
 
 ## How it works
 

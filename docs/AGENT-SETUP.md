@@ -1,6 +1,6 @@
 # Use DeskVM from an agent harness
 
-The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.25 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
+The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
 
 Install the DeskVM app and open **VMs → Install Terminal Command**. The command below installs the copy of the skill supplied by that app. In a regular Terminal the upstream installer offers supported harnesses, including Claude Code, Codex, Cursor and OpenCode. When it recognizes an agent environment, it may select that harness automatically. Its default scope is the current project.
 
@@ -15,6 +15,10 @@ deskvm install-cli --with-skill --global --agent codex --agent claude-code --yes
 ```
 
 If the command is not yet on PATH, use `/Applications/deskvm.app/Contents/MacOS/deskvm` in its place. A source install also accepts `./install.sh --with-skill --global`. Review the bundled instructions with `deskvm skill show`. The picker invokes a pinned version of Vercel’s skills CLI through `npx` and copies the skill to the selected destinations. The package may need a network download on first use. [Upstream targets and locations](https://github.com/vercel-labs/skills/blob/main/docs/agents.md)
+
+## From GitHub
+
+Run `npx skills add sofmase/deskvm --skill deskvm --copy` in the destination project to use the skill on the default branch. For an exact match to a particular app, use its bundled installer. Both options leave project authorization and tool configuration to the owner.
 
 ## Offline or custom harness
 
