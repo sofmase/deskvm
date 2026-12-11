@@ -71,7 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · Personal app launchers and window ownership, isolated clone · 2026-12-11 23:34 IST · coordinate integration with Phase 3.
+- Codex · isolated main · Personal Mac apps verified locally · 2026-12-12 · Public prerelease approval pending. Phase 3 is separate, local-only work.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 ### Owner decisions
@@ -156,6 +156,12 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- Keep Mac app identity tied to the machine identifier, never to the editable VM name.
+  An app may be unhidden well before AppKit makes its window key. Match private IPC replies
+  by request ID across animation delays. A modal alert inside a launch timer can block the
+  next machine. Use a sheet for asynchronous launcher errors. Minimal Debian may have
+  librsvg without the GdkPixbuf SVG loader.
 
 - **Omarchy in Apple Virtualization**: the stock Try Omarchy factory boots but its
   kmscon wizard can stay black on VZ. The Desktop pilot verifies the exact ARM64
@@ -399,7 +405,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-11)` Personal Mac launchers, Dock and Command-Tab integration.
+- `done locally (2026-12-12)` Personal Mac launchers, Dock and Command-Tab integration. See [Mac apps](docs/MAC-APPS.md).
 - `done (2026-12-11)` **Debian Apps Mode lock recovery**: prevent automatic idle
   locking in Apps Mode and reveal the desktop if a lock needs to be cleared.
 - `done (2026-12-11)` **Konsole in the default Plasma panel**.
@@ -583,6 +589,19 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+### 2026-12-12
+- **Personal Mac apps** (Codex, `739b44a`). Added per-machine Mac presenters, optional
+  Dock and Spotlight launchers, badged icons, custom names, Mac shortcuts and idle suspend.
+  Tested on Apple silicon in a scratch library. The standalone suite passed 27 tests.
+  An isolated integration with `5ea9da4` passed 71 tests, concurrent personal VMs, the
+  Activity and browser handoff suites and the two-chat attention suite. Observed macOS
+  Cmd-Tab between two guest apps and to Safari. Verified Firefox, Dolphin, Chrome, foot,
+  Thunar, a canceled GTK save dialog, repeated opens, restart, suspended launch, renamed
+  machine, desktop round trip, presenter recovery and actual ten-minute idle suspend.
+  Spotlight's importer recognized the generated bundle. Physical Dock pinning, a live
+  Spotlight search, full Mac reboot and legacy v1 guest behavior remain unverified.
+  Local ad-hoc builds only. Keep the unpublished workspace branch out of public artifacts.
 
 ### 2026-12-11
 - **Omarchy Desktop pilot** (Dev 24): added the ARM64 factory as a New VM choice
