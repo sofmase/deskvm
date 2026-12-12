@@ -172,6 +172,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- **Skill and plugin releases.** Edit the shared skill first and run `cp skills/deskvm/SKILL.md plugins/deskvm/skills/deskvm/SKILL.md` in the same change. Plugin caches need their own copy. Check both manifests, mod and hook with `python3 tools/test_harness_plugins.py --hosts`. Codex CLI 0.163.0 installed a portable manifest but omitted its hook. Verify actual hook discovery with the supported `.codex-plugin` manifest. Review and trust remain user choices.
 - **Personal vaults.** The clean terminal image can lack the package lock directory. Create it before locking. Keeper ML-KEM 1.0.2 needs a verified source build on Linux ARM64. Browser use relies on Wayland primary selection being discarded by the Apps bridge. Keep this invariant when changing clipboard support.
 
 
@@ -449,6 +451,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `done locally (2026-12-12)` [DeskVM plugins and human handoff in Claude Code and Codex](plugins/deskvm/README.md). Coordinated release pending.
 - `done (2026-12-12)` Personal vault picker, Keeper and Bitwarden clients, encrypted one-use handoff, workspace-first and record-first selection. Provider login and account lifecycle checks still require approved staging.
 - `done (2026-12-12)` Native personal workspace management, side-by-side revisions, self-hosted approvals, history, revocation, operator preflight and offline provider tests. Real vault enrollment and cross-device approvals need separate staging verification.
 - `done (2026-12-12)` Published the combined personal workspaces and Phase 3 in dev.28 at `5322e78` after owner approval. Physical handoff and comparison still need manual verification.
@@ -713,6 +716,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, Claude Code mod and Codex handoff hook** (Codex, implementation `7bdca5d`, dev.30 baseline `8fca105`). Both local marketplaces include the shared skill. The optional launcher connects the packaged MCP adapter for one chat. All six integration tests, five native mod tests, strict Claude validation, Codex runtime discovery, 93 Rust tests and the signed app build passed. A local simulated model drove a Claude Code MCP request and status command. Fresh Debian guests passed a disposable command and a retained handoff with a test-only headless broker, simulated owner decline and return, stale lease rejection, preserved boot and file state, Codex hook output and release. No real model account, manual desktop handoff, global installation or separate publication. The runtime session coordinates integration, skill refresh and the next tag.
 
 - **2026-12-12, personal vaults** (Codex, implementation `b876317`). Added the vault guest, personal client setup, login search, per-use decisions, remembered pairing hashes and single-recipient encrypted delivery for browsers and terminals. The official Bitwarden CLI ran unauthenticated and the Keeper SDK loaded on Debian ARM64. Verified both synthetic journeys on disposable VM pairs, including terminal byte count, guest primary selection, a local Firefox form with simulated middle clicks and native chooser rendering. Verified 93 Rust tests, Go, 17 vault checks, 17 service tests, stopped VMs, skill validation and the installer. Real provider authentication, account revocation, physical Fn-click, and the complete interactive new-target dialog remain unverified. The shared skill covers human-only vault handoff. No new agent tool or harness contract. Incorporated the coordinated agent guidance rule from `6a75a68`. Plugin packaging is tracked separately.
 
