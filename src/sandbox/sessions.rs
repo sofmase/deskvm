@@ -105,6 +105,9 @@ pub(crate) struct ForkSource {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    WorkspaceProfile {
+        project: String,
+    },
     ReportTask {
         session: String, run: String, version: i64, revision: i64,
         state: TaskState, #[serde(default)] summary: String, review_revision: Option<i64>,
@@ -881,8 +884,14 @@ fn serve(b: &Shared, mut stream: UnixStream) {
 fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
     let mut b = shared.lock().unwrap();
     let client = &b.db.authenticate(token)?;
-    enforce_runs(&mut b)?;
+    if !matches!(req, Request::WorkspaceProfile { .. }) {
+        enforce_runs(&mut b)?;
+    }
     match req {
+        Request::WorkspaceProfile { project } => {
+            name(&project)?;
+            b.db.workspace_profile(client, &project)
+        }
         Request::ReportTask {session, run, version, revision, state, summary, review_revision} => {
             let s=b.db.authorized(client,&session,&run)?;
             Ok(json!(b.db.report_task(&s,version,revision,state,&summary,review_revision)?))
@@ -1971,6 +1980,10 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
             let baseline=if base=="-"{None}else{Some(base.as_str())};
             pair(label,project,file,baseline,&policy)
         }
+        [cmd, project, file] if cmd == "profile" => {
+            let token = fs::read_to_string(file).map_err(|e| e.to_string())?;
+            call(&token, Request::WorkspaceProfile { project: project.clone() })
+        }
         [cmd, file] if cmd == "call" => {
             let token = fs::read_to_string(file).map_err(|e|e.to_string())?;
             call(&token,cli_input()?)
@@ -1979,6 +1992,6 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
             let token = fs::read_to_string(root().join("owner.key")).map_err(|e|e.to_string())?;
             call(&token,Request::Owner{command:cli_input()?})
         }
-        _ => Err("usage: deskvm workspace pair CLIENT PROJECT NEW_KEY_FILE [BASELINE|- [POLICY_JSON]] | call KEY_FILE | owner (JSON request on stdin)".into())
+        _ => Err("usage: deskvm workspace pair CLIENT PROJECT NEW_KEY_FILE [BASELINE|- [POLICY_JSON]] | profile PROJECT KEY_FILE | call KEY_FILE | owner (JSON request on stdin)".into())
     }
 }

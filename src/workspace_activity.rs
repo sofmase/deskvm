@@ -243,6 +243,10 @@ impl Manager {
                     panel.content.addSubview(&button);
                 }
                 y += 32.0;
+                if let Some(purpose) = client["policy"]["guidance"]["purpose"].as_str() {
+                    text(&format!("Purpose · {purpose}"), 12.0, false, revoked, 29.0, y - 6.0, w - 58.0);
+                    y += 21.0;
+                }
                 if let Some(template) = client["policy"].get("template") {
                     let detail = format!("{}  ·  {}  ·  {}",
                         template["profile"].as_str().unwrap_or(""),
@@ -355,6 +359,17 @@ impl Manager {
                     template.version.get(..12).unwrap_or(""));
                 text(&detail, 12.0, false, true, 29.0, y, w-58.0);
                 y += 21.0;
+            }
+            if let Some(g) = &s.policy.guidance {
+                let job = format!("Purpose · {}\nUse when · {}\nStop when · {}", g.purpose, g.use_when, g.stop_when);
+                let notes = NSTextField::wrappingLabelWithString(&ns(&job), self.mtm());
+                notes.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+                let width = w - 58.0;
+                let height = notes.cell().map(|c| c.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(60.0);
+                notes.setFrame(rect(29.0, y, width, height));
+                notes.setToolTip(Some(&ns(&job)));
+                content.addSubview(&notes);
+                y += height + 8.0;
             }
             let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };
             let files = if s.policy.read_only { "Read-only files" } else { "Writable copy" };

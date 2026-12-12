@@ -297,6 +297,7 @@ impl Manager {
                     max_ttl_seconds: ttl_values[ttl.indexOfSelectedItem() as usize],
                     outbound: None,
                     template: None,
+                    guidance: None,
                 },
             };
             if answer == 1002 {
@@ -352,10 +353,14 @@ impl Manager {
             return;
         }
         self.refresh_activity();
-        let Some(mut setup) = self.pairing_form() else {
+        let Some(setup) = self.pairing_form() else {
             self.finish_pairing();
             return;
         };
+        self.preview_pairing(setup);
+    }
+
+    fn preview_pairing(&self, mut setup: PairingSetup) {
         let epoch = self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let review = match &setup.selection {
@@ -431,8 +436,73 @@ impl Manager {
         list
     }
 
-    fn review_pairing(&self, setup: PairingSetup, review: serde_json::Value) {
+    fn guidance_summary(g: &crate::sandbox::templates::Guidance) -> String {
+        format!(
+            "\nProfile guidance shared with the agent\nPurpose: {}\nUse when: {}\nStop when: {}\nThese notes do not grant access or enforce a stop.\n\n",
+            g.purpose, g.use_when, g.stop_when
+        )
+    }
+
+    fn edit_profile(&self, setup: &mut PairingSetup) -> bool {
+        use crate::sandbox::templates::Guidance;
+        let profile = if setup.policy.read_only { "inspect" } else { "work" };
+        let mut draft = setup.policy.guidance.clone().unwrap_or_else(|| Guidance {
+            purpose: String::new(),
+            use_when: String::new(),
+            stop_when: String::new(),
+        });
+        loop {
+            let dialog = NSAlert::new(self.mtm());
+            dialog.setMessageText(&ns(&format!("Describe the {profile} profile")));
+            dialog.setInformativeText(&ns("Help the agent decide when to use this project and when to ask you. These notes are visible to the harness. Leave out secrets. Only the reviewed limits control access."));
+            let content = flipped(self.mtm(), rect(0.0, 0.0, 568.0, 136.0));
+            let field = |name: &str, value: &str, hint: &str, tag: isize, y: f64| {
+                let heading = label(name, 13.0, true, false, self.mtm());
+                heading.setFrame(rect(0.0, y + 3.0, 98.0, 22.0));
+                content.addSubview(&heading);
+                let input = NSTextField::textFieldWithString(&ns(value), self.mtm());
+                input.setTag(tag);
+                input.setFrame(rect(100.0, y, 464.0, 24.0));
+                input.setPlaceholderString(Some(&ns(hint)));
+                input.setToolTip(Some(&ns(name)));
+                content.addSubview(&input);
+                input
+            };
+            let purpose = field("Purpose", &draft.purpose, "Review a change to checkout", 2012, 0.0);
+            let use_when = field("Use when", &draft.use_when, "Tests can run with local fixtures", 2013, 35.0);
+            let stop_when = field("Stop when", &draft.stop_when, "A test needs a real account or network access", 2014, 70.0);
+            let hint = label("Use one line per field, up to 160 characters. Clear all three to remove guidance.", 12.0, false, true, self.mtm());
+            hint.setFrame(rect(0.0, 106.0, 568.0, 22.0));
+            content.addSubview(&hint);
+            dialog.setAccessoryView(Some(&content));
+            dialog.window().setInitialFirstResponder(Some(&purpose));
+            dialog.addButtonWithTitle(&ns("Review changes"));
+            dialog.addButtonWithTitle(&ns("Cancel"));
+            if dialog.runModal() != 1000 {
+                return false;
+            }
+            draft = Guidance {
+                purpose: purpose.stringValue().to_string().trim().into(),
+                use_when: use_when.stringValue().to_string().trim().into(),
+                stop_when: stop_when.stringValue().to_string().trim().into(),
+            };
+            if draft.purpose.is_empty() && draft.use_when.is_empty() && draft.stop_when.is_empty() {
+                setup.policy.guidance = None;
+            } else if let Err(reason) = draft.validate() {
+                self.alert("Check the profile", &reason);
+                continue;
+            } else {
+                setup.policy.guidance = Some(draft);
+            }
+            return true;
+        }
+    }
+
+    fn review_pairing(&self, mut setup: PairingSetup, review: serde_json::Value) {
         let mut list = format!("Harness: {}\nProject: {}\n", setup.label, setup.project);
+        if let Some(g) = &setup.policy.guidance {
+            list.push_str(&Self::guidance_summary(g));
+        }
         if let Some(id) = &setup.policy.template {
             list.push_str(&Self::template_description(id));
         } else {
@@ -497,6 +567,9 @@ impl Manager {
         let can_save = review["save_template"].is_object() && setup.selection.is_none();
         if can_save {
             let pin = &review["save_template"];
+            if setup.policy.guidance.is_some() && !setup.policy.read_only {
+                list.push_str("\nGuidance applies only to work. The extra read-only inspect profile has no guidance.\n");
+            }
             let profiles = if setup.policy.read_only {
                 "inspect (read-only)"
             } else {
@@ -523,7 +596,20 @@ impl Manager {
         if can_save {
             dialog.addButtonWithTitle(&ns("Save template"));
         }
+        if setup.selection.is_none() {
+            let action = if setup.policy.guidance.is_some() { "Edit guidance…" } else { "Add guidance…" };
+            dialog.addButtonWithTitle(&ns(action));
+        }
         let answer = dialog.runModal();
+        if setup.selection.is_none() && answer == (if can_save { 1003 } else { 1002 }) {
+            if self.edit_profile(&mut setup) {
+                // Recompute both the file review and template digest after an edit.
+                self.preview_pairing(setup);
+            } else {
+                self.defer_pairing_reply(PairingReply::Review { setup, review });
+            }
+            return;
+        }
         let save = can_save && answer == 1002;
         if !save && answer != 1000 {
             self.finish_pairing();

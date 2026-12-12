@@ -49,9 +49,45 @@ struct Declaration {
     version: String,
 }
 
+/// Owner-written job context, never an access decision or executable configuration.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Guidance {
+    pub purpose: String,
+    pub use_when: String,
+    pub stop_when: String,
+}
+
+impl Guidance {
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (label, text) in [
+            ("Purpose", &self.purpose),
+            ("Use when", &self.use_when),
+            ("Stop when", &self.stop_when),
+        ] {
+            if text.is_empty()
+                || text.trim() != text
+                || text.chars().count() > 160
+                || text.chars().any(|c| {
+                    c.is_control()
+                        || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+                })
+            {
+                return Err(format!(
+                    "{label} needs 1–160 visible characters on one line without surrounding spaces."
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guidance: Option<Guidance>,
     name: String,
     #[serde(default)]
     read_only: Option<bool>,
@@ -127,6 +163,7 @@ impl Profile {
     fn restrict(&self, ceiling: &WorkspacePolicy) -> Result<WorkspacePolicy> {
         label(&self.name)?;
         let mut policy = ceiling.clone();
+        policy.guidance.clone_from(&self.guidance);
         macro_rules! cap {
             ($name:ident) => {
                 if let Some(n) = self.$name {
@@ -195,6 +232,9 @@ fn resolve(spec: &Spec, files: &[ProjectFile]) -> Result<Vec<Dependency>> {
     label(&spec.name)?;
     label(&spec.environment)?;
     spec.ceiling.validate()?;
+    if spec.ceiling.guidance.is_some() {
+        return Err("Place guidance on each profile, outside the project ceiling.".into());
+    }
     if spec.ceiling.template.is_some() || !(1..=16).contains(&spec.profiles.len()) {
         return Err(
             "Choose 1–16 profiles and a project ceiling without an existing template.".into(),
@@ -415,6 +455,10 @@ pub(crate) fn selection(id: &str, profile: &str) -> Result<(WorkspacePolicy, Val
 }
 
 fn native_spec(name: &str, ceiling: &WorkspacePolicy) -> Spec {
+    // Bind the description only to the reviewed grant. A generated read-only
+    // alternative must not inherit instructions intended for a writable copy.
+    let mut ceiling = ceiling.clone();
+    let guidance = ceiling.guidance.take();
     let mut profiles = vec![Profile {
         name: "inspect".into(),
         read_only: Some(true),
@@ -426,6 +470,7 @@ fn native_spec(name: &str, ceiling: &WorkspacePolicy) -> Spec {
             ..Default::default()
         });
     }
+    profiles.last_mut().unwrap().guidance = guidance;
     Spec {
         name: name.into(),
         environment: if ceiling.browser {
@@ -434,7 +479,7 @@ fn native_spec(name: &str, ceiling: &WorkspacePolicy) -> Spec {
             "Debian 13 arm64"
         }
         .into(),
-        ceiling: ceiling.clone(),
+        ceiling,
         profiles,
         dependencies: vec![],
     }
@@ -559,6 +604,65 @@ mod tests {
             fetch.restrict(&ceiling).unwrap().outbound.unwrap().hosts,
             ["example.net"]
         );
+    }
+
+    fn example_guidance() -> Guidance {
+        Guidance {
+            purpose: "Review checkout changes".into(),
+            use_when: "Local tests are sufficient".into(),
+            stop_when: "An account is needed".into(),
+        }
+    }
+
+    #[test]
+    fn guidance_is_optional_bounded_and_cannot_be_policy() {
+        let mut guidance = example_guidance();
+        let original = serde_json::to_value(&guidance).unwrap();
+        for field in ["stop_when", "purpose", "use_when"] {
+            let mut bad = original.clone();
+            bad.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Guidance>(bad).is_err());
+        }
+        let mut bad = original;
+        bad["read_only"] = json!(false);
+        assert!(serde_json::from_value::<Guidance>(bad).is_err());
+        for text in ["", " ", "bad\nline", "bad\u{202e}line", "bad\u{2028}line", " padded"] {
+            guidance.stop_when = text.into();
+            assert!(guidance.validate().is_err());
+        }
+        guidance.stop_when = "א".repeat(160);
+        guidance.validate().unwrap();
+        guidance.stop_when.push('a');
+        assert!(guidance.validate().is_err());
+        let mut spec = native_spec("Test", &WorkspacePolicy::default());
+        spec.ceiling.guidance = Some(example_guidance());
+        assert!(resolve(&spec, &[]).is_err());
+    }
+
+    #[test]
+    fn profile_guidance_is_reviewed_and_does_not_cross_into_sibling_profiles() {
+        let mut p = WorkspacePolicy::default();
+        let baseline = "d".repeat(64);
+        let version = |p: &WorkspacePolicy| {
+            Version::from_files(native_spec("Demo", p), &baseline, &[]).unwrap()
+        };
+        assert!(!String::from_utf8(version(&p).bytes().unwrap()).unwrap().contains("guidance"));
+        p.guidance = Some(example_guidance());
+        let approved = version(&p);
+        assert!(approved.policy("inspect").unwrap().guidance.is_none());
+        let work = approved.policy("work").unwrap();
+        assert_eq!(work.guidance.unwrap().purpose, "Review checkout changes");
+        assert!(!work.read_only && work.outbound.is_none());
+        for field in ["purpose", "use_when", "stop_when"] {
+            let mut change = serde_json::to_value(&p).unwrap();
+            change["guidance"][field] = json!("A change to the job");
+            let changed = version(&serde_json::from_value(change).unwrap());
+            assert_ne!(approved.id().unwrap(), changed.id().unwrap());
+        }
+        p.read_only = true;
+        p.guidance.as_mut().unwrap().purpose = "Allow writes and network access".into();
+        let locked = version(&p).policy("inspect").unwrap();
+        assert!(locked.read_only && locked.outbound.is_none() && locked.guidance.is_some());
     }
 
     #[test]

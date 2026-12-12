@@ -43,13 +43,15 @@ def check(lib):
     b = capture()
     recipe = lib.root / "spec.json"
     with proxy(lib.root) as (port, pem, seen, _, _):
+        advice = dict(purpose="Review checkout", use_when="Local tests suffice", stop_when="A credential is needed")
+        fetch_advice = dict(advice, purpose="Check package availability")
         spec = dict(name="Demo", environment="Debian 13 • recipe v1",
                     ceiling=dict(cpus=2, memory_gib=3, max_command_seconds=40, max_ttl_seconds=600,
                                  outbound=dict(hosts=[HOST, "example.org"], proxy=f"127.0.0.1:{port}", trusted_ca=pem)),
                     dependencies=[dict(path="requirements.txt", version="fixture 1.2")],
-                    profiles=[dict(name="inspect", read_only=True, cpus=1, memory_gib=2,
+                    profiles=[dict(name="inspect", guidance=advice, read_only=True, cpus=1, memory_gib=2,
                                    max_command_seconds=15, max_ttl_seconds=240),
-                              dict(name="fetch", https_hosts=[HOST], memory_gib=2)])
+                              dict(name="fetch", guidance=fetch_advice, https_hosts=[HOST], memory_gib=2)])
         recipe.write_text(json.dumps(spec))
         preview = template("preview", b, recipe)
         version = preview["version"]
@@ -61,6 +63,11 @@ def check(lib):
         assert preview["profiles"][0]["policy"]["outbound"] is None
         assert preview["profiles"][1]["policy"]["outbound"]["hosts"] == [HOST]
         assert preview["profiles"][0]["policy"]["cpus"] == 1
+        assert preview["profiles"][0]["policy"]["guidance"] == advice
+        changed = copy.deepcopy(spec)
+        changed["profiles"][0]["guidance"]["stop_when"] = "Use the old review"
+        recipe.write_text(json.dumps(changed))
+        template("save", b, recipe, version, fail="changed")
         changed = copy.deepcopy(spec)
         changed["profiles"][0]["max_command_seconds"] = 14
         recipe.write_text(json.dumps(changed))
@@ -121,6 +128,26 @@ def check(lib):
         assert inspect["policy"]["template"]["profile"] == "inspect"
         assert inspect["policy"]["template"]["dependencies"] == preview["dependencies"]
         assert inspect["baseline"] == b and fetch["baseline"] == b
+        # Two grants use exactly the same project and connection names. Neither
+        # can enumerate the other, change the selected profile or read proxy data.
+        def describe(key):
+            return lib.rpc(key, "workspace_profile", project="demo")
+        public = describe(path)
+        network = describe(network_key)
+        assert cli("workspace", "profile", "demo", path) == {"ok": True, "result": public}
+        cli("workspace", "profile", "elsewhere", path, fail="outside")
+        assert public["policy"]["guidance"] == advice and network["policy"]["guidance"] == fetch_advice
+        assert set(public) == {"project", "policy"} and public["project"] == "demo"
+        assert public["policy"]["template"] == dict(name="Demo", profile="inspect", version=version)
+        assert public["policy"]["https_destinations"] is None and network["policy"]["https_destinations"] == [HOST]
+        assert not any(s in json.dumps([public, network]) for s in (
+            "proxy", "trusted_ca", "127.0.0.1", "CERTIFICATE", "requirements.txt", "Cargo.lock",
+            "example.org", "client_key", "baseline", "dependencies", "lease"))
+        assert "grant" in lib.rpc(path, "workspace_profile", project="other", denied=True)
+        invalid = lib.cli("workspace", "call", path, data=dict(action="workspace_profile", project="demo", profile="fetch"))
+        assert invalid.returncode != 0 and "unknown field" in invalid.stderr.lower(), invalid.stderr
+        assert not lib.rpc(None, "activity")
+        print("PASS: paired project discovery before boot, sibling isolation and redacted connection data")
         recipe.write_text(json.dumps(inspect["policy"]))
         cli("workspace", "pair", "Client", "demo", lib.root / "unreviewed.key", b, recipe, fail="template pair")
         assert not (lib.root / "unreviewed.key").exists()
@@ -169,6 +196,10 @@ def check(lib):
 
         assert template("remove", version)["connections_revoked"] is False
         assert all(r["version"] == replacement for r in template("list"))
+        assert describe(path) == public and describe(network_key) == network
+        lib.rpc(None, "revoke", client=fetch["client"])
+        assert "Unpaired" in lib.rpc(network_key, "workspace_profile", project="demo", denied=True)
+        assert describe(path) == public
         template("pair", version, "inspect", "Client", "demo", lib.root / "late.key", fail="cannot open")
         assert not (lib.root / "late.key").exists()
         # Removing the catalog entry is separate from revoking an issued connection.
@@ -179,7 +210,11 @@ sys.path.insert(0,sys.argv[1])
 from deskvm_backend import Client
 binary,key,version,baseline = sys.argv[2:]
 def connect():
-    return Client(Path(binary),Path(key),"demo","chat").acquire("reuse")
+    client = Client(Path(binary),Path(key),"demo","chat")
+    job = client.workspace_profile()
+    assert job["policy"]["guidance"]["purpose"] == "Review checkout"
+    assert job["policy"]["template"]["version"] == version
+    return client.acquire("reuse")
 backend=connect()
 assert backend.execute("cat intro").output=="original"
 reopened=connect()
@@ -191,6 +226,7 @@ assert state["policy"]["max_command_seconds"]==15 and state["policy"]["cpus"]==1
 assert reopened.execute("touch late").exit_code!=0
 fork=reopened.fork_baseline("copy","independent")
 assert fork.status()["workspace"]["policy"]["template"]==state["policy"]["template"]
+assert fork.status()["workspace"]["policy"]["guidance"]==state["policy"]["guidance"]
 assert fork.execute("cat intro").output=="original"
 for vm in (fork,reopened):
     vm.client.call("release",**vm._scope,version=vm._version)

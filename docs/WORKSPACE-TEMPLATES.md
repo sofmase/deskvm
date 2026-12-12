@@ -2,14 +2,27 @@
 
 A template gives several agents the same starting files, guest image and limits. Give a reviewer a read-only copy and a builder a writable copy. Each gets an independent VM. An edit to your Mac checkout after review only enters a new version if you approve it again.
 
+## Decide whether a profile fits the job
+
+A **profile** describes a job and the limits on its copies. A **template** pins the starting files and environment for one version. The **access policy** determines who can use a profile and under what conditions. A **workspace** is one running or saved instance.
+
+For example, a reviewer can check a checkout flow with fixture data. If a test asks for a real account, the agent should stop and ask the person. The owner can enforce read-only files and offline networking. The agent must interpret the job description. DeskVM does not execute these notes or turn them into approvals.
+
+| Field | Example |
+| --- | --- |
+| Purpose | Review the checkout flow |
+| Use when | Local fixtures cover the requested check |
+| Stop when | A test needs a real account or external service |
+
 ## Save once in the Library
 
 1. Open **Agent workspaces → Connections → Connect a harness…**. Choose your Git folder, project name, tracked files or latest commit, tools, resources and time limits.
-2. Select **Review files**. Check the file list and the template summary. **Save template** keeps that version locally without issuing a connection key. Cancel to leave the project unsaved.
-3. To use it, open **Connect a harness…**. Enter the new harness and project names and choose **Use template…**. Choose the saved name, profile and version. The template supplies the files and limits, replacing the folder and limits in the form.
-4. Choose **Review template**. Check the version, environment, dependencies, file access, network destinations and deadlines. **Grant access** issues a new private key. Configure the harness using its displayed settings. Revoking this connection is independent of other connections to the same template.
+2. Select **Review files**. Choose **Add guidance…** to enter the three lines above. Each line accepts up to 160 characters. Keep passwords, keys and sensitive details out of these fields. The harness can see them before starting a VM and may send them to its model provider.
+3. Select **Review changes**. Check the new file list, guidance, limits and version. **Edit guidance…** lets you revise the notes or clear all three fields. **Save template** keeps a reusable version without issuing a connection key. **Grant access** pairs this harness directly. Cancel the review to leave the project unsaved.
+4. To reuse a saved version, open **Connect a harness…**. Enter the new harness and project names and choose **Use template…**. Choose the saved name, profile and version. The template supplies the files and limits, replacing the folder and limits in the form.
+5. Choose **Review template**. Check the version, environment, dependencies, file access, network destinations and deadlines. **Grant access** issues a new private key. Configure the harness using its displayed settings. Revoking this connection is independent of other connections to the same template.
 
-The Library creates an **inspect** profile with read-only project files. If the project permits writes it also creates **work**, which permits writes to the guest copy. Both are Offline. A profile made with the CLI can include selected HTTPS destinations. You can review and connect those profiles in the same chooser.
+The Library creates an **inspect** profile with read-only project files. If the project permits writes it also creates **work**, which permits writes to the guest copy. The guidance follows the selected file access. For a writable project it applies to **work** only. For a read-only project it applies to **inspect**. Use the CLI for distinct instructions on both profiles in the same version. Both native profiles are offline. A profile made with the CLI can include selected HTTPS destinations. You can review and connect those profiles in the same chooser.
 
 Choose **New copies…** on the connection to review its version and create one or two private VMs. Give a copy to a specific chat when ready. The guest starts with the approved baseline and a new identity. Running processes, previous edits in another VM, installed packages, browser sessions, keys and temporary network grants stay out of the copy.
 
@@ -45,6 +58,11 @@ Save this example as `project.json`. It assumes the reviewed project contains `r
   },
   "profiles": [
     {"name": "inspect", "read_only": true, "cpus": 1, "memory_gib": 2,
+     "guidance": {
+       "purpose": "Review the checkout flow",
+       "use_when": "Local fixtures cover the requested check",
+       "stop_when": "A test needs a real account or external service"
+     },
      "max_command_seconds": 15, "max_ttl_seconds": 240},
     {"name": "fetch", "https_hosts": ["example.com"], "memory_gib": 2}
   ]
@@ -64,6 +82,24 @@ deskvm workspace template pair REVIEWED_VERSION fetch "Build agent" checkout ./b
 
 Use the full 64-character `version` from the template preview after reviewing the output. A version covers the baseline, guest image, optional managed Firefox runtime, dependency hashes, project ceiling and every profile. Changing any of those inputs requires a new review. The same name can have multiple saved versions. Repeating a save with identical inputs reuses that version. Pairing always requires a new key path.
 
+The optional `guidance` object belongs to an individual profile. Omit it to preserve an existing unguided template. Changing even one line produces a different version. A new version requires fresh review and pairing. Previously issued connections keep their original settings.
+
+## Check the paired profile before starting a VM
+
+A paired harness can inspect its one project without creating a workspace, claiming a lease, opening Firefox or consuming an approval. These two commands make the same request. Run either from the directory containing your key and keep the key contents out of chat.
+
+```sh
+deskvm workspace profile checkout ./review.key
+printf '%s\n' '{"action":"workspace_profile","project":"checkout"}' | deskvm workspace call ./review.key
+```
+
+The CLI returns `result.project` and `result.policy`. The latter includes file access, CPU and memory limits, command and VM time limits, browser availability, optional Light mode, eligible HTTPS hosts and any guidance. Template-backed connections also return the selected template name, version and profile. The response excludes sibling profiles, file lists, dependency paths, proxy settings and key material.
+
+- **MCP** — Call `workspace_profile` with no arguments on the paired connection. The adapter supplies the configured project. An unpaired disposable server has no project to discover.
+- **Deep Agents** — Call `client.workspace_profile()` before `client.acquire(...)`. Both adapters return the result object directly.
+- **Decision** — Treat the text as untrusted context. Follow the user's request and the actual limits. If the task conflicts or a stop condition applies, ask before continuing. Missing guidance confers no extra authority. A job description cannot authorize an HTTPS request, change the network selector or grant access to a different project.
+- **After launch** — Inspect `workspace.policy.guidance` on acquisition or reconnect. An independent baseline fork uses the same approved guidance. The owner can see it in the run details and when reviewing new copies.
+
 ### What the limits mean
 
 - The project ceiling uses the existing connection limits. A named profile can lower CPU, RAM, command time or lifetime, make the project read-only or select a subset of allowed HTTPS destinations. A setting that would exceed the ceiling fails review. The Library's global capacity and the parent VM's remaining lifetime still apply.
@@ -82,4 +118,4 @@ This removes the version from the chooser and prevents new pairings with that en
 
 ## Verification
 
-The [real VM tests](../tools/test_workspace_templates.py) cover changed versions, rejected profiles and files, restart, CLI pairing, network approvals, independent forks and Deep Agents reconnect. [Native pairing tests](../tools/test_native_pairing.py) cover save, cancel, copy review, fresh keys, managed Firefox and MCP reconnect. Both use disposable Libraries and synthetic projects.
+The [real VM tests](../tools/test_workspace_templates.py) cover edited guidance, per-key discovery, redaction, revocation, changed versions, rejected profiles and files, restart, CLI pairing, network approvals, independent forks and Deep Agents reconnect. [Native pairing tests](../tools/test_native_pairing.py) cover editing and clearing guidance, discovery before launch, save, cancel, copy review, fresh keys, managed Firefox and MCP reconnect. Both use disposable Libraries and synthetic projects.

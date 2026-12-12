@@ -69,6 +69,10 @@ class Client:
             raise RuntimeError(envelope["error"])
         return envelope["result"]
 
+    def workspace_profile(self):
+        """Inspect only this project's paired limits. Guidance is context and never authorizes an action."""
+        return self.call("workspace_profile", project=self.project)
+
     def offers(self):
         """Metadata only; accepting the intended offer is a separate action."""
         return self.call("offers", project=self.project, conversation=self.conversation)["offers"]

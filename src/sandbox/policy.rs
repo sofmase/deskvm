@@ -16,6 +16,8 @@ pub(crate) struct WorkspacePolicy {
     pub outbound: Option<Outbound>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<super::templates::Identity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<super::templates::Guidance>,
 }
 fn is_false(value: &bool) -> bool { !*value }
 
@@ -31,11 +33,15 @@ impl Default for WorkspacePolicy {
             lightweight: false,
             outbound: None,
             template: None,
+            guidance: None,
         }
     }
 }
 impl WorkspacePolicy {
     pub(super) fn validate(&self) -> Result<(), String> {
+        if let Some(guidance) = &self.guidance {
+            guidance.validate()?;
+        }
         if self.lightweight && self.outbound.is_some() {
             return Err("Lightweight workspaces require an offline policy.".into());
         }

@@ -82,6 +82,17 @@ def check(lib):
         assert ("saved tracked files" if source == 0 else "latest commit (HEAD)") in text
         return review
 
+    guidance = dict(purpose="Review local checkout changes",
+                    use_when="All tests use fixtures", stop_when="A test needs an account")
+
+    def set_guidance(notes, button="Add guidance…"):
+        answer(button)
+        form = modal("Review changes")
+        for tag, name in enumerate(("purpose", "use_when", "stop_when"), 2012):
+            ui("field", window=form["window"], tag=tag, value=notes.get(name, ""))
+        answer("Review changes")
+        return modal("Grant access")
+
     def no_grant():
         assert not list((lib.root / ".workspaces/clients").glob("*.key"))
         assert not any(b["action"] == "connection" for b in ui()["actions"])
@@ -127,6 +138,20 @@ def check(lib):
     (repo / "Cargo.lock").write_text("version = 4\n")
     git("add", "Cargo.lock")
     view = fill()
+    initial = "\n".join(view["text"])
+    answer("Add guidance…")
+    modal("Review changes")
+    answer("Cancel")
+    assert "Add guidance…" in modal("Grant access")["buttons"]
+    view = set_guidance(guidance)
+    with_notes = "\n".join(view["text"])
+    assert all(term in with_notes for term in guidance.values())
+    assert initial.split("Version: ")[-1][:64] != with_notes.split("Version: ")[-1][:64]
+    cleared = set_guidance({}, "Edit guidance…")
+    assert "\n".join(cleared["text"]) == initial
+    view = set_guidance(guidance)
+    assert "\n".join(view["text"]) == with_notes
+    no_grant()
     assert "Save template" in view["buttons"] and "Cargo.lock · sha256:" in "\n".join(view["text"])
     answer("Save template")
     assert "Template saved" in "\n".join(modal("OK")["text"])
@@ -155,18 +180,21 @@ def check(lib):
         assert "Offline;" in text and "Read-only files" in text and f"{seconds} seconds" in text
         return text
 
-    use_template()
+    assert guidance["stop_when"] in use_template()
+    assert not {"Edit guidance…", "Add guidance…"} & set(modal("Grant access")["buttons"])
     answer("Cancel")
     no_grant()
     use_template()
     answer("Grant access")
     saved = connection_settings()
+    assert saved["policy"]["guidance"] == guidance
     assert saved["policy"]["template"]["version"] == template_id
     assert saved["policy"]["template"]["profile"] == "inspect"
     assert saved["policy"]["template"]["baseline"] == saved["baseline"]
 
     press("copies", saved["client"])
     preview = "\n".join(modal("Create copies")["text"])
+    assert all(value in preview for value in guidance.values())
     assert template_id in preview and "inspect" in preview and "Dependency: Cargo.lock" in preview
     assert "read-only project" in preview and "Network: Offline" in preview
     answer("Cancel")
@@ -174,10 +202,27 @@ def check(lib):
 
     async def reopen():
         async with connect(displayed_mcp(saved)) as h:
+            tools = (await h.client.list_tools()).tools
+            profile = next(t for t in tools if t.name == "workspace_profile")
+            assert not profile.inputSchema.get("properties")
+            before = await h.call("workspace_profile")
+            assert before["policy"]["guidance"] == guidance and before["project"] == "native-project"
+            assert set(before["policy"]["template"]) == {"name", "profile", "version"}
+            assert not lib.rpc(None, "activity")
+            print("PASS: native profile edit, cancel, clear, pinned reuse, scoped MCP discovery with zero VMs", flush=True)
             state = await h.ready(await h.call("acquire_workspace", request_id="reuse"))
         async with connect(displayed_mcp(saved)) as h:
             current = (await h.call("workspace_status", workspace=scope(state)))["workspace"]
             assert current["policy"]["template"] == saved["policy"]["template"]
+            assert current["policy"]["guidance"] == guidance
+            assert await h.call("workspace_profile") == before
+            lib.cli("activity").check_returncode()
+            until(ui, lambda v: any(item["id"] == f"{state['session']}/{state['run']}" for item in v["workspace_shortcuts"]))
+            ui("switch_shortcut", **scope(state))
+            detail = until(ui, lambda v: v["selected_workspace"] == state["session"])
+            assert all(value in "\n".join(detail["activity_text"]) for value in guidance.values())
+            press("back_live")
+            print("PASS: native run detail shows the paired job, use condition and stop condition", flush=True)
             assert current["network"] is None and current["policy"]["read_only"]
             assert (await h.command(current, "pinned", ["cat", "web/page.txt"]))["stdout"] == "edited02"
             assert (await h.command(current, "locked", ["touch", "new"]))["exit_code"] != 0
@@ -294,10 +339,13 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
         assert browser_config["policy"]["template"]["browser_sha256"]
         async def browser_first_call(browser_config):
             async with connect(displayed_mcp(browser_config)) as harness:
+                profile = await harness.call("workspace_profile")
+                assert profile["policy"].get("guidance") == browser_config["policy"].get("guidance")
                 state = await harness.ready(await harness.call("acquire_workspace", request_id="browser-default"))
                 assert 0 < state["expires"] - time.time() <= 900
                 assert state["policy"].get("template") == browser_config["policy"].get("template")
                 if browser_config["policy"].get("lightweight"):
+                    assert profile["policy"]["guidance"] == state["policy"]["guidance"] == guidance
                     assert state["policy"]["lightweight"] and state["policy"]["memory_gib"] == 1
                     cold = await harness.command(state, "cold", ["test", "!", "-e", "/run/deskvm-browser-ready"])
                     assert cold["exit_code"] == 0, cold
@@ -316,6 +364,7 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
         print("PASS: missing Firefox runtime prevents a new grant; installed runtime supports the native 900/30-second profile through displayed MCP settings", flush=True)
 
         fill(browser=True, light=True, short=1)
+        set_guidance(guidance)
         answer("Grant access")
         light = connection_settings()
         assert light["policy"]["lightweight"] and light["policy"]["memory_gib"] == 1
@@ -336,6 +385,8 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
     answer("Revoke access")
     until(lambda: lib.rpc(None, "activity"), lambda all: any(s["session"] == first["session"] and s["phase"] == "ended" for s in all))
     lib.rpc(key, "reconnect", **scope(first), denied=True)
+    lib.rpc(key, "workspace_profile", project="native-project", denied=True)
+    assert lib.rpc(saved["client_key"], "workspace_profile", project="native-project")["policy"]["guidance"] == guidance
     assert not (lib.root / ".workspaces" / first["session"]).exists()
     intact = lib.rpc(other_key, "exec", **scope(other), version=1, operation="still-mine", argv=["printf", "independent"], timeout=10)
     assert intact["stdout"] == "independent"

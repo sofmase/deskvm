@@ -141,10 +141,20 @@ async def server_loss(config, lib, key, state):
 async def check(lib):
     key, _ = prepare_browser_project(lib)
     config = settings(lib, key)
+    unpaired = StdioServerParameters(command=sys.executable, env=lib.env,
+                                    args=[str(SERVER), "--binary", str(lib.binary)])
+    async with connect(unpaired) as fresh:
+        assert "workspace_profile" not in {t.name for t in (await fresh.client.list_tools()).tools}
+    async with connect(settings(lib, key, project="different")) as mismatch:
+        await mismatch.call("workspace_profile", denied=True)
     async with connect(config) as harness:
+        job = await harness.call("workspace_profile")
+        assert job["project"] == "web" and "guidance" not in job["policy"]
+        assert not lib.rpc(None, "activity")
+        print("PASS: discovery excluded on disposable server, refused wrong project and returned legacy limits before launch", flush=True)
         tools = (await harness.client.list_tools()).tools
         names = {tool.name for tool in tools}
-        assert len(names) == 22 and {"workspace_command_output", "report_workspace_task", "acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer", "park_workspace", "resume_workspace", "cancel_workspace_resume"} <= names
+        assert len(names) == 23 and {"workspace_profile", "workspace_command_output", "report_workspace_task", "acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer", "park_workspace", "resume_workspace", "cancel_workspace_resume"} <= names
         assert not any("owner" in name or "pair" in name for name in names)
         assert all("key" not in tool.inputSchema.get("properties", {}) for tool in tools)
         first, second = await asyncio.gather(
@@ -211,14 +221,29 @@ async def check(lib):
         fork = await harness.ready(await harness.call("acquire_workspace", request_id="fork", ttl_seconds=600, from_baseline_of=lease(first)))
         assert fork["parent"] == first["session"]
         assert (await harness.command(fork, "fork-baseline", ["sh", "-c", "test -f index.html && test ! -e binary.dat"]))["exit_code"] == 0
-        observed = await harness.client.call_tool("observe_workspace_window", dict(lease=lease(first)))
-        assert not observed.isError
-        pixels = next(item.data for item in observed.content if item.type == "image")
-        assert button_visible(pixels)
-        window = observed.structuredContent["window"]
+        # A valid browser frame can precede both the document and the first paint.
+        # Only repeat observations. The click and keystroke must each happen once.
+        async def painted(expected, window=None):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                observed = await harness.client.call_tool("observe_workspace_window", dict(lease=lease(first)))
+                assert not observed.isError
+                view = observed.structuredContent
+                if window is None:
+                    window = view["window"]
+                assert window == view["window"] and window > 0
+                pixels = next(item.data for item in observed.content if item.type == "image")
+                if expected in view["title"] and button_visible(pixels, view["width"], view["height"]):
+                    return view
+                await asyncio.sleep(.08)
+            raise AssertionError("The expected page and control did not appear in the same window")
+
+        page = await painted("|0|")
+        window = page["window"]
         await harness.call("click_workspace_window", lease=lease(first), operation="click", window=window, x=170, y=200)
         for pressed in (True, False):
             await harness.call("key_workspace_window", lease=lease(first), operation=f"key-{pressed}", window=window, code=35, pressed=pressed)
+        await painted(page["title"].split("|")[0] + "|1|h", window)
         answers = await asyncio.gather(*[
             harness.call("ask_workspace_human", lease=lease(s), operation="same-question", question="Choose this layout")
             for s in (first, fork)

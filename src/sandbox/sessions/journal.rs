@@ -65,12 +65,22 @@ fn public_policy<S: serde::Serializer>(
     p: &super::super::WorkspacePolicy,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    let mut policy = json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)});
-    if p.lightweight { policy["lightweight"] = json!(true); }
+    let mut policy = visible_limits(p);
     if let Some(template) = &p.template {
         policy["template"] = json!(template);
     }
     policy.serialize(serializer)
+}
+
+// Keep the limits identical on discovery and on a live run. Never serialize
+// the stored policy here: it includes the owner's proxy and trust material.
+fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
+    let mut policy = json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)});
+    if p.lightweight { policy["lightweight"] = json!(true); }
+    if let Some(guidance) = &p.guidance {
+        policy["guidance"] = json!(guidance);
+    }
+    policy
 }
 const SELECT: &str = "SELECT s.id,s.run,s.conversation,s.project,s.client,c.label,s.phase,s.owner,s.version,s.expires,s.pending,s.question,s.active,s.detail,cb.baseline,f.parent,pc.config,COALESCE(np.profile,'offline'),(SELECT json_object('request',g.id,'host',g.host,'operation',g.operation,'state',g.state,'version',g.version,'expires',g.expires) FROM grants g WHERE g.session=s.id ORDER BY g.rowid DESC LIMIT 1),CASE WHEN s.phase IN ('queued','resume_queued') AND s.expires>unixepoch() THEN (SELECT count(*) FROM workspace_queue aq JOIN sessions q ON q.id=aq.session JOIN clients qc ON qc.id=q.client WHERE q.phase IN ('queued','resume_queued') AND q.expires>unixepoch() AND qc.key_digest!=('revoked-'||qc.id) AND aq.seq<=(SELECT seq FROM workspace_queue WHERE session=s.id)) END,(SELECT json_object('label',h.label,'adopted',json(CASE WHEN h.adopted=1 THEN 'true' ELSE 'false' END),'offer',(SELECT json_object('id',o.id,'conversation',o.conversation,'state',o.state,'expires',o.expires,'version',o.version) FROM adoption_offers o WHERE o.session=s.id ORDER BY o.rowid DESC LIMIT 1)) FROM human_origins h WHERE h.session=s.id),EXISTS(SELECT 1 FROM cleanup d WHERE d.session=s.id),(SELECT json_object('checkpoint_available',json(CASE WHEN r.manifest IS NOT NULL AND r.consumed=0 THEN 'true' ELSE 'false' END),'request',r.request,'action',t.action,'status',t.status) FROM workspace_runtime r JOIN workspace_transitions t ON t.session=r.session AND t.id=r.request WHERE r.session=s.id),EXISTS(SELECT 1 FROM workspace_capabilities c WHERE c.session=s.id AND c.park_error IS NULL),(SELECT park_error FROM workspace_capabilities c WHERE c.session=s.id),
     (SELECT json_object('revision',tr.revision,'state',tr.state,'summary',tr.summary,'reported_at',tr.reported_at,
@@ -344,6 +354,25 @@ impl Journal {
             Ok(json!({"client":id,"label":label,"project":project,"revoked":revoked,"baseline":baseline,"policy":policy}))
         }).collect()
     }
+    pub(super) fn workspace_profile(&self, client: &str, project: &str) -> Result<Value> {
+        let granted: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id=? AND project=? AND key_digest!=('revoked-'||id))",
+            params![client, project],
+            |r| r.get(0),
+        ).msg()?;
+        if !granted {
+            return Err("Project outside this client's grant.".into());
+        }
+        let p = self.client_policy(client)?;
+        let mut policy = visible_limits(&p);
+        // Read only the grant snapshot, even if the template was retired.
+        // No catalog enumeration, file names, dependency list, or run data.
+        if let Some(t) = &p.template {
+            policy["template"] = json!({"name":t.name, "version":t.version, "profile":t.profile});
+        }
+        Ok(json!({"project":project, "policy":policy}))
+    }
+
     pub(super) fn client_policy(&self, client: &str) -> Result<super::super::WorkspacePolicy> {
         let config: Option<String> = self
             .0
