@@ -8,17 +8,17 @@ For an agent requesting a private build input, configure a [named development re
 
 ## Try it without an account
 
-1. Choose **Quick Launch → Manage Workspaces… → New Workspace… → New Terminal…**. Create a dedicated terminal.
+1. Open **Quick Launch → Manage Workspaces…**. Choose **New Terminal…** directly on first launch or under **New Workspace…**. Create a dedicated terminal.
 2. Click **Use Secret… → Try Example**. The vault VM opens. Press Enter to list the example login. Type its number and press Enter.
 3. Review the destination in the **DeskVM Vault** window. Type `use` for one delivery or `remember` to also remember the pairing. Enter alone cancels. You may need to switch back to the vault window after the destination opens.
 4. In **Use once** in the terminal VM, enter `wc -c` and confirm with `run`. The example prints **18**, the byte count of the synthetic input. Use this walkthrough only with the example.
-5. To try the reverse path, choose **Vaults… → Try Example**. Select the record first, then choose a workspace. You can also create a new terminal or a browser for `example.org`. Review the new VM on the Mac before confirming delivery in the vault.
+5. To try the reverse path, choose **Vaults → Try Example**. Select the record first, then choose a workspace. You can also create a new terminal or a browser for `example.org`. Review the new VM on the Mac before confirming delivery in the vault.
 
 The example uses synthetic data. Initial VM, package and browser setup may need a network connection. The example provider never contacts a vault service and never replaces a failed real connection.
 
 ## Connect a personal account
 
-Choose **Vaults…** to start from a record, or **Use Secret…** beside an eligible workspace to preselect the destination. Pick **Connect…** for one provider. Enter account information only in the guest provider flow. First use installs software inside the vault VM and may take several minutes. Normal provider plans, region settings, authentication requirements and device limits apply.
+Choose **Vaults** to start from a record, or **Use Secret…** beside an eligible workspace to preselect the destination. Pick **Connect…** for one provider. Enter account information only in the guest provider flow. First use installs software inside the vault VM and may take several minutes. Normal provider plans, region settings, authentication requirements and device limits apply.
 
 | Provider | First use | Later use |
 |---|---|---|
@@ -34,7 +34,7 @@ This preview targets default service regions and interactive login records. Bitw
 
 A star marks a pairing remembered in the vault VM. The pairing uses a hash of provider, account, record ID and workspace identity. It never grants unattended access. Select a remembered pairing and type `forget` at the review prompt to remove it without sending a value. A replaced workspace or revised template needs its own pairing.
 
-Use **Vaults… → Cancel Request** to stop further delivery. Close the vault terminal to end an active sign-in. Cancel cannot recall a value that has already reached a VM. A receipt confirms delivery to the helper. It cannot confirm what a browser or command subsequently did. If delivery is uncertain, check the destination before retrying.
+Use **Vaults → Cancel Request** to stop further delivery. Close the vault terminal to end an active sign-in. Cancel cannot recall a value that has already reached a VM. A receipt confirms delivery to the helper. It cannot confirm what a browser or command subsequently did. If delivery is uncertain, check the destination before retrying.
 
 ### Command line
 

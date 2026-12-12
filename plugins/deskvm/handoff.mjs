@@ -71,7 +71,7 @@ export function handoff(tool, input, reply) {
     return {
       run, version: result.version, waiting: true,
       message: 'Review in DeskVM  ' + url,
-      hint: 'Show the activity link in this chat and yield this run. Check workspace_decision with the same workspace and request ID before continuing.'
+      hint: 'Show this exact run link and yield. Viewing a workspace does not transfer control. Check workspace_decision with the same workspace and request ID before continuing.'
     }
   }
 

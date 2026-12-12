@@ -1473,6 +1473,17 @@ pub(crate) fn poll_attention() -> Result<(Vec<AttentionItem>, bool)> {
     Ok((items, notify))
 }
 
+/// Owner-only overview. Exclude expired / revoked shortcuts even before reconciliation.
+pub(crate) fn workspace_index() -> Result<Vec<Session>> {
+    let service = SERVICE.get().ok_or("Workspace service unavailable.")?.lock().unwrap();
+    let current: std::collections::HashSet<_> = service.db.workspace_shortcuts()?.into_iter()
+        .map(|s| (s.session, s.run)).collect();
+    if current.is_empty() { return Ok(Vec::new()); }
+    let mut rows = service.db.library_activity(false)?;
+    rows.retain(|s| current.contains(&(s.session.clone(), s.run.clone())));
+    Ok(rows)
+}
+
 pub(crate) fn activity_snapshot(history: bool) -> Result<(Vec<Session>, Vec<disposable::Call>)> {
     let b = SERVICE
         .get()

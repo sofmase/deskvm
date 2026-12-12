@@ -27,7 +27,7 @@ After testing, use **Run details → Review patch…** to inspect and export cha
 
 ## Reuse a development profile
 
-1. Choose **Agent workspaces → Connections → Connect a harness… → Choose folder…**. Select several roots for a combined HEAD copy. For a single folder explicitly choose the latest commit or the saved tracked files.
+1. Choose **Library → Connections → Connect a harness… → Choose folder…**. Select several roots for a combined HEAD copy. For a single folder explicitly choose the latest commit or the saved tracked files.
 2. Select a standard VM for resource requests. Keep Light offline. Choose **Review files**. Use **Add guidance…** for the job, when it applies and when to stop. Guidance is visible to the model and cannot enforce policy.
 3. For named reads, choose **Resources…**. Supply the operator's gateway DNS name, comma-separated bindings such as `packages=ui-kit, status=dev-ready` and local CONNECT proxy port. Never enter a token or a vault record. The left side is the name used by the agent. The right side is the alias configured on the gateway. A single alias such as `ui-kit` uses that name on both sides. Review the names and exact URLs. Clear all four fields to remove the route before saving.
 4. **Save template** pins the setup without issuing a key. When the selected profile is writable, its extra read-only `inspect` alternative stays offline. **Grant access** pairs just the reviewed selection. The owner configures the [paired adapter](AGENT-SETUP.md) locally. Never send a pairing key in chat.

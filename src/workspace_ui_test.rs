@@ -12,6 +12,7 @@ thread_local! {
 enum WorkspaceUiTest {
     Inspect,
     CloseLibrary,
+    HomeFilter { index: usize },
     SwitchShortcut { session: String, run: String, #[serde(default)] hold: bool },
     DeliverShortcut,
     Section { index: usize },
@@ -83,6 +84,7 @@ fn descendants(view: &NSView) -> Vec<Retained<NSView>> {
 impl Manager {
     fn visible_shortcut_buttons(&self) -> Vec<Retained<NSButton>> {
         if !self.window().isVisible() || self.ivars().sidebar.get().unwrap().isHidden() { return Vec::new(); }
+        if personal_hub::home::selected() { return personal_hub::home::shortcuts(); }
         let switcher = self.ivars().workspace_switcher.borrow();
         let Some(s) = switcher.as_ref().filter(|s| !s.scroll.isHidden()) else { return Vec::new() };
         s.list.subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).collect()
@@ -102,6 +104,11 @@ impl Manager {
     fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match request {
+            WorkspaceUiTest::HomeFilter { index } => {
+                let b = personal_hub::home::filter_button(index).ok_or("Workspace filters are unavailable.")?;
+                unsafe { b.performClick(None) };
+                Ok(json!({"selected":index}))
+            }
             WorkspaceUiTest::CloseLibrary => {
                 self.window().performClose(None);
                 Ok(json!({"library_visible":self.window().isVisible()}))
@@ -124,6 +131,24 @@ impl Manager {
             }
             WorkspaceUiTest::Section { index } => {
                 if index > 2 { return Err("Unknown section.".into()); }
+                if self.ivars().sidebar.get().unwrap().isHidden() || !self.window().isVisible() {
+                    return Err("Workspace navigation is not visible.".into());
+                }
+                if index == 2 {
+                    let button = self.ivars().home_links.borrow().as_ref()
+                        .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==3)))
+                        .ok_or("Connections is not visible.")?;
+                    unsafe {button.performClick(None)};
+                    return Ok(json!({"selected":index}));
+                }
+                if self.ivars().activity.borrow().as_ref().is_some_and(|p|p.page==LibraryPage::Connections && p.visible()) || personal_hub::home::selected() {
+                    if personal_hub::home::activity_button().is_none() {
+                        let home=self.ivars().home_nav.borrow().clone().ok_or("Workspaces unavailable.")?;
+                        unsafe {home.performClick(None)};
+                    }
+                    let button=personal_hub::home::activity_button().ok_or("Activity unavailable.")?;
+                    unsafe {button.performClick(None)};
+                }
                 let tabs = self.ivars().activity.borrow().as_ref()
                     .filter(|p| p.visible() && p.link.is_none())
                     .and_then(|p| p.content.subviews().iter().find_map(|v| v.downcast::<NSSegmentedControl>().ok()))
@@ -151,7 +176,7 @@ impl Manager {
             WorkspaceUiTest::Inspect => {
                 let mut actions = Vec::new();
                 let mut activity_text = Vec::new();
-                let mut page = "personal";
+                let mut page = if personal_hub::home::selected() {"home"} else {"personal"};
                 let mut detail_id: Option<String> = None;
                 let mut scoped = false;
                 let mut more = false;

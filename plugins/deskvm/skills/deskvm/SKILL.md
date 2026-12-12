@@ -30,7 +30,7 @@ For an older or explicitly host-based profile without a named binding, copy the 
 
 For either request, use the matching operation. For a pinned artifact use paired `fetch_workspace_resource` with the same lease, request ID and a reviewed SHA-256. Expect metadata for a new guest file in `/tmp`. Never execute or extract it automatically. For a numeric response pass that request ID as `network_grant` with the matching operation in `execute_in_workspace` and run `deskvm-get https://HOST/deskvm/v1/NAME` inside the guest. Never request, display or install a provider token or assume a read permits a write. Stop on denial, scope mismatch or expired access. Never substitute a bare host.
 
-The bundled plugin registers the app's MCP command. If an older chat lacks tools, report the specific missing capability. Where authorized, use **Agent workspaces → Connections → Set up agents…** or `deskvm agent install codex` or `deskvm agent install claude` once and start a fresh chat. Preserve existing connections. A standalone skill copy supplies instructions only.
+The bundled plugin registers the app's MCP command. If an older chat lacks tools, report the specific missing capability. Where authorized, use **Library → Connections → Set up agents…** or `deskvm agent install codex` or `deskvm agent install claude` once and start a fresh chat. Preserve existing connections. A standalone skill copy supplies instructions only.
 
 ## Choose the environment
 
@@ -54,9 +54,13 @@ The harness owns the conversation and credentials. Check its available tools. In
 
 When the owner needs a result, keep the run available for review and export. Release a run created for this task after the requested result is secured and its lifetime is over. Keep a pre-existing or user-selected run available unless the owner asked to end it. An unknown command outcome requires inspection before retrying.
 
+## Find a workspace
+
+The Mac owner can open **Workspaces** for one list of dedicated apps and agent runs. **Needs attention → View** preserves ownership. **Workspaces → Activity** holds live work and history. **Connections** manages projects. For a handoff, give the exact returned activity link. Never substitute a name or navigate the owner's list to find a different run. Wait for the matching decision and fresh lease. A shared screen grants no additional access.
+
 ## Profiles, access policy and workspaces
 
-A profile describes the job. Access policy determines who can use it and under what conditions. A workspace is an instance. For personal profiles the owner can open **My workspaces → Profiles…**. Only inspect the local personal catalog when explicitly asked. Use `deskvm capabilities personal-profiles` or `deskvm profile help` for the installed feature set. The owner API follows the same steps under `deskvm api profile`. Personal profiles are outside the agent MCP tools. Review a shared profile with `deskvm profile review FILE`. Before saving or creating, report the destination, purpose, use and stop conditions, image and access restrictions. Obtain explicit approval for the exact SHA-256 and action. Use `deskvm profile add FILE REVIEWED_SHA256` to save locally or `deskvm profile create NAME REVIEWED_SHA256` to make a fresh workspace from a saved profile. A profile never carries an authenticated session. Do not move personal profiles into agent sessions.
+A profile describes the job. Access policy determines who can use it and under what conditions. A workspace is an instance. For personal profiles the owner can open **Library → Profiles**. Only inspect the local personal catalog when explicitly asked. Use `deskvm capabilities personal-profiles` or `deskvm profile help` for the installed feature set. The owner API follows the same steps under `deskvm api profile`. Personal profiles are outside the agent MCP tools. Review a shared profile with `deskvm profile review FILE`. Before saving or creating, report the destination, purpose, use and stop conditions, image and access restrictions. Obtain explicit approval for the exact SHA-256 and action. Use `deskvm profile add FILE REVIEWED_SHA256` to save locally or `deskvm profile create NAME REVIEWED_SHA256` to make a fresh workspace from a saved profile. A profile never carries an authenticated session. Do not move personal profiles into agent sessions.
 
 ## Dedicated personal apps
 

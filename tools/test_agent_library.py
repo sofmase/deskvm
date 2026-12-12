@@ -46,7 +46,9 @@ def check(binary, image):
                 sock.shutdown(socket.SHUT_WR)
                 return sock.makefile().read()
 
-        assert "Install Debian Image…" in menu("menu")
+        main_menu = menu("menu")
+        assert "Install Debian Image…" in main_menu
+        assert "Workspaces…" in main_menu and "Agent workspaces…" not in main_menu and "My Workspaces…" not in main_menu
         quick = menu("quickmenu")
         for name in ("Quick Launch", "Manage Workspaces…", "New Dedicated Browser…", "Terminal", "Firefox"):
             assert name in quick, quick

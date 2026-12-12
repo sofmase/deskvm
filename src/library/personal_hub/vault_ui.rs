@@ -72,10 +72,11 @@ impl Manager {
     pub(in crate::library) fn show_vaults(&self, vm: Option<String>) {
         let mut s = Screen::new(
             self,
-            "Personal vaults",
+            "Vaults",
             "Review each delivery in the vault VM.",
         );
-        s.button(650., 16., 158., "All Workspaces", Action::List(0));
+        s.section=2;
+        s.button(650., 16., 158., "Workspaces", Action::List(0));
         s.line(86.);
         if vault::busy() {
             s.text(24., 118., 760., "A vault request is open", 19., true, false);

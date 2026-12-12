@@ -208,7 +208,7 @@ impl Manager {
         let Some(switcher) = slot.as_mut() else {
             return;
         };
-        switcher.personal.setHidden(active.is_some());
+        switcher.personal.setHidden(active.is_some() || personal_hub::home::selected());
         switcher.scroll.setHidden(active.is_none());
         let Some(panel) = active.filter(|p| p.visible()) else {
             return;
@@ -238,7 +238,7 @@ impl Manager {
             (top + entries.len() as f64 * ROW_H).max(1.0),
         ));
         if !entries.is_empty() {
-            let heading = label("Open workspaces", 11.0, true, true, self.mtm());
+            let heading = label("OPEN RUNS", 11.0, true, true, self.mtm());
             heading.setFrame(rect(18.0, 4.0, width - 32.0, 18.0));
             switcher.list.addSubview(&heading);
         }
@@ -408,7 +408,21 @@ impl Manager {
         epoch.set(epoch.get().wrapping_add(1));
     }
 
+    fn open_agent_section(&self, page: LibraryPage) {
+        self.enter_workspace_at(None,None,page);
+    }
+
     fn enter_workspace_page(&self, link: Option<String>, preferred_review: Option<i64>) {
+        self.enter_workspace_at(link,preferred_review,LibraryPage::Live);
+    }
+
+    fn enter_workspace_at(&self, link: Option<String>, preferred_review: Option<i64>, page: LibraryPage) {
+        let home = if link.is_none() && matches!(page, LibraryPage::Detail(_)) {
+            personal_hub::home::location()
+        } else {
+            None
+        };
+        personal_hub::home::leave();
         let mtm = self.mtm();
         let window = self.window();
         let host = window.contentView().unwrap();
@@ -434,6 +448,7 @@ impl Manager {
                 actions: ActivityActions::default(),
                 signature: String::new(),
                 page: LibraryPage::Live,
+                home: None,
                 more: false,
                 link: None,
                 preferred_review: None,
@@ -451,8 +466,9 @@ impl Manager {
             let p = panel.as_mut().unwrap();
             p.actions.clear();
             p.link = link;
+            p.home = home;
             p.preferred_review = preferred_review;
-            p.page = LibraryPage::Live;
+            p.page = page;
             p.more = false;
             p.scroll.setFrame(frame);
             p.scroll.setHidden(false);
@@ -460,7 +476,7 @@ impl Manager {
             p.content.scrollPoint(NSPoint::new(0.0, 0.0));
         }
         self.bump_activity_epoch();
-        window.setTitle(&ns("DeskVM — Agent workspaces"));
+        window.setTitle(&ns("DeskVM — Workspaces"));
         window.makeFirstResponder(None);
         window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(mtm).activate();
@@ -478,6 +494,7 @@ impl Manager {
                 return;
             }
             p.page = page;
+            p.home = None;
             p.actions.clear();
             p.more = false;
             p.signature.clear();
@@ -485,6 +502,7 @@ impl Manager {
         }
         self.bump_activity_epoch();
         self.refresh_activity();
+        self.refresh_navigation();
         self.refresh_workspace_switcher();
     }
 
@@ -610,12 +628,8 @@ impl Manager {
                 });
             self.workspace_button(
                 p,
-                if history {
-                    "‹  History"
-                } else {
-                    "‹  All workspaces"
-                },
-                if history { "back_history" } else { "back_live" },
+                if p.home.is_some() { "‹  Workspaces" } else if history { "‹  History" } else { "‹  Activity" },
+                if p.home.is_some() { "back_home" } else if history { "back_history" } else { "back_live" },
                 "",
                 0,
                 22.0,
@@ -626,7 +640,7 @@ impl Manager {
         }
         self.workspace_label(
             p,
-            "Agent workspaces",
+            if p.page==LibraryPage::Connections {"Connections"} else {"Activity"},
             27.0,
             true,
             false,
@@ -642,7 +656,7 @@ impl Manager {
                 let c = calls.iter().filter(|c| c.finished.is_none()).count();
                 let mut parts = vec![format!(
                     "{n} open {}",
-                    if n == 1 { "workspace" } else { "workspaces" }
+                    if n == 1 { "run" } else { "runs" }
                 )];
                 if a > 0 {
                     parts.push(format!(
@@ -659,10 +673,14 @@ impl Manager {
                 parts.join("  ·  ")
             }
             LibraryPage::History => "Recent ended workspaces and one-off jobs.".into(),
-            _ => "Manage which harnesses can use this Mac and what their VMs can access.".into(),
+            _ => "Manage agent access and VM limits.".into(),
         };
         self.workspace_label(p, &sub, 13.0, false, true, 27.0, 62.0, w - 54.0, 22.0);
-        let labels = ["Live", "History", "Connections"].map(ns);
+        if p.page == LibraryPage::Connections {
+            self.workspace_rule(p,w,100.0);
+            return 118.0;
+        }
+        let labels = ["Live", "History"].map(ns);
         let nav = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &NSArray::from_retained_slice(&labels),
@@ -674,10 +692,9 @@ impl Manager {
         };
         nav.setSelectedSegment(match p.page {
             LibraryPage::History => 1,
-            LibraryPage::Connections => 2,
             _ => 0,
         });
-        nav.setFrame(rect(24.0, 98.0, 326.0, 30.0));
+        nav.setFrame(rect(24.0, 98.0, 217.0, 30.0));
         p.content.addSubview(&nav);
         if p.page == LibraryPage::History {
             self.workspace_button(
@@ -727,7 +744,7 @@ impl Manager {
                 let heading = [
                     "Needs attention",
                     "In your control",
-                    "Open workspaces",
+                    "Active runs",
                     "Parked",
                     "Recent workspaces",
                 ][group as usize];

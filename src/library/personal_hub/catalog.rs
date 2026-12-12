@@ -11,7 +11,8 @@ impl Screen<'_> {
                 Action::Browser,
             ),
             ("New Terminal…", "Persistent Linux shell", Action::Terminal),
-            ("New Service Check…", "One enrolled service", Action::Check),
+            ("Agent project…", "Review a project copy and access", Action::Project),
+            ("Service Check…", "One enrolled service", Action::Check),
             (
                 "Browse Profiles…",
                 "Saved configurations",
@@ -33,24 +34,11 @@ impl Manager {
     pub(super) fn new_workspace(&self) {
         let mut s = Screen::new(self, "New workspace", "");
         s.button(646., 15., 162., "Workspaces", Action::List(0));
-        s.text(24., 75., 500., "Personal", 16., true, false);
-        s.starters(110.);
-        s.text(24., 399., 500., "Agent", 16., true, false);
-        s.line(433.);
-        s.button(20., 451., 192., "Agent Workspaces…", Action::AgentProjects);
-        s.text(
-            233.,
-            455.,
-            550.,
-            "Isolated project copies and connections",
-            14.,
-            false,
-            true,
-        );
+        s.starters(78.);
         s.commit(None);
     }
 
-    pub(super) fn catalog(&self, start: usize) -> Result<(), String> {
+    pub(in crate::library) fn catalog(&self, start: usize) -> Result<(), String> {
         let rows = profiles::list()?;
         let start = if start < rows.len() { start } else { 0 };
         let mut s = Screen::new(
@@ -58,6 +46,7 @@ impl Manager {
             "Workspace profiles",
             "Profiles share settings only. Sign-ins and access stay separate.",
         );
+        s.section = 1;
         s.button(640., 14., 168., "Workspaces", Action::List(0));
         s.primary(19., 81., 146., "Import Profile…", Action::Import);
         s.button(
@@ -75,7 +64,7 @@ impl Manager {
             Action::NewProfile("terminal"),
         );
         s.button(482., 81., 145., "New Check…", Action::NewProfile("check"));
-        s.button(637., 81., 171., "Agent Workspaces…", Action::AgentProjects);
+        s.button(637., 81., 171., "Agent setups…", Action::Connections);
         if rows.is_empty() {
             s.line(129.);
             s.text(24., 212., 696., "No saved profiles", 19., true, false);
@@ -244,6 +233,7 @@ impl Manager {
                 }
             ),
         );
+        s.section = 1;
         s.button(658., 13., 149., "All Profiles", Action::Catalog(0));
         s.line(80.);
         let g = t.guidance.as_ref();

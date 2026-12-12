@@ -6,6 +6,7 @@ A person should be able to ask for a result in an existing agent workflow. The f
 
 | Task | Mac control | Owner CLI | Agent |
 | --- | --- | --- | --- |
+| Find a workspace | Workspaces → Needs attention or Running → View | `personal manage` or `api personal manage` opens the combined owner view. `personal list` keeps its original scope | Use `workspace_status` on the current run only. Viewing gives no lease |
 | Install a release image | VMs → Install Debian Image… | `debian-image list` and `debian-image import FILE`, also via `api` | Hand off to the owner. No image path or account is accepted by MCP |
 | Copy several commits | Connect a harness → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
 | [Direct access](DIRECT.md) | Resources… → Add Direct… | `workspace template preview` and `pair` | `workspace_profile` and `execute_in_workspace`. Warn about credential exposure, leave approval to the owner |
@@ -17,7 +18,7 @@ The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model 
 ## Before editing
 
 1. Read [AGENTS.md](../AGENTS.md), the owner decisions and the current claims. Identify one user task and who may perform each action.
-2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Agent workspaces → Connections → Feature guide…**.
+2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Library → Connections → Feature guide…**.
 3. Identify the implementation used by the native control, CLI, API or MCP operation and skill or plugin. Use one policy, the same identity checks, defaults, irreversible-action warnings, outcome and error semantics.
 4. Define the success case and the refusal case before implementation. If a person owns the decision, name the handoff and the information the agent may safely receive. A feature with no usable route on one surface remains open.
 

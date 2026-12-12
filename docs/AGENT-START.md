@@ -2,13 +2,15 @@
 
 **Choose a workspace.** Start empty, try the sample project or review files to copy. An existing paired connection can offer read-only profile discovery with purpose and stop conditions. A [personal workspace](WORKSPACE-PROFILES.md) remains separate. Only its owner controls login and access decisions.
 
+On the Mac, **Workspaces** combines apps and agent runs. Select **Needs attention** and then **View** to inspect a request. Only a separate control action changes who can act. The person can select **Activity** for live requests and history. An agent works with the exact run and lease returned in its own chat.
+
 ## Before the first guest
 
 If GitHub requires sign-in, [install the pinned images](DEBIAN-IMAGES.md) from the Mac menu first. Choose **base** for commands, reviewed commits and Development, or **desktop** for Firefox and the built-in demo. No token belongs in a prompt.
 
 ## One-time host connection
 
-Open DeskVM in Applications. On a standard first launch DeskVM offers the coding agents it detects. Choose **Add to Codex** or **Add to Claude Code**. Later, use **Agent workspaces → Connections → Set up agents…**. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.
+Open DeskVM in Applications. On a standard first launch DeskVM offers the coding agents it detects. Choose **Add to Codex** or **Add to Claude Code**. Later, use **Library → Connections → Set up agents…**. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.
 
 Ask for a short Linux command, an offline project or the built-in handoff demo. For example, “Start the DeskVM handoff demo. Ask me to choose a word in Firefox. Let me open Firefox first and wait until I return control.”
 

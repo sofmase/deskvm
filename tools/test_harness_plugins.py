@@ -109,7 +109,9 @@ class Plugins(unittest.TestCase):
 
     def test_exact_activity_link(self):
         for content in (False, True):
-            self.assertIn(URL, self.feedback("ask_workspace_human", ASK, WAITING, content=content))
+            feedback = self.feedback("ask_workspace_human", ASK, WAITING, content=content)
+            self.assertIn(URL, feedback)
+            self.assertIn("does not transfer control", feedback)
         for url in (URL + "?take=true", URL + "\n", URL[:-1] + "9", "https://example.org/"):
             self.assertFalse(self.feedback("ask_workspace_human", ASK, {**WAITING, "activity_url": url}))
         self.assertFalse(self.feedback("ask_workspace_human", ASK, WAITING, error=True))

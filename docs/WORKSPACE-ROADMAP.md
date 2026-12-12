@@ -6,6 +6,8 @@ For first use with restricted downloads, follow [Install the Debian images](DEBI
 
 **Current delivery**
 
+**One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Activity** for run history or **Connections** to review access. See [the Mac guide](GUIDE.md).
+
 See the [delivery board](../WORK.md) for scope and acceptance. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered substitution](BROKERED-DESIGN.md) is a design. Managed assignment remains deferred.
 
 ## The delivery order
@@ -37,7 +39,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 2 · Reusable profiles
 
-**Try it.** Choose **Manage Workspaces… → Details… → Export Profile…**. Open the file with **Profiles… → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
+**Try it.** Choose **Manage Workspaces… → Details… → Export Profile…**. Open the file with **Profiles → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 
@@ -45,13 +47,13 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 **Pilot gate.** Have a second team import a setup without editing code. Record time to first usable window, support requests, stale versions and exceptions. If a shared file and existing endpoint tools solve the rollout problem, keep that workflow.
 
-**Develop a feature.** Ask an agent to update the API and dashboard. Review both committed folders once. Run local tests offline. For a paired job, request a pinned package only at the installation step and a development metric only if diagnostics require it. Review the patch before releasing the VM. [Development guide](DEVELOPMENT.md)
+**Develop a feature.** Ask an agent to update the API and dashboard. Review both committed folders once. Run local tests offline. For a paired job, configure a [Direct binding](DIRECT.md) once. Run the reviewed installation command normally. Fetch a development metric only when diagnostics require it. Review the patch before releasing the VM. [Development guide](DEVELOPMENT.md)
 
 ## 3 · Shared access
 
 **Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. For an [exact tool command](TOOL-ACCESS.md), a Mac owner can preauthorize the listed reads or decide on first use. Direct file requests require approval. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
 
-**Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Details… → Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
+**Try it.** Choose **Service Check…** from the first launch or **New Workspace…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Details… → Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
 **Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
 

@@ -23,7 +23,7 @@ If automatic Debian download is unavailable, use **VMs → Install Debian Image�
 
 ## Start from DeskVM
 
-With DeskVM in Applications, choose **Agent workspaces → Connections → Set up agents…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.
+With DeskVM in Applications, choose **Library → Connections → Set up agents…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.
 
 ## Alternative installation from a checkout or the extracted package
 
@@ -76,7 +76,7 @@ python3 -m venv "$HOME/.venvs/deskvm-mcp"
 "$HOME/.venvs/deskvm-mcp/bin/python" -m pip install 'mcp==1.30.0'
 ```
 
-1. In DeskVM, open **Agent workspaces → Connections → Connect a harness…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
+1. In DeskVM, open **Library → Connections → Connect a harness…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
 2. In the terminal, supply the project and absolute client key path from that connection. Replace the example chat reference with a unique opaque value. Use `codex` in place of `claude` for Codex.
 
 ```sh
@@ -89,7 +89,7 @@ python3 -m venv "$HOME/.venvs/deskvm-mcp"
 
 > Acquire one DeskVM workspace. When it is ready, ask me whether to use a compact or spacious layout. Show me the activity link and wait. After I return control, check my matching decision, report it and run pwd in that same guest if I agreed. Leave the workspace open for review.
 
-4. Follow the link or select the matching chat and run under **Agent workspaces**. Choose **Take control**, inspect the guest and **Return** with a note. Tell the agent to check the decision in the same chat. You can also decline. When finished, review and export any wanted changes before ending your test run.
+4. Follow the link or select the matching chat and run under **Workspaces → View**. Choose **Take control**, inspect the guest and **Return** with a note. Tell the agent to check the decision in the same chat. You can also decline. When finished, review and export any wanted changes before ending your test run.
 
 Use one connection configuration per conversation. The launcher passes the reference you choose. It cannot infer which other chats belong to you. To resume, repeat the original command with the same reference and append `--resume SESSION_UUID` using the original host session UUID. A new chat needs a different reference. Avoid sharing one static reference across several chats. Keep key files outside the repository. Never paste their contents into a prompt.
 

@@ -33,7 +33,7 @@ test('show the exact run on both surfaces, then clear the banner on decline', as
   }
   await $.tool.call(check)
   await $.tool.call(ask) // replayed old response must not resurrect the prompt
-  expect(messages).toEqual(['Review in DeskVM  ' + url, 'DeskVM request declined'])
+  expect(messages).toEqual(['Review in DeskVM  ' + url + ' · Viewing keeps control unchanged', 'DeskVM request declined'])
   const text = (await $.command.run(status)).text
   expect(text).toContain('declined')
   expect(text).not.toContain('PRIVATE')

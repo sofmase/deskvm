@@ -39,7 +39,7 @@ export function register(on) {
     runs.set(notice.run, notice)
     if (runs.size > 16) runs.delete(runs.keys().next().value)
     $.ui.invalidate('ui.render')
-    $.ui.log(notice.message)
+    $.ui.log(notice.message + (notice.waiting ? " · Viewing keeps control unchanged" : ""))
     return reply
   })
 

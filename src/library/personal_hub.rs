@@ -1,10 +1,12 @@
-//! Personal Workspaces is deliberately separate from Activity and its agent commands.
+//! One Library view. Personal actions and agent decisions stay separate.
 //! No decision selector is exported on the manager socket. The window keeps no credentials.
 use super::*;
 use crate::apps::mac_apps;
 use crate::personal::{self, Template};
 use crate::personal_access::console::{Item, Job, Page, Session, View};
 mod catalog;
+pub(super) mod home;
+use home::{Filter, Snapshot};
 mod forms;
 mod vault_ui;
 use forms::*;
@@ -24,7 +26,12 @@ enum Action {
     Terminal,
     Check,
     Import,
-    AgentProjects,
+    Filter(Filter),
+    Run(String, String),
+    History,
+    Activity,
+    Project,
+    Connections,
     New,
     Catalog(usize),
     AddToCatalog(String),
@@ -66,12 +73,15 @@ impl Action {
 }
 type ButtonAction = (Retained<NSButton>, Action, Option<String>);
 struct Hub {
-    window: Retained<NSWindow>,
+    scroll: Retained<NSScrollView>,
+    frames: Vec<NSRect>,
+    filter: Filter,
+    section: isize,
     actions: Vec<ButtonAction>,
     // A click for a prior page or an old reply must never act on the row now at its index.
     generation: u64,
     list: Option<usize>,
-    states: Vec<(String, String, String)>,
+    states: Snapshot,
 }
 thread_local! { static HUB:RefCell<Option<Hub>>=const{RefCell::new(None)}; }
 
@@ -79,6 +89,7 @@ struct Screen<'a> {
     m: &'a Manager,
     body: Retained<FlippedView>,
     buttons: Vec<ButtonAction>,
+    section: isize,
 }
 impl<'a> Screen<'a> {
     fn new(m: &'a Manager, title: &str, detail: &str) -> Self {
@@ -86,6 +97,7 @@ impl<'a> Screen<'a> {
             m,
             body: flipped(m.mtm(), rect(0., 0., W, H)),
             buttons: vec![],
+            section: 0,
         };
         s.text(24., 16., 596., title, 23., true, false);
         if !detail.is_empty() {
@@ -130,15 +142,26 @@ impl<'a> Screen<'a> {
         self.buttons.push((b, action, identity));
     }
     fn commit(self, list: Option<usize>) -> u64 {
-        HUB.with(|cell| {
+        let generation=HUB.with(|cell| {
             let mut slot = cell.borrow_mut();
             let hub = slot.as_mut().unwrap();
             hub.generation = hub.generation.wrapping_add(1);
             hub.list = list;
+            hub.section = self.section;
             hub.actions = self.buttons;
-            hub.window.setContentView(Some(&self.body));
+            if hub.scroll.isHidden() {
+                hub.actions.clear();
+                hub.list = None;
+                return hub.generation;
+            }
+            hub.frames = self.body.subviews().iter().map(|v| v.frame()).collect();
+            hub.scroll.setDocumentView(Some(&self.body));
+            hub.fit();
+            self.body.scrollPoint(NSPoint::new(0., 0.));
             hub.generation
-        })
+        });
+        self.m.refresh_navigation();
+        generation
     }
     fn page(&mut self, offset: usize, more: bool, select: impl Fn(usize) -> Action) {
         if offset > 0 {
@@ -150,165 +173,6 @@ impl<'a> Screen<'a> {
     }
 }
 impl Manager {
-    pub(crate) fn show_personal_hub(&self) {
-        let mtm = self.mtm();
-        let win = HUB.with(|cell| {
-            cell.borrow_mut()
-                .get_or_insert_with(|| {
-                    let w = unsafe {
-                        NSWindow::initWithContentRect_styleMask_backing_defer(
-                            NSWindow::alloc(mtm),
-                            rect(0., 0., W, H),
-                            NSWindowStyleMask::Titled
-                                | NSWindowStyleMask::Closable
-                                | NSWindowStyleMask::Miniaturizable,
-                            NSBackingStoreType::Buffered,
-                            false,
-                        )
-                    };
-                    unsafe { w.setReleasedWhenClosed(false) };
-                    w.setTitle(&ns("DeskVM Workspaces"));
-                    w.center();
-                    Hub {
-                        window: w,
-                        actions: vec![],
-                        generation: 0,
-                        list: None,
-                        states: vec![],
-                    }
-                })
-                .window
-                .clone()
-        });
-        self.personal_list(0);
-        if win.isMiniaturized() {
-            win.deminiaturize(None)
-        }
-        win.makeKeyAndOrderFront(None);
-        NSApplication::sharedApplication(mtm).activate();
-    }
-    pub(crate) fn refresh_personal_hub(&self) {
-        if let Some(page) = HUB.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|h| h.window.isVisible())
-                .and_then(|h| h.list)
-        }) {
-            let states = self.visible_states(page);
-            if HUB.with(|c| c.borrow().as_ref().is_some_and(|h| h.states != states)) {
-                self.personal_list(page)
-            }
-        }
-    }
-    fn visible_states(&self, start: usize) -> Vec<(String, String, String)> {
-        list_vms()
-            .into_iter()
-            .filter_map(|vm| Some((vm.clone(), personal::instance(&vm).ok()?)))
-            .skip(start)
-            .take(PAGE + 1)
-            .map(|(vm, id)| {
-                let state = self.vm_state(&vm);
-                (vm, id, state)
-            })
-            .collect()
-    }
-    fn personal_list(&self, start: usize) {
-        let rows: Vec<_> = list_vms()
-            .into_iter()
-            .filter_map(|vm| Some((vm.clone(), personal::get(&vm).ok()?)))
-            .collect();
-        let offset = if start >= rows.len() { 0 } else { start };
-        let mut s = Screen::new(self, "Workspaces", "");
-        s.primary(634., 13., 174., "New Workspace…", Action::New);
-        s.button(19., 60., 126., "Profiles…", Action::Catalog(0));
-        s.button(150., 60., 118., "Vaults…", Action::Vaults(None));
-        s.button(273., 60., 180., "Agent Workspaces…", Action::AgentProjects);
-        if rows.is_empty() {
-            s.line(108.);
-            s.text(
-                26.,
-                144.,
-                600.,
-                "Create your first workspace",
-                19.,
-                true,
-                false,
-            );
-            s.starters(200.);
-        } else {
-            s.button(696., 60., 112., "Refresh", Action::List(offset));
-            for (x, name) in [
-                (24., "Name"),
-                (234., "Type"),
-                (366., "Status"),
-                (594., "Actions"),
-            ] {
-                s.text(x, 105., 128., name, 12., true, true);
-            }
-        }
-        for (i, (vm, t)) in rows.iter().skip(offset).take(PAGE).enumerate() {
-            let y = 132. + i as f64 * 59.;
-            s.line(y);
-            let title = mac_apps::personal_label(vm, t);
-            s.text(24., y + 16., 198., &title, 14., true, false);
-            s.text(234., y + 17., 126., t.kind(), 13., false, false);
-            s.text(366., y + 17., 99., &self.vm_state(vm), 13., false, true);
-            if !t.current_image() {
-                s.text(24., y + 36., 198., "Older image", 11., false, true);
-            }
-            if t.is_vault() {
-                s.button(474., y + 13., 126., "Vaults…", Action::Vaults(None));
-                s.button(
-                    605.,
-                    y + 13.,
-                    203.,
-                    "Find or Repair Shortcut",
-                    Action::Shortcut(vm.clone()),
-                );
-                continue;
-            }
-            if t.binding().is_some() {
-                s.button(
-                    471.,
-                    y + 13.,
-                    122.,
-                    "Requests…",
-                    Action::Connect(vm.clone()),
-                );
-            } else if t.id() == "foot" || !t.site().is_empty() {
-                s.button(
-                    471.,
-                    y + 13.,
-                    122.,
-                    "Use Secret…",
-                    Action::Vaults(Some(vm.clone())),
-                );
-            }
-            s.button(594., y + 13., 100., "Details…", Action::Setup(vm.clone()));
-            s.button(700., y + 13., 108., "Open", Action::Open(vm.clone()));
-        }
-        s.line(494.);
-        if !rows.is_empty() {
-            s.text(
-                24.,
-                511.,
-                540.,
-                &format!(
-                    "{}–{} of {}   ·   Personal",
-                    offset + 1,
-                    (offset + PAGE).min(rows.len()),
-                    rows.len()
-                ),
-                12.,
-                false,
-                true,
-            );
-        }
-        s.page(offset, rows.len() > offset + PAGE, Action::List);
-        s.commit(Some(offset));
-        let states = self.visible_states(offset);
-        HUB.with(|c| c.borrow_mut().as_mut().unwrap().states = states);
-    }
     fn setup(&self, vm: &str, t: &Template) {
         let mut s = Screen::new(
             self,
@@ -364,7 +228,7 @@ impl Manager {
             154.,
             200.,
             175.,
-            "Find or Repair Shortcut",
+            "Mac Shortcut…",
             Action::Shortcut(vm.into()),
         );
         s.button(332., 200., 146., "Export Profile…", Action::Save(vm.into()));
@@ -431,14 +295,30 @@ impl Manager {
             return;
         }
         s.text(24., 432., 776., "Use a trusted Mac", 15., true, false);
-        s.text(24.,459.,776.,"The Mac administers this VM. Sign out at the website to end a login. Closing a window can leave it active.",13.,false,true);
-        s.text(24.,489.,776.,"An exported profile shares setup only. Review hostnames and internal identifiers before sending it.",13.,false,true);
+        s.text(
+            24.,
+            459.,
+            776.,
+            "The Mac manages this VM. Closing the window can leave you signed in.",
+            13.,
+            false,
+            true,
+        );
+        s.text(
+            24.,
+            489.,
+            776.,
+            "Check hostnames and internal IDs before sharing a profile.",
+            13.,
+            false,
+            true,
+        );
         s.commit(None);
     }
     pub(super) fn act_personal(&self, sender: &NSButton) {
         let action = HUB.with(|c| {
             let hub = c.borrow();
-            let h = hub.as_ref()?;
+            let h = hub.as_ref().filter(|h| h.visible())?;
             h.actions
                 .iter()
                 .find(|(b, _, _)| std::ptr::eq(&**b, sender))
@@ -477,13 +357,22 @@ impl Manager {
                 }
             }
             Action::New => self.new_workspace(),
-            Action::AgentProjects => {
-                HUB.with(|c| {
-                    if let Some(h) = c.borrow().as_ref() {
-                        h.window.orderOut(None)
-                    }
-                });
-                self.show_activity();
+            Action::Filter(filter) => self.select_filter(filter),
+            Action::Activity => self.show_activity(),
+            Action::Project => {
+                self.open_agent_section(LibraryPage::Connections);
+                self.connect_workspace();
+            }
+            Action::Connections => self.open_agent_section(LibraryPage::Connections),
+            Action::History => self.open_agent_section(LibraryPage::History),
+            Action::Run(id, run) => {
+                let valid = sessions::workspace_shortcuts()
+                    .is_ok_and(|rows| rows.iter().any(|s| s.session == id && s.run == run));
+                if !valid {
+                    self.personal_list(0);
+                    return Ok(());
+                }
+                self.open_agent_section(LibraryPage::Detail(id));
             }
             Action::Catalog(n) => self.catalog(n)?,
             Action::AddToCatalog(vm) => self.offer_profile(personal::get(&vm)?)?,
@@ -886,6 +775,6 @@ fn visible(generation: u64) -> bool {
     HUB.with(|c| {
         c.borrow()
             .as_ref()
-            .is_some_and(|h| h.generation == generation && h.window.isVisible())
+            .is_some_and(|h| h.generation == generation && h.visible())
     })
 }

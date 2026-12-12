@@ -28,6 +28,7 @@ impl ActivityActions {
 struct ActivityWindow {
     scroll: Retained<NSScrollView>,
     page: LibraryPage,
+    home: Option<(personal_hub::home::Filter, usize)>,
     more: bool,
     content: Retained<FlippedView>,
     actions: ActivityActions,
@@ -214,12 +215,12 @@ impl Manager {
             if let Some(err)=&error { text(err,13.0,false,true,28.0,y,w-56.0); y+=38.0; }
             let setup=self.workspace_button(panel,"Set up agents…","agent_setup","",0,24.0,y,145.0);
             setup.setEnabled(!self.ivars().pairing.get());
-            self.workspace_button(panel,"Feature guide…","feature_guide","",0,177.0,y,145.0);
-            y+=38.0;
+            let action=self.workspace_button(panel,"Connect a harness…","connect","",0,177.0,y,169.0);
+            action.setEnabled(!self.ivars().pairing.get());
+            self.workspace_button(panel,"Feature guide…","feature_guide","",0,354.0,y,145.0);
+            y+=36.0;
             text("Project access requires review.", 12.0, false, true, 28.0, y, w-56.0);
             y+=34.0;
-            let action=self.workspace_button(panel,"Connect a harness…","connect","",0,24.0,y,169.0);
-            action.setEnabled(!self.ivars().pairing.get()); y+=47.0;
         }
         if !connections.is_empty() {
             text("Connected harnesses", 17.0, true, false, 20.0, y, w - 40.0);
@@ -973,6 +974,14 @@ impl Manager {
                 return;
             }
             "open_detail" => { self.navigate_workspaces(LibraryPage::Detail(session)); return; }
+            "back_home" => {
+                let home = self.ivars().activity.borrow().as_ref()
+                    .filter(|p| p.visible() && p.link.is_none()).and_then(|p| p.home);
+                if let Some((filter, offset)) = home {
+                    self.restore_home(filter, offset);
+                }
+                return;
+            }
             "back_live" => { self.show_activity(); return; }
             "back_history" => { self.navigate_workspaces(LibraryPage::History); return; }
             "open_connections" => { self.navigate_workspaces(LibraryPage::Connections); return; }
@@ -1187,7 +1196,7 @@ impl Manager {
                     return;
                 };
                 let message = format!(
-                    "End this agent’s access permanently. You keep the same VM, including its running apps, until {}. Reopen it in Agent workspaces. Save a patch before deletion. Revoking the connection still ends the workspace.",
+                    "End this agent’s access permanently. You keep the same VM, including its running apps, until {}. Reopen it in Workspaces. Save a patch before deletion. Revoking the connection still ends the workspace.",
                     result_time(&serde_json::json!(s.expires))
                 );
                 if !self.confirm(

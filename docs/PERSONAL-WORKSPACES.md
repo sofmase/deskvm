@@ -17,15 +17,17 @@ For a first walkthrough, use a blank page and synthetic data. A company can requ
 
 ## Manage personal workspaces
 
-Choose **Workspaces…** in the Library or **Manage Workspaces…** in the status menu. With DeskVM already running, `deskvm personal manage` opens the same window. `deskvm personal list` lists personal workspaces as JSON, including the VM name, revision, template digest and image status. Ordinary VMs and agent runs stay in their existing views.
+Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. With DeskVM running, `deskvm personal manage` opens the same view. **Running** includes running apps and ready runs. **Needs attention** shows waiting runs. **Open** launches a dedicated app. **View** inspects a run without changing control. For an ordinary VM, choose **Virtual machines**.
 
-- **New Workspace…** offers a browser, terminal, service check, agent project or saved profile. **Profiles…** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
-- **Details…** shows the original settings. Choose **Find or Repair Shortcut**, **Save to Profiles** or **Export Profile…**. A saved definition contains no disk or sign-in.
+`deskvm personal list` still lists only personal workspaces as JSON, including the VM name, revision, template digest and image status. The Library combines owner views locally. A connected agent cannot enumerate personal workspaces through MCP.
+
+- The first launch offers a browser, terminal, service check, agent project or saved profile. Choose **New Workspace…** to add another. **Profiles** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
+- **Details…** shows the original settings. Choose **Mac Shortcut…** to find or repair the shortcut, **Save to Profiles** or **Export Profile…**. A saved definition contains no disk or sign-in.
 - A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details… → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login
 
-**Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults…** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
+**Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
 
 ## Reuse a setup
 

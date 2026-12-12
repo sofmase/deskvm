@@ -28,6 +28,18 @@ def check(lib):
         return target["tag"]
     def link(url):
         lib.cli("open-workspace",url).check_returncode()
+    def home():
+        lib.cli("personal","manage").check_returncode()
+        return until(ui,lambda s:s["page"]=="home" and s["sidebar_visible"])
+    def shortcuts(s):
+        return [v["id"] for v in s["workspace_shortcuts"]]
+    assert not shortcuts(home())
+    assert not rpc("activity")
+    ui("section",index=2)
+    assert ui()["page"]=="connections"
+    ui("section",index=0)
+    assert ui()["page"]=="live"
+    home()
     key,_=lib.pair("Receipt harness")
     def make(chat):
         s=lib.rpc(key,"acquire",project="project-a",conversation=chat,request_id=chat,ttl_seconds=300,profile="offline")
@@ -36,6 +48,36 @@ def check(lib):
         return scope,lib.rpc(key,"activity_link",**scope)["url"]
     a,la=make("receipt-a"); b,lb=make("receipt-b")
     ask=lib.rpc(key,"ask",**b,version=1,operation="pick",question="Question only for receipt B")
+    # The home must not request control, even if a question is pending.
+    ids = [f"{entry['session']}/{entry['run']}" for entry in (b, a)]
+    assert shortcuts(home())==ids
+    ui("switch_shortcut",**a,hold=True)
+    ui("home_filter",index=1)
+    assert shortcuts(ui())==ids[:1]
+    ui("deliver_shortcut")
+    assert ui()["page"]=="home"
+    ui("home_filter",index=2)
+    assert shortcuts(ui())==ids
+    ui("home_filter",index=1)
+    assert shortcuts(ui())==ids[:1]
+    ui("switch_shortcut",**b)
+    detail=until(ui,lambda s:s["selected_workspace"]==b["session"])
+    assert "Question only for receipt B" in visible(detail)
+    assert lib.rpc(key,"reconnect",**a)["workspace"]["owner"]=="agent"
+    before = lib.rpc(key,"reconnect",**b)["workspace"]
+    assert before["version"]==ask["version"] and before["owner"]=="waiting"
+    click("back_home","")
+    restored=until(ui,lambda s:s["page"]=="home")
+    assert shortcuts(restored)==ids[:1] and not restored["activity_text"]
+    ui("home_filter",index=0)
+    ui("switch_shortcut",**a,hold=True)
+    link(lb)
+    until(ui,lambda s:s["scoped"])
+    ui("deliver_shortcut")
+    assert ui()["scoped"] and not shortcuts(ui()) and "receipt-a" not in visible(ui())
+    denied=json.loads(lib.cli("workspace-ui",json.dumps({"action":"home_filter","index":0})).stdout)
+    assert not denied["ok"] and ui()["scoped"]
+    print("PASS: native unified home, stable identity, filter, scoped link, stale clicks and unchanged control")
     lib.cli("activity").check_returncode()
     live=until(ui,lambda s:"Question only for receipt B" in visible(s))
     rows=[x for x in live["actions"] if x["action"]=="open_detail"]
@@ -80,6 +122,8 @@ def check(lib):
     for _ in range(20):
         v=ui();assert v["modal"] is None and not v["sidebar_visible"] and "receipt-a" not in visible(v)
         time.sleep(.15)
+    assert not shortcuts(home())
+    assert not ui()["activity_text"]
     print("PASS: attention order, actual sections, retired tags, warm scoped link during an in-flight command, suppressed foreign result, ended-link privacy, History and Connections")
 
 if __name__=="__main__":

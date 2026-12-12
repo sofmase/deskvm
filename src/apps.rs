@@ -1531,7 +1531,6 @@ enum Action {
     Stop(String),
     Show(String),
     Library,
-    WorkspaceActivity,
     Suspend(String),
     Restart(String),
     ForceStop(String),
@@ -1759,7 +1758,6 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
                 msg_send![&*app, performSelector: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64]
             };
         }
-        Action::WorkspaceActivity => MANAGER.with(|m| {if let Some(m)=m.get(){m.show_activity();}}),
         Action::Library => {
             MANAGER.with(|m| {
                 if let Some(m) = m.get() {
@@ -1807,7 +1805,7 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
-        self.item(menu, "My Workspaces…", Some(Action::PersonalHub));
+        self.item(menu, "Workspaces…", Some(Action::PersonalHub));
         let quick = self.item(menu, "Quick Launch", None);
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
@@ -2046,7 +2044,6 @@ impl AppsMenu {
             controls.setSubmenu(Some(&sub));
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        self.item(menu,"Agent workspaces…",Some(Action::WorkspaceActivity));
         self.item(menu, "Open Library", Some(Action::Library));
         let quit = self.item(menu, "Quit DeskVM", Some(Action::Quit));
         quit.setKeyEquivalent(&ns("q"));

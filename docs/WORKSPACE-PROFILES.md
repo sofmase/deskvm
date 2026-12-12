@@ -4,8 +4,8 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 
 | Start here | What you can give someone | What stays separate |
 | --- | --- | --- |
-| [My Workspaces](PERSONAL-WORKSPACES.md) | A reviewed browser, terminal or service check setup | Sign-in, disk, SSH enrollment, vault record and current session |
-| [Agent workspaces](AGENT-START.md) | A fresh offline environment or an approved copy of project files | The chat app, its credentials and its other tools remain on the Mac |
+| [Workspaces](PERSONAL-WORKSPACES.md) | A reviewed browser, terminal or service check setup | Sign-in, disk, SSH enrollment, vault record and current session |
+| [Project copies](AGENT-START.md) | A fresh offline environment or an approved copy of project files | The chat app, its credentials and its other tools remain on the Mac |
 | [Project templates](WORKSPACE-TEMPLATES.md) | A reviewed baseline and a bounded access profile for a paired project | An individual pairing and a lease for each run |
 | [Development](DEVELOPMENT.md) | A reviewed set of repositories and optional access to named build inputs or metrics | Each network read needs a new grant. Provider access lives on the operator service |
 | [Personal vault](PERSONAL-VAULTS.md) | A person can confirm delivery of one login in a dedicated VM | The destination can see or save the value. The Mac administers both VMs |
@@ -13,13 +13,13 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 
 ## I want a private browser
 
-Use **Library → Workspaces… → New Workspace… → New Browser…** for a single app. For reuse, go to **Profiles… → New Browser…**. Name it *Admin Browser*. Add a starting host if useful. You can describe the purpose, when to use it and when to stop. Leave all three blank to omit guidance.
+In **Workspaces**, choose **New Browser…** on first launch or **New Workspace… → New Browser…** for a single app. For reuse, go to **Profiles → New Browser…**. Name it *Admin Browser*. Add a starting host if useful. You can describe the purpose, when to use it and when to stop. Leave all three blank to omit guidance.
 
 Review the host, app, disk and network settings. **Save Profile** stores a local definition only. **Save & Create** also creates a fresh workspace. The shortcut opens that workspace again. Sign out at the website when finished. If the same account has elevated privileges in the daily browser, those privileges still apply. Separate identities or provider-side controls determine effective roles.
 
 ## I want to give a colleague the same setup
 
-Choose **Details… → Save to Profiles** to reuse an existing setup, or **Export Profile…** to share the file. Inspect names, destinations, aliases and guidance for internal information first. In **Profiles… → Import Profile…**, the recipient reviews the file. Check the digest over a trusted channel. A matching hash confirms the content, not the author's identity. Each person gets a fresh disk and signs in separately. A check needs its own enrollment.
+Choose **Details… → Save to Profiles** to reuse an existing setup, or **Export Profile…** to share the file. Inspect names, destinations, aliases and guidance for internal information first. In **Profiles → Import Profile…**, the recipient reviews the file. Check the digest over a trusted channel. A matching hash confirms the content, not the author's identity. Each person gets a fresh disk and signs in separately. A check needs its own enrollment.
 
 For an agent-assisted setup, ask “Draft an Admin Browser profile for admin.example.org. Show the review and stop before saving.” Use an explicitly authorized local CLI or the personal UI. A chat connected solely to the starter MCP server can explain the route but cannot read the personal catalog or create a privileged app.
 

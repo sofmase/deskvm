@@ -23,7 +23,7 @@ The demo creates a temporary database and uses a synthetic record. Maya has dire
 
 ### Prepare the files in the Mac app
 
-1. Open **Manage Workspaces… → New Workspace… → New Service Check…**. Name the terminal, enter the approved guest SSH alias and a share name, then review the template. A template carries no SSH key or grant.
+1. Open **Manage Workspaces…**. Choose **Service Check…** on first launch or under **New Workspace…**. Name the terminal, enter the approved guest SSH alias and a share name, then review the template. A template carries no SSH key or grant.
 2. Choose **Create & Open**. In **Details…**, choose **Export Profile…** for recipients. **Draft Access Policy…** creates a different file for the service operator. The draft contains the template digest, one record ID, the exact endpoint and named grants. Supply only identifiers. Never type a vault token or password into these fields.
 3. For a rehearsal, keep `fixture`, `monitor-v1` and `fixture://health`. Enter a distinct owner and person. An optional agent has a separate identity and requires approval in this draft. Choose `direct` or `approval` for the person. The first policy version is 1. Increase it on every publication, independently of the template revision. A draft lasts 24 hours and its requests last at most five minutes.
 4. Send the policy privately to the operator for validation and publication. Send the template to each recipient for review. Enroll the SSH keys separately as described below. A template revision requires an updated policy and enrollment. Under an existing share name the record ID, provider and destination are fixed. Changing any of them requires a fresh share and template.

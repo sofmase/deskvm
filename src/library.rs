@@ -70,7 +70,8 @@ struct Pane {
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
     activity_epoch: Cell<u64>,
-    workspace_nav: RefCell<Option<Retained<NSButton>>>,
+    home_nav: RefCell<Option<Retained<NSButton>>>,
+    home_links: RefCell<Option<Retained<FlippedView>>>,
     personal_nav: RefCell<Option<Retained<NSButton>>>,
     workspace_switcher: RefCell<Option<WorkspaceSwitcher>>,
     pairing: Cell<bool>,
@@ -118,6 +119,7 @@ define_class!(
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _n: &NSNotification) {
             self.fit_pane();
+            personal_hub::home::fit();
             // Wrapped text was measured for the old width: lay the pane out again (not on every
             // step of a live resize; windowDidEndLiveResize covers that).
             if !self.window().inLiveResize() {
@@ -137,7 +139,7 @@ define_class!(
             // Register the item once AppKit has connected to the macOS menu bar.
             apps::install_status_item(self.mtm());
             if !self.ivars().opened_workspace_link.get() && !std::env::args().any(|a|a=="--from-mac-app") {
-                self.window().makeKeyAndOrderFront(None);
+                self.show_personal_hub();
                 self.offer_agent_setup();
                 for name in login::autostart_vms() {
                     if !self.is_up(&name) { self.start_unattended(&name); }
@@ -180,7 +182,23 @@ define_class!(
 
     impl Manager {
         #[unsafe(method(showPersonalHub:))]
-        fn open_personal_hub(&self, _sender: Option<&AnyObject>) {self.show_personal_hub();}
+        fn open_personal_hub(&self, sender: &NSButton) {
+            if self.current_nav(sender,&self.ivars().home_nav) {self.show_personal_hub();}
+        }
+        #[unsafe(method(homeSection:))]
+        fn home_section(&self, sender: &NSButton) {
+            if self.ivars().sidebar.get().unwrap().isHidden()
+                || !self.ivars().home_links.borrow().as_ref().is_some_and(|v|sender.isDescendantOf(v)) { return; }
+            if matches!(sender.tag(),1|2) && !personal_hub::home::selected() {
+                self.show_personal_hub();
+            }
+            match sender.tag() {
+                1=>if let Err(e)=self.catalog(0){ self.alert("Could not open profiles",&e); },
+                2=>self.show_vaults(None),
+                3=>self.open_agent_section(LibraryPage::Connections),
+                _=>{}
+            }
+        }
         #[unsafe(method(personalHubAction:))]
         fn personal_hub_action(&self, sender: &NSButton) {
             self.act_personal(sender);
@@ -202,11 +220,14 @@ define_class!(
         }
 
         #[unsafe(method(showPersonal:))]
-        fn show_personal(&self, _sender:Option<&AnyObject>) { self.select(self.sel()); }
+        fn show_personal(&self, sender:&NSButton) {
+            if self.current_nav(sender,&self.ivars().personal_nav) {self.select(self.sel());}
+        }
 
         #[unsafe(method(workspaceTab:))]
         fn workspace_tab(&self, sender:&NSSegmentedControl) {
-            let page = match sender.selectedSegment() {1=>LibraryPage::History,2=>LibraryPage::Connections,_=>LibraryPage::Live};
+            if !self.ivars().activity.borrow().as_ref().is_some_and(|p|p.visible() && p.link.is_none() && sender.isDescendantOf(&p.content)) {return;}
+            let page = match sender.selectedSegment() {1=>LibraryPage::History,0=>LibraryPage::Live,_=>return};
             self.navigate_workspaces(page);
         }
 
@@ -216,9 +237,6 @@ define_class!(
             self.ivars().tab.set(t);
             self.build_pane();
         }
-
-        #[unsafe(method(showActivity:))]
-        fn activity_action(&self, _sender:Option<&AnyObject>) { self.show_activity(); }
 
         #[unsafe(method(workspaceAction:))]
         fn workspace_action(&self, sender:Option<&AnyObject>) {
@@ -807,7 +825,8 @@ impl Manager {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
             activity_epoch: Cell::new(0),
-            workspace_nav: RefCell::new(None),
+            home_nav: RefCell::new(None),
+            home_links: RefCell::new(None),
             personal_nav: RefCell::new(None),
             workspace_switcher: RefCell::new(None),
             pairing: Cell::new(false),
@@ -1099,22 +1118,37 @@ impl Manager {
         for v in sidebar.subviews().to_vec() {
             v.removeFromSuperview();
         }
-        let head = label("LIBRARY", 11.0, true, true, mtm);
-        head.setFrame(rect(18.0, 17.0, SIDEBAR_W - 36.0, 17.0));
-        sidebar.addSubview(&head);
-        let hub = make_button("Workspaces…",sel!(showPersonalHub:),self,mtm);
-        hub.setFrame(rect(111.0, 8.0, 125.0, 28.0));
-        hub.setToolTip(Some(&ns("Open personal apps, templates and access requests")));
+        let hub = make_button("Workspaces",sel!(showPersonalHub:),self,mtm);
+        hub.setFrame(rect(12., 5., SIDEBAR_W - 24., 32.));
+        hub.setKeyEquivalent(&ns("1"));
+        hub.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&hub);
-        let nav = make_button("Agent workspaces",sel!(showActivity:),self,mtm);
-        nav.setFrame(rect(12.0, 40.0, SIDEBAR_W - 24.0, 32.0));
-        sidebar.addSubview(&nav);
-        *self.ivars().workspace_nav.borrow_mut() = Some(nav);
-        let personal = make_button("Personal VMs",sel!(showPersonal:),self,mtm);
-        personal.setFrame(rect(12.0,77.0,SIDEBAR_W - 24.0,32.0));
+        *self.ivars().home_nav.borrow_mut()=Some(hub);
+        let links=flipped(mtm,rect(0.,82.,SIDEBAR_W,151.));
+        let head=label("SETUP",11.,true,true,mtm);
+        head.setFrame(rect(19.,5.,SIDEBAR_W-38.,18.));
+        links.addSubview(&head);
+        for (i,(title,icon)) in [("Profiles","square.grid.2x2"),("Vaults","lock"),("Connections","link")].into_iter().enumerate(){
+            let item=make_button(title,sel!(homeSection:),self,mtm);
+            item.setFrame(rect(12.,29.+i as f64*37.,SIDEBAR_W-24.,31.));
+            item.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+            item.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+            item.setBordered(false);
+            if let Some(symbol)=objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(icon),Some(&ns(""))) {
+                item.setImage(Some(&symbol)); item.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+            }
+            item.setTag(1+i as isize);
+            links.addSubview(&item);
+        }
+        sidebar.addSubview(&links);
+        *self.ivars().home_links.borrow_mut()=Some(links);
+        let personal = make_button("Virtual machines",sel!(showPersonal:),self,mtm);
+        personal.setFrame(rect(12.0,40.0,SIDEBAR_W - 24.0,32.0));
+        personal.setKeyEquivalent(&ns("2"));
+        personal.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&personal);
         *self.ivars().personal_nav.borrow_mut()=Some(personal);
-        for (nav,symbol) in [(&self.ivars().workspace_nav,"square.stack.3d.up"),(&self.ivars().personal_nav,"desktopcomputer")] {
+        for (nav,symbol) in [(&self.ivars().home_nav,"rectangle.grid.1x2"),(&self.ivars().personal_nav,"desktopcomputer")] {
             if let Some(b)=nav.borrow().as_ref() {
                 b.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
                 b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
@@ -1124,7 +1158,7 @@ impl Manager {
             }
         }
         let sh = sidebar.frame().size.height;
-        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,116.0,SIDEBAR_W,(sh-171.0).max(1.0)));
+        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,236.0,SIDEBAR_W,(sh-291.0).max(1.0)));
         list_scroll.setDrawsBackground(false);
         list_scroll.setHasVerticalScroller(true);
         list_scroll.setAutohidesScrollers(true);
@@ -1192,7 +1226,9 @@ impl Manager {
     }
 
     fn select(&self, name: Option<String>) {
+        personal_hub::home::leave();
         self.leave_workspace_page();
+        self.window().setTitle(&ns("DeskVM"));
         self.update_personal_selection(name);
     }
 
@@ -1200,7 +1236,7 @@ impl Manager {
         let changed = *self.ivars().selected.borrow() != name;
         *self.ivars().selected.borrow_mut() = name.clone();
         let none = name.is_none();
-        let workspaces = self.workspace_selected();
+        let workspaces = self.workspace_selected() || personal_hub::home::selected();
         self.ivars().empty.get().unwrap().setHidden(workspaces || !none);
         self.ivars().detail.get().unwrap().setHidden(workspaces || none);
         self.refresh_sidebar();
@@ -1234,17 +1270,44 @@ impl Manager {
         }
     }
 
+    fn current_nav(&self, sender:&NSButton, nav:&RefCell<Option<Retained<NSButton>>>) -> bool {
+        !self.ivars().sidebar.get().unwrap().isHidden() &&
+            nav.borrow().as_ref().is_some_and(|b| std::ptr::eq(&**b, sender))
+    }
+
+    fn refresh_navigation(&self) {
+        let home=personal_hub::home::selected();
+        let page=self.ivars().activity.borrow().as_ref()
+            .filter(|p|!p.scroll.isHidden() && p.link.is_none()).map(|p|p.page.clone());
+        let section=if home {personal_hub::home::section()} else if page==Some(LibraryPage::Connections) {3} else {0};
+        let mark=|b:&NSButton, selected:bool|{
+            b.setBordered(selected);
+            b.setState(if selected {1} else {0});
+        };
+        for (nav,selected) in [
+            (&self.ivars().home_nav,(home || page.is_some()) && section==0),
+            (&self.ivars().personal_nav,!home && page.is_none())
+        ] {
+            if let Some(b)=nav.borrow().as_ref(){mark(b,selected);}
+        }
+        if let Some(links)=self.ivars().home_links.borrow().as_ref() {
+            for b in links.subviews().iter().filter_map(|v|v.downcast::<NSButton>().ok()) {
+                mark(&b,b.tag()==section);
+            }
+        }
+    }
+
     fn refresh_sidebar(&self) {
         let names = self.ivars().names.borrow().clone();
         let sel = self.sel();
         let workspaces=self.workspace_selected();
+        let home=personal_hub::home::selected();
+        self.refresh_navigation();
         self.refresh_workspace_switcher();
-        if let Some(b)=self.ivars().workspace_nav.borrow().as_ref(){b.setBordered(workspaces); b.setState(if workspaces{1}else{0});}
-        if let Some(b)=self.ivars().personal_nav.borrow().as_ref(){b.setBordered(!workspaces); b.setState(if workspaces{0}else{1});}
         for (name, row) in names.iter().zip(self.ivars().rows.borrow().iter()) {
             row.dot.setTextColor(Some(&self.state_color_for(name)));
             row.sub.setStringValue(&ns(&self.row_subtitle(name)));
-            let fill = if Some(name) == sel.as_ref() && !workspaces {
+            let fill = if Some(name) == sel.as_ref() && !workspaces && !home {
                 NSColor::unemphasizedSelectedContentBackgroundColor()
             } else {
                 NSColor::clearColor()
@@ -2521,7 +2584,9 @@ impl Manager {
 
     /// Select `name` in the library and bring the library forward.
     pub(crate) fn show_vm(&self, name: &str) {
+        personal_hub::home::leave();
         self.leave_workspace_page();
+        self.window().setTitle(&ns("DeskVM"));
         *self.ivars().selected.borrow_mut() = Some(name.to_string());
         self.rebuild();
         self.show_library();
@@ -3070,9 +3135,9 @@ impl Manager {
         if t % 4 == 0 && let Ok((requests, notify)) = sessions::poll_attention() {
             apps::update_workspace_attention(requests.len(), notify);
             if self.window().isVisible() && !self.ivars().sidebar.get().unwrap().isHidden()
-                && let Some(nav) = self.ivars().workspace_nav.borrow().as_ref() {
+                && let Some(nav) = self.ivars().home_nav.borrow().as_ref() {
                 let count=requests.iter().map(|r| &r.session).collect::<BTreeSet<_>>().len();
-                let title=if count>0 {format!("Agent workspaces   ·   {count}")} else {"Agent workspaces".into()};
+                let title=if count>0 {format!("Workspaces   ·   {count}")} else {"Workspaces".into()};
                 if nav.title().to_string()!=title {nav.setTitle(&ns(&title));}
             }
         }
@@ -3371,7 +3436,7 @@ impl Manager {
                 }
                 "ok\n".into()
             }
-            "personal-hub" => { self.show_personal_hub(); "Opened My Workspaces\n".into() }
+            "personal-hub" => { self.show_personal_hub(); "Opened Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "hardware" | "ports" | "logs" => match machine_tools::library_request(line) {
                 Ok(value) => {
