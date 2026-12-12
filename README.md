@@ -1,6 +1,15 @@
 # DeskVM
 
-Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of its own, open the same workspace when it needs a hand, and return control to the original conversation.
+Give each task its own workspace on an Apple silicon Mac. Open a dedicated browser for admin work, let a coding agent test an approved project copy, or request a specific service check without receiving its key.
+
+| I want to… | Start here |
+| --- | --- |
+| Ask my agent to run a task in Linux | [Connect Codex or Claude Code](docs/AGENT-START.md) and try the offline demo |
+| Keep an admin login separate | [Create a dedicated browser](docs/PERSONAL-WORKSPACES.md) and sign in only there |
+| Share a setup with a teammate | [Save a profile](docs/WORKSPACE-PROFILES.md) with the purpose and limits. The recipient creates a fresh workspace |
+| Use one login or share one health result | [Deliver a personal login](docs/PERSONAL-VAULTS.md) or [enroll an independent service check](integrations/access/README.md) |
+
+A profile describes the task. Access policy decides who may do what. Sharing a profile never shares a login or a grant. The Mac remains trusted. This open source preview needs no DeskVM cloud account. [What's available and what's planned](docs/WORKSPACE-ROADMAP.md)
 
 [Download for Apple silicon](https://github.com/sofmase/deskvm/releases) · [User guide](docs/GUIDE.md) · [Agent skill](skills/deskvm/SKILL.md)
 
@@ -8,7 +17,7 @@ Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of i
 
 ## Start with your coding agent
 
-In builds with **Set up agents…**, launch DeskVM from Applications, choose Codex or Claude Code and open a fresh chat. Ask “Use DeskVM to run uname -sm in Linux” or “Start the DeskVM handoff demo and let me open Firefox first.” The plugin includes the native MCP server and skill. Scratch work needs no project or key. You review a commit before any local files enter a workspace. [Getting started](docs/AGENT-START.md)
+Launch DeskVM from Applications, choose Codex or Claude Code and open a fresh chat. Ask “Use DeskVM to run uname -sm in Linux” or “Start the DeskVM handoff demo and let me open Firefox first.” The plugin includes the native MCP server and skill. Scratch work needs no project or key. You review a commit before any local files enter a workspace. [Getting started](docs/AGENT-START.md)
 
 ## Try it on your Mac
 
@@ -22,7 +31,7 @@ Quick Launch also offers Linux apps such as Firefox. Open a full desktop when yo
 
 ## One Mac, two browsers
 
-Open **Library → Workspaces…** or **Quick Launch → Manage Workspaces…** to see your personal apps. Open a workspace, save its setup, compare a new revision or review a service request. Agent handoffs stay in **Agent workspaces**.
+Open **Library → Workspaces…** or **Quick Launch → Manage Workspaces…** to see your personal apps. Choose **New Workspace…** for a task or **Profiles…** to review and reuse a setup. Choose **Details…** to save an existing setup or compare a revision. Agent handoffs stay in **Agent workspaces**.
 
 Choose **Quick Launch → New Dedicated Browser…**, name it **GitLab Owner** and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
 
@@ -34,7 +43,7 @@ See the [workspace roadmap](docs/WORKSPACE-ROADMAP.md) for design decisions, cur
 
 ## Give an agent a VM
 
-Choose **VMs → Install Terminal Command**. In a build with agent workspaces, try one command from your Mac.
+Choose **VMs → Install Terminal Command**. Try one command from your Mac.
 
 ```sh
 deskvm sandbox run -- uname -sm
@@ -53,7 +62,7 @@ Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES
 
 For Claude Code or Codex, [install the DeskVM plugin](plugins/deskvm/README.md) to get the shared skill and handoff notices. Claude Code also shows outstanding reviews above the prompt and adds `/deskvm-status`.
 
-Run `deskvm skill` to see the available installer options. Personal-only builds that list `install --dir` support the offline path below. For interactive harness selection, use a build that lists **agent skill installation** in its release notes or build this checkout with `./build.sh`.
+For Codex and Claude Code, [Set up agents](docs/AGENT-START.md) installs the native tools and skill together. Run `deskvm skill` for standalone instructions or to support another host.
 
 From your project directory, install the skill bundled with your DeskVM build. It uses Node.js 22.20+ and the Vercel `skills` CLI. In a recognized agent environment the installer can select that harness automatically.
 

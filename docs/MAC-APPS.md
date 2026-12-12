@@ -1,5 +1,7 @@
 # Linux apps on the Mac
 
+For a fresh admin browser with separate sign-in state, start with [a dedicated workspace](PERSONAL-WORKSPACES.md). **Export Workspace Profile…** shares the reviewed setup. A shortcut to an existing VM reopens the same disk and can reuse a login.
+
 Open the DeskVM menu bar item or **Quick Launch** in the library. Under a personal VM, choose **Mac Apps**. Pick a program, edit its Mac name if you want, and choose **Add & Show**. Finder selects the app in **~/Applications/DeskVM Apps**. Drag that app to the Dock to pin it. Spotlight can find the app after macOS indexes it. DeskVM leaves your Dock preferences alone.
 
 The same menu shows a checkmark for saved apps. Choose a checked item to rename it. Reopen the app to see the new name on a running Dock icon. If you renamed a pinned app and macOS still shows the old shortcut, drag the renamed app to the Dock again. To remove a shortcut, move the generated app to the Trash. Linux stays installed.

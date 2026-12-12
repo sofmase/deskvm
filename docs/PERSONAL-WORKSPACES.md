@@ -17,9 +17,9 @@ For a first walkthrough, use a blank page and synthetic data. A company can requ
 
 Choose **Workspaces…** in the Library or **Manage Workspaces…** in the status menu. With DeskVM already running, `deskvm personal manage` opens the same window. `deskvm personal list` lists personal workspaces as JSON, including the VM name, revision, template digest and image status. Ordinary VMs and agent runs stay in their existing views.
 
-- **New Browser…** opens the dedicated browser dialog. **New Terminal…** creates a separate Linux terminal or saves its definition.
-- **Setup…** shows the original settings. Choose **Find or Repair Shortcut** to locate the Mac app in Finder, or **Save Template…** to export only its definition.
-- **New Service Check…** accepts a guest SSH alias and a share name. The operator enrolls keys separately. **Requests…** shows your requests. **Approvals…** on a separate ordinary dedicated terminal opens the owner inbox after enrollment. Follow the [self-hosted setup](../integrations/access/README.md).
+- **New Workspace…** offers a browser, terminal, service check, agent project or saved profile. **Profiles…** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
+- **Details…** shows the original settings. Choose **Find or Repair Shortcut**, **Save to Profiles** or **Export Profile…**. A saved definition contains no disk or sign-in.
+- A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login
 
@@ -27,9 +27,9 @@ Choose **Workspaces…** in the Library or **Manage Workspaces…** in the statu
 
 ## Reuse a setup
 
-Choose **Mac Apps → Save Workspace Template…** under the VM in Quick Launch. Select a new file. Use **Quick Launch → Use Workspace Template…** to review it and create another machine. The recipient gets an independent disk, SSH key and machine identity. Each person signs in separately. Duplicate labels get a local suffix.
+Choose **Mac Apps → Export Workspace Profile…** under the VM in Quick Launch. Select a new file. Use **Quick Launch → Open Profile File…** to review it and create another machine. The recipient gets an independent disk, SSH key and machine identity. Each person signs in separately. Duplicate labels get a local suffix.
 
-A template holds a label, app, starting hostname or optional service binding, revision, resource sizes and the Debian image digest. Site names and internal aliases can be sensitive. Review them before sharing. The template represents the original setup. Later installed software, file changes and sign-ins stay on that machine.
+The profile file (also called a template by the original CLI) holds optional guidance, a label, app, starting hostname or optional service binding, revision, resource sizes and the Debian image digest. Site names and internal aliases can be sensitive. Review them before sharing. The template represents the original setup. Later installed software, file changes and sign-ins stay on that machine.
 
 ### Command line
 
@@ -57,7 +57,7 @@ Review the settings and use the exact review digest as the last argument to `cre
 
 ### Updates
 
-In **Setup…**, choose **New Revision…** to edit the app name, start site and starting resources. **Compare Update…** reads an updated template from a colleague. Review the differences and choose **Save Revision…** or **Create Alongside**. A revision must increase and keep the app type and service binding. Use a new workspace for a different service. Re-enroll a revised check under its new digest. A user who receives a new template still needs independent authorization.
+In **Details…**, choose **New Revision…** to edit the app name, start site and starting resources. **Compare Update…** reads an updated template from a colleague. Review the differences and choose **Save Revision…** or **Create Alongside**. A revision must increase and keep the app type and service binding. Use a new workspace for a different service. Re-enroll a revised check under its new digest. A user who receives a new template still needs independent authorization.
 
 For the same workflow in the terminal, start with a new file, review the proposed revision and choose a fresh VM name.
 

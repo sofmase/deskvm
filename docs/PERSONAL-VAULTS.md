@@ -1,10 +1,12 @@
 # Personal vaults
 
+**Start with a person or a result.** This guide covers personal login delivery. The destination receives the value. To share only a health result, use the [separate service](../integrations/access/README.md). A [saved profile](WORKSPACE-PROFILES.md) carries neither vault secrets nor consent.
+
 Pick an existing login for one use in a dedicated browser or terminal. DeskVM creates a separate Debian VM called **DeskVM Vault** for the provider client and the record picker. The Mac coordinates a delivery between two local VMs. Use a trusted Mac and test data. No browser extension, DeskVM cloud account or enterprise secrets service is required.
 
 ## Try it without an account
 
-1. Choose **Quick Launch → Manage Workspaces… → New Terminal…**. Create a dedicated terminal.
+1. Choose **Quick Launch → Manage Workspaces… → New Workspace… → New Terminal…**. Create a dedicated terminal.
 2. Click **Use Secret… → Try Example**. The vault VM opens. Press Enter to list the example login. Type its number and press Enter.
 3. Review the destination in the **DeskVM Vault** window. Type `use` for one delivery or `remember` to also remember the pairing. Enter alone cancels. You may need to switch back to the vault window after the destination opens.
 4. In **Use once** in the terminal VM, enter `wc -c` and confirm with `run`. The example prints **18**, the byte count of the synthetic input. Use this walkthrough only with the example.

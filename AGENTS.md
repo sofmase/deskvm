@@ -4,6 +4,16 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 
 ## Rules for agents
 
+> **Standing release authorization for all DeskVM agents (2026-12-12).**
+> The owner authorizes normal pushes of completed, tested DeskVM changes to
+> GitHub `main` and publication of verified DeskVM releases, including the tag,
+> release notes, macOS DMG and SHA-256. Do not ask the owner to approve each
+> push or release again. When sessions overlap, send commits and test results
+> to the coordinating publisher. That session publishes once, verifies the
+> public downloads and reports the link. Follow any later explicit hold on
+> particular work. Keep secrets, personal files and private test data out of
+> the repository and release assets. This covers DeskVM development only.
+
 > **Every DeskVM capability has four entry points (owner decision, 2026-12-12).**
 > This applies to every human, coding agent, helper, maintainer and release session.
 > Start with the user's task and [the interface checklist](docs/INTERFACES.md).
@@ -96,7 +106,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · workspace profiles, personal UI, local access, product docs and release coordination · 2026-12-12 13:16 UTC · dev.31 baseline.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -150,6 +159,8 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
   Late players watch the in-progress turn and take a CPU tank at the next eligible turn
   boundary (2026-12-11).
 - **Work from current `main` and publish a DMG after each completed change** (2026-12-10).
+  The owner confirmed continuing authorization on 2026-12-12. Proceed without
+  asking for another release confirmation.
 - Commit email `udirom@gmail.com`; never the work address. No force pushes.
 
 ### Open questions for the owner
@@ -195,6 +206,9 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+- The builder serial port can emit terminal reset sequences. Preserve full receipt line boundaries and check the file only after the builder stops and drops its attachments. Never accept an interrupted, incomplete, unrelated or duplicated record. The prepared recipe includes the source files, so a change requires a fresh build.
+
+- **Repeat plugin installation.** Codex resolves macOS folder aliases such as `/var` to `/private/var`. Claude can keep the supplied path. Exercise both an alias and its target in installer tests, even under a custom temporary directory.
 
 - **Personal shortcuts.** Create icons offscreen. AppKit drawing may abort during shortcut signing from the CLI. Test both a missing icon and a fresh one with the private root.
 - **Firefox input tests.** A valid frame can arrive before the project page paints. Wait for the expected title and target pixels before sending input. Observe the result on that page without replaying clicks or keys.
@@ -480,7 +494,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
-- `in progress (2026-12-12)` Profiles, access policy and workspace journeys. Coordinate agent profiles with the runtime session.
+- `implemented locally (2026-12-12)` Light receipt framing and verification. Watch for another missing builder receipt. Retain the sanitized builder evidence before cleaning an isolated failed test.
+- `done (2026-12-12)` Repeat plugin installs recognize aliases of the same directory and preserve other marketplaces (`36110f7`).
+- `done (2026-12-12)` [Personal profiles and guided workspace creation](docs/WORKSPACE-PROFILES.md), [delegated check consent](integrations/access/README.md) and [proposed organizational controls](docs/CLOUD-DESIGN.md).
 - `done (2026-12-12)` [Agent profiles and paired discovery](docs/WORKSPACE-TEMPLATES.md) (`0275adc`).
 - `done (2026-12-12)` Verified the local CLI shortcut creation crash fix from integration (`898f71f`) with two stopped VMs.
 - `implemented locally (2026-12-12)` [DeskVM interface checklist](docs/INTERFACES.md), [agent setup](docs/AGENT-START.md), discovery, native MCP, bundled host plugins and owner API. Release owner handles integration. Still open: ordinary first launch from Applications, physical project consent and the real third-party chat handoff, handback and export.
@@ -750,6 +766,18 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-12 · Codex · `e9297af` adds optional employee consent before independent owner approval of a single service check. Tested expiry, denial, revocation and independent actors with synthetic data. Local integration includes the repeat installer fix `36110f7`, builder receipt fix `7e31032` and owner API checks `857963b`. Passed 110 Rust tests, Go, 17 vault tests, 20 broker tests, nine plugin tests, test-only native profile rendering, an isolated terminal SSH check and control-socket screenshots and an offline Light MCP run including on-demand Firefox. Real approvals, physical chat handoff and live providers remain unverified. The [profile guide](docs/WORKSPACE-PROFILES.md) and [cloud proposal](docs/CLOUD-DESIGN.md) distinguish local sharing from organization assignments.
+- 2026-12-12 · Codex · Included the standing publication decision from `bb20cd9`. Normal coordinated releases retain their tests, exact source commit and public download checks.
+### 2026-12-12 · Packaged first use and cold-start checks
+
+- `6244e42` added native onboarding and the contributor protocol. `7e31032` hardened the Light builder after one cold demo failed to confirm sealing. The original failure did not preserve its serial file, so the cause is unconfirmed. Two unmodified reruns passed in 33.74 and 33.26 seconds. Unrelated terminal control sequences appeared in the builder log. This internal correction changes no command, policy, tool contract or skill. Rechecked installed discovery, guest operations and reconnect.
+- Tested the signed local Apple silicon app with the pinned browser pack. 107 release-mode Rust tests, Go tests, 8 harness tests with both CLIs and app-server discovery, skill install checks and the isolated personal shortcut regression passed across the two builds. The DMG and mounted app passed verification. A busy mount needed a second normal detach before the SHA-256 check.
+- Final cold ready times from new isolated roots with cached pinned Debian downloads were 26.30 seconds for empty and 35.17 and 46.17 seconds for demo. All three passed guest Linux checks, same-chat replay, cross-chat refusal, 80,000-byte atomic file readback and boot continuity. Empty passed stream and protocol cancellation. Both demos read the initial receipt with Firefox closed, then returned an image with no input sent. A separate disposable command returned Linux aarch64 and exit 0.
+- `857963b` expanded the isolated AppKit test. Verified Connections controls, preferences, empty certificate and template lists, a new stopped Debian VM, invalid and valid hardware updates, forwarding, logs, display changes, audio and network state, snapshot listing, read-only temporary share and removal, disk clone, Mac app choices and idle settings. No personal VM, actual account or installation was modified.
+- The integration checkout additionally maps personal profiles. Its interface check reported 40 journeys, 52 root commands, 32 owner actions, 20 native tools and 23 Python tools. This is static coverage. The ordinary first-run prompt, physical project consent and original chat handoff, handback and export remain open. No independent publication.
+
+- **2026-12-12, installer aliases** (Codex, `36110f7` on `5d40f35`). Reproduced a false conflict when reinstalling on Codex. The existing owner setup action now compares resolved directories in the installer shared by the Library, CLI and API. No changes to permissions, commands, instructions, MCP tools, skill copies, hooks or mod behavior. Verified 108 Rust tests, the interface check, app build and strict signature, plus all nine plugin tests using isolated Codex and Claude Code profiles. Checked CLI and API retries, refusal to replace a different marketplace, MCP discovery and connection. No global installs or physical setup clicks. Release owner handles publication.
 
 - 2026-12-12 · Codex · `00d10f8` added personal profiles and guidance. `5d40f35` integrated native setup `6244e42` and the owner API. The combined build passed 108 release tests, the personal two-VM test, and the interface catalog check covering 40 tasks. No personal login or live provider was used.
 

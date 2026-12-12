@@ -3371,7 +3371,7 @@ impl Manager {
                 }
                 "ok\n".into()
             }
-            "personal-hub" => { self.show_personal_hub(); "Opened Personal Workspaces\n".into() }
+            "personal-hub" => { self.show_personal_hub(); "Opened My Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "hardware" | "ports" | "logs" => match machine_tools::library_request(line) {
                 Ok(value) => {

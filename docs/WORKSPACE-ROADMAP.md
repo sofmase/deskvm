@@ -1,16 +1,16 @@
 # DeskVM workspace roadmap
 
-**One Mac, two browsers.** Open GitLab Owner from the Dock. Use the ordinary GitLab website inside a dedicated Linux VM. Switch back to your everyday browser with Command-Tab. The first workflow needs no GitLab integration, colleague, agent, vault or cloud account.
+**Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works with an approved copy. A service can perform one fixed check for the team and keep the credential. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
 
-A workspace is the foundation. A template describes how to create it. A grant lets someone use one particular record through a controlled operation. Teams can adopt these pieces independently.
+Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
 
 ## The delivery order
 
 | Step | User outcome | Open source scope | Next evidence |
 |---|---|---|---|
 | 1 · Personal apps | I recognize my admin window and know where my files go. | Dedicated browser, local disk, Dock shortcut, visible label and optional access to one personal login. | Compare with a browser profile on two Mac teams. |
-| 2 · Templates | Ten colleagues start with the same setup and sign in separately. | Reviewed JSON, terminal and browser presets, image pin and fresh VM creation. | Roll out a revised definition and measure manual work. |
-| 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Customer-run check service, conditional approval, policy changes and audit export. | Verify one staging vault and an independent approval device. |
+| 2 · Reusable profiles | Ten colleagues start with the same setup and sign in separately. | Local catalog, guided revisions, paired project discovery, pinned setups and fresh instances. | Roll out a revised definition and measure manual work. |
+| 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Customer-run check, optional employee consent, owner approval, withdrawal and event history. | Verify one staging vault and an independent approval device. |
 | 4 · Organization | A platform lead can see who still uses an outdated setup. | Future optional management service. No cloud work in this release. | Validate a recurring problem and a paid pilot. |
 
 The first three steps have local preview implementations. The remaining work below separates usability, integration and production assurance. These are product milestones, independent of the agent sandbox phases in the repository.
@@ -31,9 +31,9 @@ Open [Vaults](PERSONAL-VAULTS.md) to choose a login first, or **Use Secret…** 
 
 Before a pilot, check vendor authentication and lock behavior using a dedicated account, exact browser hostname matches, command input, cancellation, guest clipboard managers and rotation. Use the synthetic example first.
 
-## 2 · Templates
+## 2 · Reusable profiles
 
-**Try it.** Choose **Manage Workspaces… → Setup… → Save Template…**. Open the file with **Use Template…**. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
+**Try it.** Choose **Manage Workspaces… → Details… → Export Profile…**. Open the file with **Profiles… → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 
@@ -43,7 +43,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 3 · Shared access
 
-**Try it.** Choose **New Service Check…** and draft an access policy in **Setup…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals…** in an independently enrolled terminal. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
+**Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
 **Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
 
@@ -52,6 +52,10 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 **Pilot gate.** Security should verify distinct requester and approver devices, credential enrollment, service egress, rotation, audit reconciliation, clock behavior and recovery. Test simultaneous use, denial, expiry and revocation. Require zero unauthorized outcomes or secret values in exported evidence. Use an independent review before real credentials or production access.
 
 ## 4 · Optional management
+
+See the [proposed architecture and delivery gates](CLOUD-DESIGN.md). A profile can be assigned directly or discovered through a group. Activation, delegation and permission to execute one action are separate decisions. The customer retains the execution authority and vault connections.
+
+**Adoption test.** Pilot with two teams of five on managed test Macs. Start with synthetic data. A proposed threshold is six voluntary repeat users in week two. Aim for the second team to reuse the workflow in half its normal setup time without adding connector code. Compare support and integration hours with the existing solution. Stop on an unexpected transfer or unauthorized use.
 
 A platform lead responsible for 100 browsers needs to distribute updates, identify outdated versions and resolve exceptions. Measure staff hours, missed updates and time to remove access. Seek a paid pilot for that work before building a hosted service. Keep authorization, record use and secrets under customer control.
 
@@ -66,16 +70,20 @@ Potential extensions include group assignment through an identity provider such 
 | Engineer serving several clients | One VM per client from a common definition | Independently verify routing and sign-in for each client. |
 | Developer reviewing dependencies | A disposable project with limited files and no unrelated credentials | Keep untrusted builds outside administration workspaces. |
 | Developer working with an agent | A retained project with deliberate browser handoff | A separate agent workflow. Keep personal sessions out of it. |
-| Owner of a vault record | One shared service check with a named approver | Choose direct or conditional access separately for each person or agent. |
+| Owner of a vault record | One shared service check with a named approver | People can use direct or conditional access. Delegated checks require owner approval and can also require consent. |
 | On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
 | Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |
 
 ## Lightweight agent workspaces
+
+Start in a fresh chat after installing the native plugin. A [paired project](WORKSPACE-TEMPLATES.md) can describe its purpose and limits before any VM starts. Keep a coding agent on an approved project copy, review the result and discard the workspace. A new development profile should eventually support routine package reads through the company registry. Release automation stays in CI/CD.
 
 Choose [Light](GUIDE.md#light-workspaces) for an offline command or a project with an optional local preview. The harness keeps the conversation on the Mac. An agent can work in the VM, ask for a decision and let a person open Firefox there for the first time. Returning control keeps the live page. A fresh fork starts from the reviewed files with its own identity.
 
 Measure time to the first command separately from time to a successful browser click. The current browser path still needs the Debian desktop image. The next comparison should trim its dependencies and measure cold download, memory and compatibility before changing the default.
 
 ## Release checks
+
+Follow the [interface checklist](INTERFACES.md) and run `python3 tools/check_interfaces.py`. Check both host installations with `python3 tools/test_harness_plugins.py --hosts --binary target/release/deskvm.app/Contents/MacOS/deskvm`. A passed automated run still leaves human handoff, live provider authentication and organization controls to verify independently.
 
 Run `python3 tools/test-personal-vault.py` with Python cryptography 40 or later, `cargo test --release --locked`, `go test ./...` in `net`, and `python3 -m unittest discover -s integrations/access`. Build with `./build.sh`. Run `python3 tools/test-personal-workspaces.py target/release/deskvm.app/Contents/MacOS/deskvm` and supply `--image PATH` for the stopped-VM checks. Use a fresh isolated root and free ports for every live trial. Verify a visible browser window, clipboard settings, absence of the Mac folder device, reuse of the correct shortcut and a complete synthetic approval cycle. Never use company credentials for a demo.

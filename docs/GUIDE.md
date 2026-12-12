@@ -1,5 +1,7 @@
 # DeskVM guide
 
+**Choose the task.** Use [My Workspaces](WORKSPACE-PROFILES.md) to open a dedicated app or save a profile, [Agent workspaces](AGENT-START.md) to work on a project copy, and the Library for general-purpose VMs. Each has different controls. For a shared health result, see [service checks](../integrations/access/README.md).
+
 Install and run personal VMs, configure connections and use the workspace tools from your own harness.
 
 ## Work from a chat

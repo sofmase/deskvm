@@ -1,5 +1,7 @@
 # DeskVM for Claude Code and Codex
 
+Use the starter for an offline job. A paired adapter can expose `workspace_profile` for its own project. Follow its reviewed limits. The plugin can point to the personal profile catalog and approval inboxes. Those remain human controls. A check in `consent_required` still needs employee consent and then owner approval.
+
 Run one command in a clean Linux guest, or keep a project open while a person takes over and returns it. Both plugins include the same DeskVM skill. Install only the plugin for the host you use. You can skip the separate skill installer.
 
 | Host | What you see |

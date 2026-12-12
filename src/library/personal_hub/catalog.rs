@@ -51,7 +51,7 @@ impl Manager {
             339.,
             "Work with an agent",
             "Choose an approved project copy. Personal apps and vaults remain private.",
-            "Agent Projects…",
+            "Agent Workspaces…",
             Action::AgentProjects,
         );
         s.option(
@@ -89,7 +89,7 @@ impl Manager {
             Action::NewProfile("terminal"),
         );
         s.button(482., 81., 145., "New Check…", Action::NewProfile("check"));
-        s.button(637., 81., 171., "Agent Projects…", Action::AgentProjects);
+        s.button(637., 81., 171., "Agent Workspaces…", Action::AgentProjects);
         if rows.is_empty() {
             s.option(
                 129.,
@@ -165,7 +165,7 @@ impl Manager {
             511.,
             522.,
             &format!(
-                "{} saved  ·  For an agent profile, choose Agent Projects.",
+                "{} saved  ·  For an agent profile, choose Agent Workspaces.",
                 rows.len()
             ),
             12.,

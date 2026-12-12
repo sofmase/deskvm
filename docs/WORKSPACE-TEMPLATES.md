@@ -1,5 +1,7 @@
 # Reuse a reviewed project
 
+For dedicated browser, terminal and service check setups, use [personal profiles](WORKSPACE-PROFILES.md). This guide covers agent project templates. Read-only guidance describes a task. The reviewed file, network and lifetime limits are enforced separately.
+
 A template gives several agents the same starting files, guest image and limits. Give a reviewer a read-only copy and a builder a writable copy. Each gets an independent VM. An edit to your Mac checkout after review only enters a new version if you approve it again.
 
 ## Decide whether a profile fits the job

@@ -1,5 +1,7 @@
 # Start DeskVM from a chat
 
+**Choose a workspace.** Start empty, try the sample project or review files to copy. An existing paired connection can offer read-only profile discovery with purpose and stop conditions. A [personal workspace](WORKSPACE-PROFILES.md) remains separate. Only its owner controls login and access decisions.
+
 ## One-time host connection
 
 Open DeskVM in Applications. On a standard first launch DeskVM offers the coding agents it detects. Choose **Add to Codex** or **Add to Claude Code**. Later, use **Agent workspaces → Connections → Set up agents…**. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.

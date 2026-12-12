@@ -454,7 +454,7 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
         }
         ["manage"] => crate::send("personal-hub")
             .map(|s| s.trim().to_owned())
-            .ok_or("Start DeskVM before opening Personal Workspaces.".into()),
+            .ok_or("Start DeskVM before opening My Workspaces.".into()),
         ["list"] => {
             let rows:Vec<_> = crate::list_vms().into_iter().filter_map(|vm| {
                 let t=get(&vm).ok()?;

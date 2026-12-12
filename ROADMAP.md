@@ -1,11 +1,10 @@
 # deskvm roadmap
 
-deskvm is a native macOS app (Rust + Apple Virtualization.framework) for Linux desktop VMs.
-It takes from the open-source tools, and tries to make each feature one click instead of a config file.
+DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs/WORKSPACE-ROADMAP.md) tracks what a person or agent can do today, the tests still needed and the proposed [organization service](docs/CLOUD-DESIGN.md). The platform comparison below records the original desktop roadmap.
 
 ## Personal workspaces and shared access
 
-The [workspace roadmap](docs/WORKSPACE-ROADMAP.md) starts with one dedicated browser on the Dock. It then covers reusable setup files and a self-hosted service that can approve a specific use of a vault record. All three work without a DeskVM account. Managed distribution is a later decision.
+[Local profiles](docs/WORKSPACE-PROFILES.md), [chat onboarding](docs/AGENT-START.md), [personal vaults](docs/PERSONAL-VAULTS.md) and [self-hosted checks](integrations/access/README.md) work without a DeskVM cloud account. The optional service can ask for employee consent before owner approval of a delegated check. Team assignment and broader policies remain proposals.
 
 ## What the others do, and what we take
 

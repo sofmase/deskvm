@@ -42,7 +42,7 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
         mtm,
     ));
     if Config::load(vm).is_ok_and(|c| c.personal.is_some()) {
-        owner.item(&menu, "Save Workspace Template…", Some(Action::SaveTemplate(vm.into())));
+        owner.item(&menu, "Export Workspace Profile…", Some(Action::SaveTemplate(vm.into())));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
     let choices = options(vm);
