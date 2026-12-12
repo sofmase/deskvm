@@ -767,6 +767,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- 2026-12-12 · Codex · `e4b6456` aligned app labels, profile documentation, the organization design and the standing publication decision. Package checks passed on Apple silicon. GitHub denied creation of a new Actions workflow with the current authorization. Deferred that file, leaving existing public workflows unchanged. The interface check still runs inside `build.sh`. Rerun the package checks on the final release commit before publication.
+
 - 2026-12-12 · Codex · `e9297af` adds optional employee consent before independent owner approval of a single service check. Tested expiry, denial, revocation and independent actors with synthetic data. Local integration includes the repeat installer fix `36110f7`, builder receipt fix `7e31032` and owner API checks `857963b`. Passed 110 Rust tests, Go, 17 vault tests, 20 broker tests, nine plugin tests, test-only native profile rendering, an isolated terminal SSH check and control-socket screenshots and an offline Light MCP run including on-demand Firefox. Real approvals, physical chat handoff and live providers remain unverified. The [profile guide](docs/WORKSPACE-PROFILES.md) and [cloud proposal](docs/CLOUD-DESIGN.md) distinguish local sharing from organization assignments.
 - 2026-12-12 · Codex · Included the standing publication decision from `bb20cd9`. Normal coordinated releases retain their tests, exact source commit and public download checks.
 ### 2026-12-12 · Packaged first use and cold-start checks
@@ -787,7 +789,7 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### 2026-12-12 · Native agent setup and interface protocol
 
-- Added the owner decision, contributor checklist, CI and build checks, native feature guide, explicit host installer, self-contained MCP server, offline starter choices and owner JSON API. Both host plugins and skill copies share the same consent and handoff requirements. The built-in adapter has no project profile authority. The paired adapter provides the reviewed profile from `0275adc`.
+- Added the owner decision, contributor checklist, local interface checks, native feature guide, explicit host installer, self-contained MCP server, offline starter choices and owner JSON API. Both host plugins and skill copies share the same consent and handoff requirements. The built-in adapter has no project profile authority. The paired adapter provides the reviewed profile from `0275adc`.
 - Verified with isolated Codex and Claude Code profiles, packaged skills, direct CLI and MCP calls, real Debian Light guests, a read-only Firefox observation and stopped VM settings. Checked host registration twice, chat isolation, cancellation, guest file round-trip and boot continuity. Owner consent, physical input, handback and final export remain unverified. Do not count the independent demo run as the user's collaboration test.
 - The CLI shortcut crash matched a separate integration build. Confirmed the offscreen fix from `898f71f` with the stopped-VM test and strict signature checks. Keep the same implementation across CLI and GUI. The integration session owns release.
 

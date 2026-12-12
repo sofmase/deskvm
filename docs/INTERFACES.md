@@ -29,7 +29,7 @@ A person should be able to ask for a result in an existing agent workflow. The f
 
 ## Verification before integration
 
-Run the checks from the repository root. Use an isolated library and fresh host profiles. The first command also runs from the build and CI. It compares CLI dispatch and tool names with the catalog and checks the packaged skill and plugin contracts. It cannot prove that a native control works or a human completed an interaction.
+Run the checks from the repository root. Use an isolated library and fresh host profiles. The first command also runs during each local build. Run both offline checks in any independently configured CI job. It compares CLI dispatch and tool names with the catalog and checks the packaged skill and plugin contracts. It cannot prove that a native control works or a human completed an interaction.
 
 ```sh
 python3 tools/check_interfaces.py
