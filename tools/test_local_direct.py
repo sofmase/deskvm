@@ -18,6 +18,7 @@ from workspace_ui_navigation import reveal
 
 
 def exercise(lib, fixture, package):
+    brokered = lib.args.brokered
     def cli(*args):
         r = lib.cli(*args)
         assert r.returncode == 0, r.stderr
@@ -96,9 +97,50 @@ assert not Path("unapproved").exists()
         files["package.json"] = dump(dict(name="web", private=True, dependencies={"private-widget": "1.0.0"}))
         files["yarn.lock"] = ('# yarn lockfile v1\n\nprivate-widget@1.0.0:\n  version "1.0.0"\n'
             f'  resolved "{meta["tarball"]}#{meta["shasum"]}"\n  integrity {meta["integrity"]}\n').encode()
+    if brokered:
+        # Resolve metadata and an unlisted archive without credentials in the workload.
+        del files["yarn.lock"]
+        files["read.py"] = b"""import base64,hashlib,os,sys,urllib.request
+v=os.environ["DEMO_TOKEN"]
+assert len(v)==64 and hashlib.sha256(v.encode()).hexdigest()!=sys.argv[2]
+u=os.environ["SERVICE"]
+if sys.argv[1]=="basic":
+    headers={"Authorization":"Basic "+base64.b64encode(("demo:"+v).encode()).decode()}
+else:
+    headers={"X-API-Key":v}
+with urllib.request.urlopen(urllib.request.Request(u+"/"+sys.argv[1],headers=headers),timeout=24) as r:
+    assert r.read()==b"42"
+print("read ok")
+"""
     repo = project(lib.root, "demo", files)
     pin = cli("project", "preview", repo, "HEAD")["baseline"]
     cli("project", "save", repo, "HEAD", pin)
+    if brokered:
+        def api(*args):
+            data=cli("api","workspace","template",*args)
+            assert data["exit_code"]==0,data
+            return data["output"]
+        draft=api("draft","Engineering","Test changes","A new feature","Need production access")
+        spec=lib.root/"setup.json"
+        assert draft["ceiling"]["outbound"] is None
+        def save(d):
+            spec.write_bytes(dump(d))
+            reviewed=api("preview",pin,spec)
+            rev=reviewed["version"]
+            cli("workspace","template","save",pin,spec,rev)
+            return rev
+        first=save(draft)
+        shared=api("export",first)
+        assert shared==draft and pin not in str(shared)
+        shared["profiles"][-1]["guidance"]["stop_when"]="Any write request"
+        spec.write_bytes(dump(shared))
+        assert lib.cli("workspace","template","save",pin,spec,first).returncode!=0
+        second=save(shared)
+        changes=api("compare",first,second)
+        assert not changes["connections_changed"] and len(changes["changes"])==1,changes
+        assert changes["changes"][0]["field"].endswith("/stop_when")
+        assert api("export",first)==draft
+        print("PASS offline setup draft, portable export, changed pin refusal and version comparison")
     host = "vault.deskvm.invalid/deskvm/v1/demo"
     env = ["python3", "check.py", "env"]
     file = ["python3", "check.py", "file"]
@@ -118,6 +160,20 @@ assert not Path("unapproved").exists()
         route["tools"].append(dict(argv=["yarn", "install"], approval="automatic", connect=["example.org"],
             binaries=tools, direct=[dict(resource="example", file=".npmrc",
                 template="registry=https://example.org/\n//example.org/:_authToken={{secret}}\nalways-auth=true\n")]))
+    if brokered:
+        other = "vault.deskvm.invalid/deskvm/v1/registry"
+        route["hosts"].append(other)
+        route["bindings"].append(dict(name="registry",destination=other))
+        yarn = route["tools"][-1]
+        del yarn["direct"]
+        yarn["brokered"]=dict(auth="bearer",delivery=dict(resource="registry",file=".npmrc",
+            template="registry={{endpoint}}/\n//{{authority}}/:_authToken={{secret}}\nalways-auth=true\n"))
+        for op in ("basic","api_key","reflect","confirm"):
+            config=dict(auth="api_key",delivery=dict(resource="registry",env="DEMO_TOKEN"),endpoint_env="SERVICE")
+            if op=="basic":
+                config.update(auth="basic",username="demo")
+            route["tools"].append(dict(argv=["python3","read.py",op,marker],
+                approval="ask" if op=="confirm" else "automatic",connect=["example.org"],brokered=config))
     recipe = lib.root / "project.json"
     recipe.write_bytes(dump(dict(name="Example", environment="Debian arm64", ceiling=dict(outbound=route),
                                  profiles=[dict(name="dev", https_hosts=route["hosts"])])))
@@ -125,7 +181,12 @@ assert not Path("unapproved").exists()
     cli("workspace", "template", "save", pin, recipe, version)
     key = lib.root / "paired.key"
     cli("workspace", "template", "pair", version, "dev", "Developer", "feature", key)
-    assert lib.rpc(key, "workspace_profile", project="feature")["policy"]["local_vault"] is True
+    policy=lib.rpc(key, "workspace_profile", project="feature")["policy"]
+    assert policy["local_vault"] is True
+    if brokered:
+        assert lib.cli("workspace","template","export",version).returncode!=0
+        assert policy["tools"][2]["mode"]=="brokered" and policy["tools"][2]["method"]=="GET"
+        assert "DEMO_TOKEN" not in str(policy) and "CERTIFICATE" not in str(policy)
     state = lib.rpc(key, "acquire", project="feature", request_id="start", conversation="alpha",
                     profile="approved_https", ttl_seconds=600)
     scope = {k: state[k] for k in ("session", "run")}
@@ -169,7 +230,25 @@ assert not Path("unapproved").exists()
                 assert result["exit_code"] == 0, result
         assert requests == []
         asyncio.run(install())
-        assert requests == ["/releases/blob.tgz"], requests
+        if brokered:
+            assert requests == ["/private-widget","/releases/blob.tgz"], requests
+            for op in ("basic","api_key","reflect"):
+                row=command(op, ["python3","read.py",op,marker])
+                assert (row["exit_code"]==0)==(op!="reflect"), (op,row)
+            assert requests[-3:]==["/basic","/api_key","/reflect"], requests
+            with ThreadPoolExecutor(1) as pool:
+                for decision in ("deny","allow"):
+                    job=pool.submit(command,"gate-"+decision,["python3","read.py","confirm",marker])
+                    wait=until(current,lambda w:(w.get("network") or {}).get("state")=="requested",seconds=12)
+                    req=wait["network"]["request"]
+                    assert req.startswith("broker-"),req
+                    lib.rpc(None,"network_decision",session=scope["session"],version=lease["version"],request=req,decision=decision)
+                    result=job.result(timeout=45)
+                    assert (result["exit_code"]==0)==(decision=="allow"),result
+            assert requests.count("/confirm")==1, requests
+            print("PASS Brokered dynamic metadata, archive, Basic, API key, reflection refusal and per-read approval")
+        else:
+            assert requests == ["/releases/blob.tgz"], requests
         assert command("feature", ["node", "-p", "require('private-widget')"])["stdout"].strip() == "42"
         print("PASS paired MCP yarn install, one authenticated TLS archive, no gateway")
 
@@ -204,7 +283,23 @@ assert not Path("unapproved").exists()
     until(current, lambda w: not w["local_vault_connected"], seconds=12)
     assert command("after", env)["exit_code"] != 0
     assert command("alive", ["printf", "ok"])["stdout"] == "ok"
+    if brokered:
+        def history():
+            rows=lib.rpc(None,"access_history",session=scope["session"])["entries"]
+            assert not any(x in str(rows) for x in ("deskvm-sample-only","/private-widget","/releases","{{secret}}","DEMO_TOKEN"))
+            assert {r["mode"] for r in rows}=={"brokered","direct"}
+            assert {"allowed","denied","automatic"} <= {r["decision"] for r in rows}
+            assert {"interrupted","completed","denied"} <= {r["state"] for r in rows},rows
+            return rows
+        before=history()
+        press("access_history")
+        modal=until(ui,lambda v:v["modal"] and "Done" in v["modal"]["buttons"])["modal"]
+        assert "brokered" in str(modal["text"]) and "denied" in str(modal["text"])
+        ui("answer",window=modal["window"],button="Done")
     lib.rpc(None, "end", session=scope["session"], version=lease["version"])
+    if brokered:
+        assert history()==before
+        print("PASS native and owner API access history, decisions and retention after ending")
     print("PASS disconnect and refusal without losing the workspace")
 
 
@@ -214,7 +309,9 @@ if __name__ == "__main__":
         parser.add_argument("--" + arg, type=Path, required=True)
     for arg in ("node", "yarn"):
         parser.add_argument("--" + arg, type=Path)
+    parser.add_argument("--brokered",action="store_true")
     args = parser.parse_args()
+    assert not args.brokered or args.node
     assert bool(args.node) == bool(args.yarn)
     with tempfile.TemporaryDirectory(prefix="dvm-local-", dir="/private/tmp") as root:
         lib = Library(args, Path(root))
@@ -224,7 +321,18 @@ if __name__ == "__main__":
             lib.start()
             package = registry()
             def handle(host, path, headers):
-                assert host == "example.org" and path == "/releases/blob.tgz"
+                assert host == "example.org"
+                if args.brokered and path in ("/basic","/api_key","/reflect","/confirm"):
+                    if path=="/basic":
+                        import base64
+                        assert headers.get("authorization")=="Basic "+base64.b64encode(b"demo:deskvm-sample-only").decode()
+                    else:
+                        assert headers.get("x-api-key")=="deskvm-sample-only"
+                    return b"deskvm-sample-only" if path=="/reflect" else b"42"
+                if path=="/private-widget" and args.brokered:
+                    assert headers.get("authorization")=="Bearer deskvm-sample-only"
+                    return package["metadata"]
+                assert path == "/releases/blob.tgz"
                 assert headers.get("authorization") == "Bearer deskvm-sample-only"
                 return package["blob"]
             with (proxy(lib.root, handler=handle) if args.node else nullcontext()) as fixture:

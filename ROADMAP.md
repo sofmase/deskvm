@@ -10,7 +10,7 @@ DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs
 
 ## Development workspaces
 
-Current work covers a shared workspace list, [local vault activation](docs/LOCAL-VAULT.md), [Direct delivery](docs/DIRECT.md) and [the broker design](docs/BROKERED-DESIGN.md). The broker has no runtime in this release.
+Current work covers a shared workspace list, [local vault activation](docs/LOCAL-VAULT.md), [Direct delivery](docs/DIRECT.md) and [local Brokered reads](docs/BROKERED.md). Owners can review per-run access and [share or compare setups](docs/PORTABLE-SETUPS.md).
 
 The [local development flow](docs/DEVELOPMENT.md) covers one feature across several reviewed commits, approval of an exact HTTPS resource, and optional operator-run reads. Each new resource is requested at the step that needs it. Keep regular publishing in CI/CD.
 

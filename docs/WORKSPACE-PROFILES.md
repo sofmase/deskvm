@@ -1,5 +1,7 @@
 # Share a workspace setup
 
+For paired projects, [draft, export or compare setups](PORTABLE-SETUPS.md). Recipients supply their own files, connection and vault selections.
+
 A **profile** describes a job and its starting conditions. A **workspace** is a particular place to do that job. **Access policy** decides who may use a resource, when and subject to which approval. A profile can describe an intended limit. Only an enforcing system can apply it.
 
 | Start here | What you can give someone | What stays separate |

@@ -1,26 +1,26 @@
 # Brokered credentials for workspaces
 
-**Design review · NET-01.** Implementation is deferred under NET-02. No configuration option in this release enables substitution.
+**NET-01 / NET-02.** [Local Brokered GETs](BROKERED.md) run in the vault VM. This document separates the local preview from a proposed managed protocol.
 
 ## The user experience
 
 An owner selects a vault reference, an application, an approved service and a decision rule. Inside the workspace a developer or agent runs the ordinary tool. The environment or temporary configuration file contains an opaque placeholder. Only the broker may present the actual credential to the upstream service.
 
-A package installation is the first proposed test. An installation reads an index and several changing artifact paths. The registry can enforce read-only access without a list of individual package files. A second policy can require explicit consent for writes. That requires a method and resource contract the broker understands. An allowed shell command alone cannot establish what the tool will do.
+The local test performs a Yarn Classic installation. An installation reads an index and several changing artifact paths. The registry can enforce read-only access without a list of individual package files. A second policy can require explicit consent for writes. That requires a method and resource contract the broker understands. An allowed shell command alone cannot establish what the tool will do.
 
 | Mode | What the command gets | Policy decision | Status |
 | --- | --- | --- | --- |
 | Direct | Actual value in the guest | Before launch | Local preview |
 | Mediated read | Response from a reviewed path | At the first matching read | Local preview |
-| Brokered | Placeholder and a supported service endpoint | At every request | Proposal |
+| Brokered | Placeholder and a supported service endpoint | At every HTTPS GET | Local preview |
 
 ## Trust and placement
 
-Prefer an operator-run gateway outside the Mac for managed access. A separate vault VM could run the same gateway for individual use on a trusted Mac. A local administrator controls the virtualization software, storage, input and display. Neither deployment proves the integrity of a compromised Mac. Never send provider credentials to the DeskVM management service.
+Prefer an operator-run gateway outside the Mac for managed access. The local preview uses a separate vault VM on a trusted Mac. The Mac owns the VM listener, command gate and SSH channel. Each grant binds an operation, resource, lease and command. Remote enrollment and signed identity are future work. A local administrator controls the virtualization software, storage, input and display. Neither deployment proves the integrity of a compromised Mac. Never send provider credentials to the DeskVM management service.
 
 [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/get-started/) also use microVMs. Their [credential configuration](https://docs.docker.com/ai/sandboxes/configuration/credentials/) supports placeholders and header bindings. The product hypothesis to test is whether existing vaults, native Mac workflows and operator-controlled enforcement make daily work easier.
 
-## Proposed protocol
+## Proposed managed protocol
 
 1. **Enroll an instance.** Start with an authenticated user and a reviewed profile digest. Generate an ephemeral key inside a fresh guest. A trusted issuer verifies a one-time launch challenge, the enrollment policy and possession of that key. Bind a short-lived client certificate to tenant, instance, actor, profile revision, task and control epoch. The issuer and the platform trust assumption must be documented before rollout. Apple virtualization by itself supplies no proof here. A user-supplied VM name, a source address, a lease string or the current Direct recipient key is insufficient.
 2. **Resolve policy.** The broker stores mappings from the authenticated instance to opaque placeholders, vault references, destinations, allowed methods and an authentication adapter. The placeholder has no independent authority. The guest receives placeholders via the same delivery choices as Direct. Keep the private client key out of project files and the tool's environment. A guest-side connector holds it. A compromised guest can still exercise the instance's allowed rights.
@@ -29,7 +29,7 @@ Prefer an operator-run gateway outside the Mac for managed access. A separate va
 5. **Return and audit.** Return only allowed response types. Filter authentication headers, cookies and reflected credentials. Do not expose arbitrary echo endpoints. Record bounded identifiers, actor, policy digest, decision, destination class and outcome. Omit request bodies, raw URLs, secrets and placeholders. Record uncertain completion separately. Never replay a write automatically.
 6. **Revoke.** On expiry, termination, control transfer, credential rotation or policy withdrawal, reject new requests and terminate open streams. Reissue on resume, fork or restore. Never carry enrollment keys in prepared images. A completed upstream action may require independent remediation.
 
-## Release gates
+## Gates before managed or production use
 
 - In a synthetic registry, two concurrent workspaces use identical tools and different records. Swapping placeholders, replaying an expired grant or presenting an old instance after a fork yields zero upstream sends and zero credential reads.
 - Run a real installation with unlisted package versions. Verify the issuer, guest, model output, audit logs and host files with synthetic markers. Only the broker and approved upstream should see plaintext. Verify revocation on an existing connection and interrupted approval.

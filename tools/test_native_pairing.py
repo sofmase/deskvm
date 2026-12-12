@@ -145,16 +145,25 @@ def check(lib):
     answer("Resources…")
     entry = modal("Add Direct…")
     ui("field", window=entry["window"], tag=2040, choice=1)
-    ui("field", window=entry["window"], tag=2016, value="local")
+    ui("field", window=entry["window"], tag=2016, value="local,private")
     answer("Add Direct…")
     entry = modal("Add rule")
     for tag, val in ((2021,"python3 tool.py"),(2023,"LOCAL_INPUT")):
         ui("field", window=entry["window"], tag=tag, value=val)
     answer("Add rule")
+    answer("Add Brokered…")
+    entry=modal("Add rule")
+    ui("field",window=entry["window"],tag=2020,choice=1)
+    ui("field",window=entry["window"],tag=2040,choice=1)
+    for tag,val in ((2021,"python3 read.py"),(2023,"APP_KEY"),(2025,"example.org"),(2042,"SERVICE_URL")):
+        ui("field",window=entry["window"],tag=tag,value=val)
+    answer("Add rule")
     answer("Review resources")
     local_text = "\n".join(modal("Grant access")["text"])
     assert "Local vault" in local_text and "Built-in transport" in local_text and "LOCAL_INPUT" in local_text, local_text
     assert "https://vault.deskvm" not in local_text
+    assert all(term in local_text for term in ("BROKERED","GET https://example.org","api_key","SERVICE_URL","APP_KEY","Confirm each GET")),local_text
+    print("PASS native Direct and Brokered rules, exact service, approval and review")
     answer("Resources…")
     entry = modal("Add Direct…")
     ui("field", window=entry["window"], tag=2040, choice=0)
@@ -264,6 +273,14 @@ def check(lib):
             ui("field", window=form["window"], tag=tag, value=value)
         answer("Use template…")
         picker = modal("Review template")
+        assert {"Export setup…","Compare…"}<=set(picker["buttons"])
+        if not getattr(use_template,"checked",False):
+            answer("Export setup…")
+            preview=modal("Choose file…")
+            assert "stop_when" in str(preview["text"])
+            answer("Cancel")
+            picker=modal("Review template")
+            use_template.checked=True
         choices = json.loads(lib.cli("workspace", "template", "list").stdout)
         selected = next(i for i, row in enumerate(choices) if row["version"] == version)
         ui("field", window=picker["window"], tag=2011, choice=selected)

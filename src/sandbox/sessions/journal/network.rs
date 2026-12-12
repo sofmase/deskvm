@@ -10,6 +10,20 @@ pub(crate) struct Grant {
     pub state: String,
 }
 impl Journal {
+    /// Owner-only. Keep bounded delivery metadata when the ordinary event journal is cleared.
+    pub(crate) fn access_history(&self, session: &str) -> Result<Value> {
+        self.get(session)?;
+        let mut q=self.0.prepare("SELECT seq,at,actor,mode,resource,service,decision,state FROM tool_access
+            WHERE session=? ORDER BY seq DESC LIMIT 256").msg()?;
+        let rows=q.query_map([session], |r|Ok(json!({
+            "sequence":r.get::<_,i64>(0)?, "at":r.get::<_,i64>(1)?,
+            "actor":r.get::<_,String>(2)?, "mode":r.get::<_,String>(3)?,
+            "resource":r.get::<_,String>(4)?, "service":r.get::<_,Option<String>>(5)?,
+            "decision":r.get::<_,String>(6)?, "state":r.get::<_,String>(7)?
+        }))).msg()?.collect::<rusqlite::Result<Vec<_>>>().msg()?;
+        Ok(json!({"session":session,"entries":rows}))
+    }
+
     pub(in super::super) fn reconcile_network(&mut self) -> Result<()> {
         let tx = self
             .0
@@ -53,9 +67,9 @@ impl Journal {
         seconds: u32,
     ) -> Result<Value> {
         if s.policy.outbound.as_ref().is_some_and(|r| r.local_vault) {
-            return Err("Local vault resources are available only through reviewed Direct commands.".into());
+            return Err("Local vault resources are available only through reviewed Direct commands or Brokered reads.".into());
         }
-        if id.starts_with("owner-tool-") || id.starts_with("direct-") {
+        if id.starts_with("owner-tool-") || id.starts_with("direct-") || id.starts_with("broker-") {
             return Err("Reserved tool request identifier.".into());
         }
         if s.profile != "approved_https"
@@ -223,14 +237,18 @@ impl Journal {
         // Only a worker-created Direct request can have this reserved prefix.
         // Index the immutable reviewed rule so the owner can identify the
         // exact command even when several rules use one alias.
+        let mut broker=None;
         if direct {
             let r=s.policy.outbound.as_ref().ok_or("Missing policy.")?;
             let t=r.tools.get(tool_index).ok_or("Missing reviewed tool.")?;
-            if !t.direct.iter().any(|d| r.resolve_resource(&d.resource).ok()==Some(host))
+            if !t.deliveries().iter().any(|d| r.resolve_resource(&d.resource).ok()==Some(host))
                 || automatic != (t.approval==crate::sandbox::tool::Approval::Automatic) {
                 return Err("Direct rule changed.".into());
             }
-            request = format!("direct-{tool_index}-{request}");
+            if let Some(b)=&t.brokered {
+                broker=Some((&t.connect[0],&b.auth));
+                request=format!("broker-{tool_index}-{request}");
+            } else {request = format!("direct-{tool_index}-{request}");}
         }
         // Owner-originated reads stay bound to the active owner operation and its control version.
         if s.owner == "human" {
@@ -255,7 +273,19 @@ impl Journal {
         let mut event_data=json!({"request":request,"operation":op,"host":host,
             "method":if local {"LOCAL"} else {"GET"}, "expires":expires,
             "via":if direct {"direct"}else{"tool"},"automatic":automatic});
+        if let Some((service,auth))=broker {
+            event_data["method"]=json!("GET");
+            event_data["service"]=json!(service);
+            event_data["auth"]=json!(auth);
+            event_data["via"]=json!("brokered");
+        }
         if !local {event_data["port"]=json!(443);}
+        let alias=s.policy.outbound.as_ref().and_then(|r|r.binding_name(host)).ok_or("No reviewed alias.")?;
+        let mode=if broker.is_some() {"brokered"} else if direct {"direct"} else {"mediated"};
+        tx.execute("INSERT INTO tool_access(session,request,at,actor,mode,resource,service,decision,state)
+            VALUES(?,?,unixepoch(),?,?,?,?,?,?)", params![session,request,s.owner,mode,alias,
+                broker.map(|b| b.0),if automatic {"automatic"} else {"pending"},state]).msg()?;
+        tx.execute("DELETE FROM tool_access WHERE seq <= (SELECT max(seq) FROM tool_access)-512",[]).msg()?;
         event(&tx,session,"network_requested",&event_data)?;
         if automatic {
             event(

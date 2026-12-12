@@ -1,5 +1,6 @@
 //! One vault console can serve one controller of one run. Only the owner app
-//! publishes a live receipt. The VM worker still needs a consumed Direct grant.
+//! publishes a live receipt. The VM worker still needs a consumed tool grant.
+pub(crate) mod broker;
 use super::*;
 use crate::sandbox::sessions::{self, Session};
 use std::collections::BTreeMap;
@@ -48,6 +49,7 @@ fn location(key: &str) -> PathBuf {
 
 #[derive(Serialize, serde::Deserialize)]
 struct Receipt {
+    owner_pid: u32,
     sid: String,
     identity: String,
     until: i64,
@@ -60,7 +62,9 @@ fn read(path: &std::path::Path, time: i64) -> Option<Receipt> {
         .open(path)
         .ok()?;
     // A stale file after an app exit can never reactivate a console.
-    if !matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+    // Readers must never appear to each other as an active writer on a stale file.
+    let held = |f: &File| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock));
+    if !held(&file) {
         return None;
     }
     let mut data = String::new();
@@ -69,6 +73,19 @@ fn read(path: &std::path::Path, time: i64) -> Option<Receipt> {
         .read_to_string(&mut data)
         .ok()?;
     let r: Receipt = serde_json::from_str(&data).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    let current = fs::symlink_metadata(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !current.is_file()
+        || opened.ino() != current.ino()
+        || opened.dev() != current.dev()
+        || r.owner_pid == 0
+        || r.owner_pid > i32::MAX as u32
+        || unsafe { libc::kill(r.owner_pid as i32, 0) } != 0
+        || !held(&file)
+    {
+        return None;
+    }
     (r.until > time && hex(&r.sid, 32)).then_some(r)
 }
 
@@ -93,6 +110,7 @@ struct Published {
 impl Drop for Published {
     fn drop(&mut self) {
         disconnect();
+        let _ = self._lock.unlock();
     }
 }
 
@@ -126,12 +144,13 @@ pub(crate) fn start(_ticket: Ticket, provider: Provider, s: Session) -> Result<(
     let route = s.policy.outbound.as_ref().ok_or(UNAVAILABLE)?;
     route.transport()?;
     let mut rules = BTreeMap::<String, Vec<serde_json::Value>>::new();
-    for tool in &route.tools {
-        for d in &tool.direct {
+    for (index, tool) in route.tools.iter().enumerate() {
+        for d in tool.deliveries() {
             let dest = route.resolve_resource(&d.resource)?;
             let alias = dest.rsplit('/').next().ok_or(UNAVAILABLE)?;
             rules.entry(alias.to_owned()).or_default().push(json!({
-                "argv":tool.argv, "approval":tool.approval, "connect":tool.connect
+                "argv":tool.argv, "approval":tool.approval, "connect":tool.connect, "index":index,
+                "brokered":tool.brokered.as_ref().map(|b|json!({"auth":b.auth,"username":b.username}))
             }));
         }
     }
@@ -151,7 +170,7 @@ pub(crate) fn start(_ticket: Ticket, provider: Provider, s: Session) -> Result<(
     );
     let config = json!({"provider":provider.id(),"mode":"direct","scope":key,"pairing":pairing,
         "project":s.project,"run":s.run,"controller":s.owner,"version":s.version,
-        "expires":expires,"rules":rules});
+        "expires":expires,"rules":rules,"trusted_ca":route.trusted_ca});
     let source = launch_source(provider, config.to_string())?;
     let result = (|| {
         let mut receipt = None;
@@ -176,6 +195,7 @@ else echo preparing; fi"#,
                     receipt = Some(publish(
                         location(&key),
                         Receipt {
+                            owner_pid: std::process::id(),
                             sid: source.sid.clone(),
                             identity: source.identity.clone(),
                             until,
@@ -257,6 +277,7 @@ mod tests {
             .open(&path)
             .unwrap();
         let r = Receipt {
+            owner_pid: std::process::id(),
             sid: "a".repeat(32),
             identity: "synthetic".into(),
             until: 100,
@@ -266,8 +287,21 @@ mod tests {
         file.try_lock().unwrap();
         assert_eq!(read(&path, 90).unwrap().sid, r.sid);
         assert!(read(&path, 100).is_none());
+        // An inherited descriptor must not extend normal owner shutdown.
+        let inherited = file.try_clone().unwrap();
+        file.unlock().unwrap();
         drop(file);
         assert!(read(&path, 90).is_none());
+        drop(inherited);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..128 {
+                        assert!(read(&path, 90).is_none());
+                    }
+                });
+            }
+        });
         fs::remove_file(path).unwrap();
     }
 }

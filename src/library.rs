@@ -253,6 +253,11 @@ define_class!(
             self.update_resource_fields(sender);
         }
 
+        #[unsafe(method(brokerAuth:))]
+        fn broker_auth(&self,sender:&NSPopUpButton) {
+            self.update_broker_auth(sender);
+        }
+
         #[unsafe(method(directDelivery:))]
         fn direct_delivery(&self, sender: &NSPopUpButton) {
             self.update_direct_fields(sender);

@@ -30,7 +30,20 @@ pub(crate) struct Direct {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Brokered {
+    pub delivery: Direct,
+    pub auth: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_env: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Tool {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brokered: Option<Brokered>,
     pub argv: Vec<String>,
     pub approval: Approval,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -46,6 +59,70 @@ pub(crate) struct Tool {
     /// Pinned JSON documents can point to other exact paths in the same tool.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub json_links: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Tool {
+    pub(crate) fn deliveries(&self) -> &[Direct] {
+        match &self.brokered {
+            Some(b) => std::slice::from_ref(&b.delivery),
+            None => &self.direct,
+        }
+    }
+}
+
+// One exact HTTPS service. The broker owns the upstream method and header.
+// Using a separate wire field makes older builds reject, not downgrade, this rule.
+pub(crate) fn broker_path(p: &str) -> bool {
+    if p == "/" {
+        return true;
+    }
+    if p.len() > 512 || p.contains("//") {
+        return false;
+    }
+    // Scoped packages can encode the separator after the scope, never an
+    // arbitrary escape, empty segment or traversal component.
+    let canonical = p.replace("%2f", "/").replace("%2F", "/");
+    p.split('/')
+        .filter(|s| s.contains('%'))
+        .all(|s| s.starts_with('@') && s.matches('%').count() == 1)
+        && !canonical.contains("//")
+        && path(canonical.strip_suffix('/').unwrap_or(&canonical))
+}
+
+fn validate_broker(t: &Tool, b: &Brokered, route: &Outbound) -> Result<(), String> {
+    if !route.local_vault || !t.direct.is_empty() || t.connect.len() != 1 {
+        return Err(
+            "Brokered needs a local vault, one service hostname and no Direct bindings.".into(),
+        );
+    }
+    match b.auth.as_str() {
+        "basic" if b.username.as_deref().is_some_and(simple) => (),
+        "bearer" | "api_key" if b.username.is_none() => (),
+        _ => return Err("Choose Bearer, X-API-Key or Basic with a simple username.".into()),
+    }
+    if let Some(name) = &b.endpoint_env {
+        if !direct_key(name)
+            || [b.delivery.env.as_ref(), b.delivery.path_env.as_ref()].contains(&Some(name))
+        {
+            return Err("Use a separate variable for the local endpoint.".into());
+        }
+    } else if !b
+        .delivery
+        .template
+        .as_deref()
+        .is_some_and(|s| s.contains("{{endpoint}}"))
+    {
+        return Err("Set an endpoint variable or include {{endpoint}} in the file.".into());
+    }
+    if route.tools.iter().any(|other| {
+        other
+            .direct
+            .iter()
+            .any(|d| d.resource == b.delivery.resource)
+    }) {
+        return Err("Keep Brokered resources separate from Direct credentials.".into());
+    }
+    Ok(())
 }
 
 fn simple(s: &str) -> bool {
@@ -118,7 +195,7 @@ fn validate_direct(t: &Tool, route: &Outbound) -> Result<(), String> {
     let mut names = BTreeSet::new();
     let mut files = BTreeSet::new();
     let mut sources = BTreeSet::new();
-    for binding in &t.direct {
+    for binding in t.deliveries() {
         route.resolve_resource(&binding.resource)?;
         if !sources.insert(&binding.resource)
             || binding.env.is_some() == binding.file.is_some()
@@ -181,12 +258,15 @@ pub(super) fn validate(route: &Outbound) -> Result<(), String> {
         {
             return Err("Specify a unique exact argument list starting with a tool name.".into());
         }
-        if !t.direct.is_empty() {
+        if let Some(b) = &t.brokered {
+            validate_broker(t, b, route)?;
+        }
+        if !t.deliveries().is_empty() {
             validate_direct(t, route)?;
         } else if !t.connect.is_empty() {
             return Err("CONNECT destinations require an explicit Direct rule.".into());
         }
-        if (t.routes.is_empty() && t.direct.is_empty())
+        if (t.routes.is_empty() && t.deliveries().is_empty())
             || t.routes.len() > 32
             || t.routes
                 .iter()
@@ -194,7 +274,7 @@ pub(super) fn validate(route: &Outbound) -> Result<(), String> {
         {
             return Err("Map each exact tool path to an approved resource in this profile.".into());
         }
-        if (t.endpoints.is_empty() && t.direct.is_empty())
+        if (t.endpoints.is_empty() && t.deliveries().is_empty())
             || t.endpoints.len() > 8
             || t.endpoints.iter().any(|(key, v)| {
                 !(1..=80).contains(&key.len())
@@ -348,6 +428,49 @@ mod tests {
     use super::*;
     use crate::sandbox::WorkspacePolicy;
     use serde_json::json;
+
+    #[test]
+    fn brokered_paths_and_policy_are_narrow() {
+        for p in ["/", "/@team%2fwidget", "/artifacts/1.2/a.tgz", "/api/v1/"] {
+            assert!(broker_path(p));
+        }
+        for p in [
+            "//", "/a/../b", "/a/%2f", "/@a%2F..", "/a?#", "/@a%252f", "/a//b", "/a%00",
+        ] {
+            assert!(!broker_path(p));
+        }
+        let mut p = WorkspacePolicy::default();
+        p.development_resources(super::super::policy::LOCAL_VAULT, "demo=test", "")
+            .unwrap();
+        let mut r = p.outbound.unwrap();
+        r.hosts.push("example.org".into());
+        let good = json!({"argv":["read"],"connect":["example.org"],"approval":"ask",
+            "brokered":{"auth":"bearer","endpoint_env":"SERVICE","delivery":{"resource":"demo","env":"TOKEN"}}});
+        r.tools = vec![serde_json::from_value(good.clone()).unwrap()];
+        validate(&r).unwrap();
+        for change in [
+            json!({"connect":[]}),
+            json!({"connect":["example.com"]}),
+            json!({"direct":[{"env":"KEY","resource":"demo"}]}),
+            json!({"routes":{"/":"demo"}}),
+            json!({"brokered":{"auth":"unsupported","endpoint_env":"SERVICE","delivery":{"resource":"demo","env":"TOKEN"}}}),
+            json!({"brokered":{"auth":"bearer","endpoint_env":"TOKEN","delivery":{"resource":"demo","env":"TOKEN"}}}),
+        ] {
+            let mut v = good.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            r.tools = vec![serde_json::from_value(v).unwrap()];
+            assert!(validate(&r).is_err());
+        }
+        r.tools = vec![
+            serde_json::from_value(good).unwrap(),
+            serde_json::from_value(json!(
+            {"argv":["other"],"approval":"ask","direct":[{"env":"KEY","resource":"demo"}]}))
+            .unwrap(),
+        ];
+        assert!(validate(&r).is_err());
+    }
 
     #[test]
     fn guest_tool_pin_uses_the_same_contract_for_dialog_and_template() {

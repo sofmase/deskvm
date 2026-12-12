@@ -443,7 +443,7 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
             let version=version.parse::<i64>().map_err(|_|USAGE)?;
             match crate::send(&format!("vault-for-run {id} {version}")).as_deref().map(str::trim) {
                 Some("ok")=>Ok("Continue in the DeskVM owner window.".into()),
-                _=>Err("Open a ready local Direct workspace and check the current lease.".into())
+                _=>Err("Open a ready local vault workspace and check the current lease.".into())
             }
         }
         ["vaults", tail @ ..] => {

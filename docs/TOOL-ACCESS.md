@@ -1,6 +1,6 @@
 # Mediated reads for a configured tool
 
-Use this mode for a reviewed set of responses. For ordinary dependencies that change over time, see [Direct](DIRECT.md) for per-command delivery via a temporary file or environment variable. Direct gives trusted workload code access to the real value. [Brokered substitution](BROKERED-DESIGN.md) remains a proposal.
+Use this mode for a reviewed set of responses. For ordinary dependencies that change over time, see [Direct](DIRECT.md) for per-command delivery via a temporary file or environment variable. Direct gives trusted workload code access to the real value. [Brokered reads](BROKERED.md) let the vault authenticate each HTTPS GET to one trusted service. The command receives a placeholder.
 
 Ask your paired agent to install the dependencies and test a feature. It runs `yarn install`. The first private package request reaches an operator service, which uses a credential from the configured source. The agent receives the package. It never needs a separate fetch step or a token in chat.
 

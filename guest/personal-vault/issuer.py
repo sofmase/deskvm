@@ -19,9 +19,9 @@ from providers import BASE, Stop
 
 def select(client, config):
     from picker import choose, title
-    print("Direct access for", json.dumps(config["project"]), "· Run", config["run"])
+    print("Vault access for", json.dumps(config["project"]), "· Run", config["run"])
     print("Controller", config["controller"], "· Lease", config["version"])
-    print("Only connect trusted projects. Commands and their children can copy real passwords.")
+    print("Direct supplies a password to the command. Brokered allows reads through the vault.")
     client.connect()
     entries = list(client.entries())
     if config["provider"] == "sample":
@@ -57,7 +57,8 @@ def select(client, config):
         print("\nResource", alias)
         for rule in rules:
             print(" ", json.dumps(rule["argv"]), "·", rule["approval"],
-                  "· destinations", json.dumps(rule["connect"]))
+                  "· destinations", json.dumps(rule["connect"]),
+                  "· Brokered GET " + rule["brokered"]["auth"] if rule.get("brokered") else "· Direct")
         if alias in selected:
             print("Remembered selection. Confirm below.")
             continue
@@ -76,6 +77,10 @@ def select(client, config):
             break
     if not selected:
         raise Stop("No logins selected.")
+    direct = {e.uid for alias,e in selected.items() if any(not r.get("brokered") for r in config["rules"][alias])}
+    if any(e.uid in direct and any(r.get("brokered") for r in config["rules"][alias])
+           for alias,e in selected.items()):
+        raise Stop("Choose different records for Direct and Brokered access.")
     print("\nOnly for this run and controller, up to 15 minutes. Close this window to disconnect.")
     for alias, e in selected.items():
         print(alias, "←", title(e.label), "·", title(e.username), "·", title(e.uid[-6:]))
@@ -130,6 +135,7 @@ def serve(client, config, selected):
             raise Stop("This lease ended.")
         write(Path("ready"), str(until))
         print("Connected. Ctrl-C disconnects this run.", flush=True)
+        seen = set()
         while live():
             try:
                 conn, _ = server.accept()
@@ -139,11 +145,23 @@ def serve(client, config, selected):
                 conn.settimeout(3)
                 try:
                     with conn.makefile("rb") as f:
-                        request = json.loads(f.readline(1024))
-                    packet = issue(client, selected, request, config["scope"], live)
-                    if live():
-                        conn.sendall(packet.encode("ascii"))
-                except (OSError, TypeError, ValueError, KeyError):
+                        request = json.loads(f.readline(2048))
+                    if "read" in request:
+                        import broker
+                        body = broker.read(client, selected, request, config, seen, live)
+                        if live():
+                            conn.sendall(b"B" + len(body).to_bytes(4, "big") + body)
+                    else:
+                        rules = config["rules"][request["alias"]]
+                        if not rules or any(r.get("brokered") for r in rules):
+                            raise ValueError()
+                        packet = issue(client, selected, request, config["scope"], live)
+                        if live():
+                            conn.sendall(packet.encode("ascii"))
+                except Stop:
+                    raise
+                except Exception:
+                    # Neither provider errors nor response data belong on the console.
                     continue
 
 
@@ -152,8 +170,16 @@ def relay():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(35)
         conn.connect("issuer.sock")
-        conn.sendall(canonical(json.loads(sys.stdin.buffer.readline(1024))) + b"\n")
+        request = json.loads(sys.stdin.buffer.readline(2048))
+        conn.sendall(canonical(request) + b"\n")
         with conn.makefile("rb") as f:
+            if "read" in request:
+                reply = f.read(4*1024*1024 + 6)
+                if (len(reply) < 5 or reply[0:1] != b"B"
+                        or int.from_bytes(reply[1:5], "big") != len(reply)-5):
+                    raise ValueError()
+                sys.stdout.buffer.write(reply)
+                return
             packet = f.read(8313)
         if not re.fullmatch(b"[a-f0-9]{8312}", packet):
             raise ValueError()

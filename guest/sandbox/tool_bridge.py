@@ -12,11 +12,14 @@ import threading
 PORT = 4873
 
 
-def fetch(ticket, path, recipient=""):
+def fetch(ticket, path, recipient="", *, placeholder=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(115)
         conn.connect("/run/deskvm-https.sock")
-        conn.sendall(json.dumps(dict(ticket=ticket, host="", path=path, recipient=recipient)).encode()+b"\n")
+        request = dict(ticket=ticket, host="", path=path, recipient=recipient)
+        if placeholder is not None:
+            request["placeholder"] = placeholder
+        conn.sendall(json.dumps(request).encode()+b"\n")
         with conn.makefile("rb") as stream:
             reply = json.loads(stream.readline(8192))
             if reply.get("ok") is not True:
@@ -104,6 +107,10 @@ def run(index, ticket, argv):
 
     cache = {}
     env = dict(os.environ, PATH=folder + ":" + os.environ["PATH"])
+    if tool.get("brokered"):
+        sys.path.insert(0, "/usr/local/lib/deskvm")
+        import brokered_command
+        return brokered_command.run(tool, env, ticket, fetch)
     if tool.get("direct"):
         sys.path.insert(0, "/usr/local/lib/deskvm")
         import direct_command

@@ -127,9 +127,12 @@ impl Outbound {
     /// For display only. A request identifier is never proof of a grant.
     pub(crate) fn direct_summary(&self, request:&str, host:&str) -> Option<String> {
         let id = request.strip_prefix("owner-tool-").unwrap_or(request);
-        let (index,_) = id.strip_prefix("direct-")?.split_once('-')?;
+        let (index,_) = id.strip_prefix("direct-").or_else(|| id.strip_prefix("broker-"))?.split_once('-')?;
         let tool = self.tools.get(index.parse::<usize>().ok()?)?;
-        let d=tool.direct.iter().find(|d|self.resolve_resource(&d.resource).ok()==Some(host))?;
+        let d=tool.deliveries().iter().find(|d|self.resolve_resource(&d.resource).ok()==Some(host))?;
+        if let Some(b)=&tool.brokered {
+            return Some(format!("Command · {}\nOne GET · https://{} · {} · read-only service",tool.argv.join(" "),tool.connect.first()?,b.auth));
+        }
         let output=if let Some(env)=&d.env {format!("Environment · {env}")}
             else {format!("Temporary file · ~/{}",d.file.as_ref()?)};
         let targets=if tool.connect.is_empty(){"No network destinations".to_string()}
@@ -172,8 +175,8 @@ impl Outbound {
 
     fn validate(&self) -> Result<(), String> {
         self.transport()?;
-        if self.local_vault && self.tools.iter().any(|t| t.direct.is_empty()) {
-            return Err("Use Direct commands with the local vault.".into());
+        if self.local_vault && self.tools.iter().any(|t| t.deliveries().is_empty()) {
+            return Err("Use Direct or Brokered commands with the local vault.".into());
         }
         if self.hosts.is_empty()
             || self.hosts.len() > 32

@@ -84,16 +84,21 @@ def copy_output(source, sink, values):
 
 
 def run(tool, aliases, env, ticket, fetch):
+    def resolve(key):
+        recipient = Recipient({"purpose": "deskvm-direct-v1", "alias": aliases[key]})
+        sealed = fetch(ticket, key, recipient.public).decode("ascii")
+        return recipient.consume(sealed)["value"]
+    return execute(tool, tool["direct"], env, resolve, ticket)
+
+
+def execute(tool, bindings, env, resolve, ticket=None):
     os.umask(0o077)
     with ExitStack() as cleanup:
         home = cleanup.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
         env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_CACHE_HOME=home + "/.cache")
         values = []
-        for item in tool["direct"]:
-            key = item["resource"]
-            recipient = Recipient({"purpose": "deskvm-direct-v1", "alias": aliases[key]})
-            sealed = fetch(ticket, key, recipient.public).decode("ascii")
-            value = recipient.consume(sealed)["value"]
+        for item in bindings:
+            value = resolve(item["resource"])
             if not isinstance(value, str) or not value or "\0" in value:
                 raise ValueError()
             values.append(value.encode())
@@ -110,7 +115,7 @@ def run(tool, aliases, env, ticket, fetch):
                 if "path_env" in item:
                     env[item["path_env"]] = str(target)
 
-        if tool.get("connect"):
+        if ticket is not None and tool.get("connect"):
             allowed = {host + ":443": host for host in tool["connect"]}
             server = cleanup.enter_context(connect_proxy(allowed, ticket))
             threading.Thread(target=server.serve_forever, daemon=True).start()

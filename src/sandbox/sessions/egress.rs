@@ -44,6 +44,22 @@ struct Gate {
     state: Mutex<State>,
     idle: Condvar,
 }
+fn placeholder_matches(ticket: &str, presented: Option<&str>) -> bool {
+    presented.is_some_and(|s|s==digest(format!("deskvm-broker-v1:{ticket}").as_bytes()))
+}
+
+#[cfg(test)]
+#[test]
+fn separate_instance_and_fresh_command_required() {
+    let cmd = unique().unwrap();
+    let other = unique().unwrap();
+    let token=digest(format!("deskvm-broker-v1:{cmd}").as_bytes());
+    assert!(placeholder_matches(&cmd,Some(&token)));
+    assert!(!placeholder_matches(&other,Some(&token)));
+    assert!(!placeholder_matches(&cmd,None));
+    assert!(!placeholder_matches(&cmd,Some(&cmd)));
+}
+
 impl Gate {
     fn begin(&self, access: Access) -> Result<String> {
         let ticket = unique()?;
@@ -88,6 +104,8 @@ impl Gate {
             recipient: String,
             #[serde(default)]
             connect: bool,
+            #[serde(default)]
+            placeholder: Option<String>,
         }
         let data = frame(&mut BufReader::new(&*stream), 8192)?;
         let mut fetch: Fetch =
@@ -108,6 +126,17 @@ impl Gate {
                 Ok(())
             };
             verify_activation()?;
+            let broker = match &scope.access {
+                Access::Tool {tool_index,..} => self.route.tools.get(*tool_index)
+                    .and_then(|t|t.brokered.as_ref()).map(|b|(*tool_index,b,fetch.path.clone())),
+                _=>None,
+            };
+            if broker.is_some() {
+                if fetch.connect || !fetch.host.is_empty() || !fetch.recipient.is_empty()
+                    || !crate::sandbox::tool::broker_path(&fetch.path)
+                    || !placeholder_matches(&scope.ticket,fetch.placeholder.as_deref())
+                { return Err("Invalid brokered read.".into()); }
+            } else if fetch.placeholder.is_some() {return Err("No brokered tool.".into());}
             if fetch.connect {
                 let Access::Tool {
                     direct: true,
@@ -168,8 +197,11 @@ impl Gate {
                     used,
                     ..
                 } => {
-                    let name = routes.get(&fetch.path).ok_or("Unknown tool path.")?;
-                    if !fetch.host.is_empty() || !used.lock().unwrap().insert(fetch.path.clone()) {
+                    let name = match &broker {
+                        Some((_,b,_))=>&b.delivery.resource,
+                        None=>routes.get(&fetch.path).ok_or("Unknown tool path.")?,
+                    };
+                    if !fetch.host.is_empty() || (broker.is_none() && !used.lock().unwrap().insert(fetch.path.clone())) {
                         return Err("Tool path unavailable or already consumed.".into());
                     }
                     let dest = self.route.resolve_resource(name)?;
@@ -178,7 +210,7 @@ impl Gate {
                     fetch.host = host.to_owned();
                     fetch.path = format!("/{alias}");
                     let grant =
-                        db.tool_grant(&self.session, operation, dest, *automatic, direct, *tool_index)?;
+                        db.tool_grant(&self.session, operation, dest, *automatic, direct || broker.is_some(), *tool_index)?;
                     if let Err(e) = db.await_tool(&self.session, &grant, &scope.open, activation) {
                         db.close_tool(&self.session, &grant)?;
                         return Err(e);
@@ -214,13 +246,21 @@ impl Gate {
                 return Err(e);
             }
             let live = || -> Result<()> {
+                if let Some(sid) = activation
+                    && crate::personal::vault::local::activation(&db.get(&self.session)?).as_deref()!=Some(sid) {
+                    return Err("Vault disconnected.".into());
+                }
                 if !scope.open.load(Ordering::Acquire) || !db.network_live(&self.session, &grant)? {
                     return Err("Network request was revoked or expired.".into());
                 }
                 Ok(())
             };
             let response = (|| {
-                let body = if self.route.local_vault {
+                let body = if let Some((index,_,ref path)) = broker {
+                    live()?;
+                    crate::personal::vault::local::broker::get(&db.get(&self.session)?,index,grant.expires,
+                        path,activation.ok_or("Missing vault lease.")?,&live)?
+                } else if self.route.local_vault {
                     if !direct || !self.route.local_resource(&grant.host) {
                         return Err("This route accepts only local Direct credentials.".into());
                     }

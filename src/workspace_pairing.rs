@@ -118,13 +118,94 @@ impl Manager {
         dialog.setAccessoryView(Some(&content));
         dialog.addButtonWithTitle(&ns("Review template"));
         dialog.addButtonWithTitle(&ns("Back"));
-        if dialog.runModal() != 1000 {
-            return false;
+        dialog.addButtonWithTitle(&ns("Export setup…"));
+        dialog.addButtonWithTitle(&ns("Compare…"));
+        loop {
+            let action=dialog.runModal();
+            if action==1000 {break;}
+            let Some((_,id,_))=choices.get(menu.indexOfSelectedItem() as usize) else {return false};
+            let result=match action {
+                1002=>self.export_setup(id),
+                1003=>{
+                    let picker=NSAlert::new(self.mtm());
+                    picker.setMessageText(&ns("Compare saved versions"));
+                    picker.setInformativeText(&ns(&format!("Compare {} with another version. Existing connections keep their settings.",&id[..12])));
+                    let list=NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm()),rect(0.,0.,490.,28.),false);
+                    let mut versions=Vec::new();
+                    for (name,key,_) in &choices{
+                        if key!=id && !versions.contains(&key){
+                            versions.push(key);
+                            list.addItemWithTitle(&ns(&format!("{} · {}",name,&key[..12])));
+                        }
+                    }
+                    if versions.is_empty(){self.alert("One version saved","Save another version to compare.");continue;}
+                    picker.setAccessoryView(Some(&list));
+                    picker.addButtonWithTitle(&ns("Compare"));
+                    picker.addButtonWithTitle(&ns("Cancel"));
+                    if picker.runModal()!=1000 {continue;}
+                    let Some(other)=versions.get(list.indexOfSelectedItem() as usize) else {continue};
+                    crate::sandbox::templates::portable::compare(id,other).map(|result|{
+                        let d=NSAlert::new(self.mtm());
+                        d.setMessageText(&ns("Changes between setups"));
+                        let text=serde_json::to_string_pretty(&result).unwrap();
+                        d.setAccessoryView(Some(&self.pairing_text(&text,320.)));
+                        d.addButtonWithTitle(&ns("Done"));
+                        d.runModal();
+                    })
+                }
+                _=>return false,
+            };
+            if let Err(reason)=result{ self.alert("Cannot use this setup",&reason); }
         }
         let Some((_, id, profile)) = choices.get(menu.indexOfSelectedItem() as usize) else {
             return false;
         };
         draft.selection = Some((id.clone(), profile.clone()));
+        true
+    }
+
+    fn export_setup(&self,id:&str)->Result<(),String>{
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::io::Write;
+        let spec=crate::sandbox::templates::portable::export(id)?;
+        let text=serde_json::to_string_pretty(&spec).map_err(|e|e.to_string())?;
+        let review=NSAlert::new(self.mtm());
+        review.setMessageText(&ns("Review setup before sharing"));
+        review.setInformativeText(&ns("All profiles in this version. Check names, commands, guidance and templates for private text. No project files, active connections or vault selections are included."));
+        review.setAccessoryView(Some(&self.pairing_text(&text,300.)));
+        review.addButtonWithTitle(&ns("Choose file…"));
+        review.addButtonWithTitle(&ns("Cancel"));
+        if review.runModal()!=1000{return Ok(());}
+        let panel=objc2_app_kit::NSSavePanel::savePanel(self.mtm());
+        panel.setNameFieldStringValue(&ns(&format!("setup-{}.json",&id[..12])));
+        if panel.runModal()!=NSModalResponseOK{return Ok(());}
+        let path=panel.URL().and_then(|u|u.path()).ok_or("Select a new file.")?;
+        let mut f=std::fs::OpenOptions::new().mode(0o600).write(true).create_new(true)
+            .open(path.to_string()).map_err(|_|"Choose a new filename. Existing files are preserved.")?;
+        f.write_all(text.as_bytes()).and_then(|_|f.sync_all()).map_err(|_|"Could not save the setup.".into())
+    }
+
+    fn load_setup(&self,setup:&mut PairingSetup)->bool{
+        let panel=NSOpenPanel::openPanel(self.mtm());
+        panel.setMessage(Some(&ns("Choose a reviewed setup for your project copy.")));
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        if panel.runModal()!=NSModalResponseOK{return false;}
+        let Some(path)=panel.URL().and_then(|u|u.path()) else {return false;};
+        let entries=match crate::sandbox::templates::portable::load(std::path::Path::new(&path.to_string())){
+            Ok(v)=>v,Err(e)=>{self.alert("Check setup",&e);return false;}
+        };
+        let dialog=NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns("Choose a profile"));
+        dialog.setInformativeText(&ns("Replace the draft limits for this project. Review files, tool hashes and permissions before granting access."));
+        let list=NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm()),rect(0.,0.,440.,28.),false);
+        for (name,_) in &entries {list.addItemWithTitle(&ns(name));}
+        dialog.setAccessoryView(Some(&list));
+        dialog.addButtonWithTitle(&ns("Review changes"));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        if dialog.runModal()!=1000{return false;}
+        let Some((_,policy))=entries.get(list.indexOfSelectedItem() as usize) else {return false;};
+        setup.policy=policy.clone();
         true
     }
 
@@ -528,6 +609,15 @@ impl Manager {
         }
     }
 
+    fn update_broker_auth(&self,auth:&NSPopUpButton){
+        let Some(form)=(unsafe{auth.superview()}) else{return;};
+        let basic=auth.indexOfSelectedItem()==2;
+        for view in form.subviews().iter(){
+            let Some(field)=view.downcast_ref::<NSTextField>() else{continue;};
+            if matches!(field.tag(),2041|2051){field.setHidden(!basic);}
+        }
+    }
+
     fn update_direct_fields(&self, delivery: &NSPopUpButton) {
         // AppKit owns the popup and its accessory view throughout this main-thread callback.
         let Some(form) = (unsafe { delivery.superview() }) else {
@@ -607,7 +697,7 @@ impl Manager {
         }
     }
 
-    fn direct_editor(&self, policy: &crate::sandbox::WorkspacePolicy) -> Option<String> {
+    fn direct_editor(&self, policy: &crate::sandbox::WorkspacePolicy, broker: bool) -> Option<String> {
         let Some(route) = &policy.outbound else {
             self.alert(
                 "Add a resource first",
@@ -620,11 +710,11 @@ impl Manager {
             return None;
         }
         let dialog = NSAlert::new(self.mtm());
-        dialog.setMessageText(&ns("Direct access"));
-        dialog.setInformativeText(&ns(
-            "The command and its children can read and copy the actual secret.",
-        ));
-        let content = flipped(self.mtm(), rect(0., 0., 580., 290.));
+        dialog.setMessageText(&ns(if broker {"Brokered access"} else {"Direct access"}));
+        dialog.setInformativeText(&ns(if broker {
+            "The tool gets a placeholder. The vault authenticates GET requests to one trusted service."
+        } else {"The command and its children can read and copy the actual secret."}));
+        let content = flipped(self.mtm(), rect(0., 0., 580., if broker {398.} else {290.}));
         let heading = |title: &str, tag: isize, y: f64| {
             let l = label(title, 12.0, false, false, self.mtm());
             l.setTag(tag + 10);
@@ -665,21 +755,33 @@ impl Manager {
             72.,
         );
         let target = field("Variable name", "", 2023, 108.);
-        let template = field("File template", "", 2024, 216.);
+        let template = field("File template", "", 2024, if broker {288.} else {216.});
         template.setPlaceholderString(Some(&ns(
             r"Optional · {{secret}} for the value and \n for a new line",
         )));
-        let connect = field("Destinations", "", 2025, 144.);
+        let connect = field(if broker {"Service host"} else {"Destinations"}, "", 2025, 144.);
         connect.setPlaceholderString(Some(&ns("Optional hostnames, separated by commas")));
         let consent = choice(
-            "On each run",
+            if broker {"On each GET"} else {"On each run"},
             &["Ask me", "Allow automatically"],
             0,
             2026,
             180.,
         );
-        let path_var = field("File path variable", "", 2027, 252.);
+        let path_var = field("File path variable", "", 2027, if broker {324.} else {252.});
         path_var.setPlaceholderString(Some(&ns("Optional · give the tool the path to this file")));
+        let fields = broker.then(|| {
+            connect.setPlaceholderString(Some(&ns("One DNS name, HTTPS only")));
+            template.setPlaceholderString(Some(&ns(r"{{endpoint}} · {{authority}} · {{secret}} · \n")));
+            let auth=choice("Authentication",&["Bearer","X-API-Key","Basic"],0,2040,216.);
+            let user=field("Basic username","",2041,360.);
+            user.setPlaceholderString(Some(&ns("Basic only")));
+            unsafe{auth.setTarget(Some(self));auth.setAction(Some(sel!(brokerAuth:)));}
+            self.update_broker_auth(&auth);
+            let endpoint=field("Endpoint variable","",2042,252.);
+            endpoint.setPlaceholderString(Some(&ns("Or use {{endpoint}} in the file")));
+            (auth,user,endpoint)
+        });
         unsafe {
             delivery.setTarget(Some(self));
             delivery.setAction(Some(sel!(directDelivery:)));
@@ -747,7 +849,7 @@ impl Manager {
                 Approval::Automatic
             };
             if let Some(existing) = rules.iter_mut().find(|t| t.argv == argv) {
-                if existing.direct.is_empty()
+                if broker || existing.direct.is_empty()
                     || existing.approval != approval
                     || existing.connect != hosts
                 {
@@ -770,11 +872,22 @@ impl Manager {
                 existing.binaries.extend(pins.clone());
                 existing.direct.push(d);
             } else {
+                let brokered = fields.as_ref().map(|(auth,user,endpoint)| {
+                    let value=|f:&NSTextField|{
+                        let s=f.stringValue().to_string().trim().to_owned();
+                        (!s.is_empty()).then_some(s)
+                    };
+                    crate::sandbox::tool::Brokered {
+                        auth: ["bearer","api_key","basic"][auth.indexOfSelectedItem() as usize].to_owned(),
+                        username:if auth.indexOfSelectedItem()==2 {value(user)} else {None},endpoint_env:value(endpoint),delivery:d.clone(),
+                    }
+                });
                 rules.push(Tool {
                     argv,
                     approval,
                     connect: hosts,
-                    direct: vec![d],
+                    brokered,
+                    direct: if broker {vec![]} else {vec![d]},
                     endpoints: Default::default(),
                     routes: Default::default(),
                     binaries: pins.clone(),
@@ -783,7 +896,7 @@ impl Manager {
             }
             r.tools = rules.clone();
             if let Err(e) = draft.validate() {
-                self.alert("Check Direct access", &e);
+                self.alert(if broker {"Check Brokered access"} else {"Check Direct access"}, &e);
                 continue;
             }
             return serde_json::to_string(&rules).ok();
@@ -854,15 +967,17 @@ impl Manager {
             dialog.addButtonWithTitle(&ns("Review resources"));
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Add Direct…"));
+            dialog.addButtonWithTitle(&ns("Add Brokered…"));
             dialog.addButtonWithTitle(&ns(if advanced {"Basic"} else {"Advanced…"}));
             if advanced || has_pins {dialog.addButtonWithTitle(&ns("Import executable…"));}
+            let broker_button=1003;
             let action = dialog.runModal();
-            if !matches!(action,1000|1002|1003|1004) {return false;}
+            if !matches!(action,1000|1002|1003|1004|1005) {return false;}
             for (v, f) in values.iter_mut().zip(fields) {
                 *v = f.stringValue().to_string().trim().to_owned();
             }
             local=source.indexOfSelectedItem()==1;
-            if action == 1003 {advanced = !advanced; continue;}
+            if action == 1004 {advanced = !advanced; continue;}
             let mut draft = setup.policy.clone();
             let host = if local && !values[1].is_empty() {crate::sandbox::LOCAL_VAULT}
                 else if local {""} else {&values[0]};
@@ -881,17 +996,20 @@ impl Manager {
             });
             if let Err(e)=validated {self.alert("Check the development resources", &e);continue;}
             if action==1000 && local && draft.outbound.as_ref().is_some_and(|r|r.tools.is_empty()) {
-                self.alert("Add a command","Choose Add Direct… to link a local vault resource to a command.");
+                self.alert("Add a command","Choose Add Direct… or Add Brokered… to link a resource to a command.");
                 continue;
             }
-            if action==1002 {
-                if let Some(data)=self.direct_editor(&draft){values[3]=data;}
+            if action==1002 || action==broker_button {
+                if action==broker_button && !local {
+                    self.alert("Choose Local vault","Brokered reads use the local vault VM.");continue;
+                }
+                if let Some(data)=self.direct_editor(&draft,action==broker_button){values[3]=data;}
                 continue;
             }
-            if action==1004 {
+            if action==1005 {
                 let pins:std::collections::BTreeSet<_>=draft.outbound.iter().flat_map(|r|&r.tools)
                     .flat_map(|t| t.binaries.values()).collect();
-                if pins.is_empty(){self.alert("No pinned executables","Choose Add Direct… → Guest tools… to pin a guest name and SHA-256 first.");continue;}
+                if pins.is_empty(){self.alert("No pinned executables","Choose Add Direct… or Add Brokered… → Guest tools… to pin a guest name and SHA-256 first.");continue;}
                 let panel=NSOpenPanel::openPanel(self.mtm());
                 panel.setCanChooseFiles(true);
                 panel.setCanChooseDirectories(false);
@@ -932,12 +1050,26 @@ impl Manager {
         }
         if let Some(route) = &setup.policy.outbound {
             if route.local_vault {
-                list.push_str("\nLocal vault · Connect separately for each run. Direct commands only.\n");
+                list.push_str("\nLocal vault · Connect separately for each run.\n");
             } else {list.push_str("\nNetwork access · Explicit reads require approval.\n");}
             for (name, sha) in route.tools.iter().flat_map(|t| &t.binaries).collect::<std::collections::BTreeMap<_,_>>() {
                 list.push_str(&format!("Guest tool {name} · SHA-256 {sha} (workspace-wide)\n"));
             }
             for t in &route.tools {
+                if let Some(b)=&t.brokered {
+                    let decision=if t.approval==crate::sandbox::tool::Approval::Ask {"Confirm each GET"} else {"Automatic reads"};
+                    list.push_str(&format!("\nBROKERED · {} · {decision}\n{} → GET https://{} · {} · placeholder only\n",
+                        t.argv.join(" "), b.delivery.resource,t.connect[0],b.auth));
+                    if let Some(user)=&b.username {list.push_str(&format!("Basic user · {user}\n"));}
+                    if let Some(key)=&b.endpoint_env {list.push_str(&format!("Endpoint variable · {key}\n"));}
+                    if let Some(key)=&b.delivery.env {list.push_str(&format!("Placeholder variable · {key}\n"));}
+                    if let Some(file)=&b.delivery.file {
+                        list.push_str(&format!("Temporary file · ~/{file}\n"));
+                        if let Some(key)=&b.delivery.path_env {list.push_str(&format!("File path variable · {key}\n"));}
+                        if let Some(layout)=&b.delivery.template {list.push_str(&format!("Template · {layout:?}\n"));}
+                    }
+                    continue;
+                }
                 if !t.direct.is_empty() {
                     let decision=match t.approval {
                         crate::sandbox::tool::Approval::Automatic=>"Automatic · every matching run",
@@ -1078,12 +1210,14 @@ impl Manager {
             if !setup.policy.lightweight {
                 dialog.addButtonWithTitle(&ns("Resources…"));
             }
+            dialog.addButtonWithTitle(&ns("Load setup…"));
         }
         let answer = dialog.runModal();
         let guidance = if can_save { 1003 } else { 1002 };
         let resources = !setup.policy.lightweight && answer == guidance + 1;
-        if setup.selection.is_none() && (answer == guidance || resources) {
-            let changed = if resources { self.edit_resources(&mut setup) } else { self.edit_profile(&mut setup) };
+        let load = answer == guidance + if setup.policy.lightweight {1} else {2};
+        if setup.selection.is_none() && (answer == guidance || resources || load) {
+            let changed = if load { self.load_setup(&mut setup) } else if resources { self.edit_resources(&mut setup) } else { self.edit_profile(&mut setup) };
             if changed {
                 // Recompute both the file review and template digest after an edit.
                 self.preview_pairing(setup);

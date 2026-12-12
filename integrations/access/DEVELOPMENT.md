@@ -14,7 +14,7 @@ Create a separate `team-read.json` in the private root. Use an enrolled record I
 {"version":3,"mode":"direct","source":"keeper","record":"staging-id","actors":["developer"],"expires_at":0}
 ```
 
-The operator supplies a short, nonempty string that fits the encrypted envelope. The command requests it at launch. The service checks the policy, reads the credential, encrypts to the fresh recipient, rechecks expiry and logs an outcome without recording the value. The guest authenticates the envelope context using the gateway alias. Any authorized actor with a key they control can obtain this credential. This flow has no proof of hardware or workspace identity. See the [Direct guide](../../docs/DIRECT.md) and [separate Brokered proposal](../../docs/BROKERED-DESIGN.md).
+The operator supplies a short, nonempty string that fits the encrypted envelope. The command requests it at launch. The service checks the policy, reads the credential, encrypts to the fresh recipient, rechecks expiry and logs an outcome without recording the value. The guest authenticates the envelope context using the gateway alias. Any authorized actor with a key they control can obtain this credential. This flow has no proof of hardware or workspace identity. See the [Direct guide](../../docs/DIRECT.md) and [local Brokered reads](../../docs/BROKERED.md).
 
 ## Try a local fixture
 

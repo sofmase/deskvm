@@ -559,7 +559,9 @@ impl Manager {
                     "denied" => "Denied",
                     _ => "Unavailable",
                 };
-                let scope = if grant.request.starts_with("direct-") || grant.request.starts_with("owner-tool-direct-") {
+                let scope = if grant.request.trim_start_matches("owner-tool-").starts_with("broker-") {
+                    "BROKERED · one read through the vault"
+                } else if grant.request.starts_with("direct-") || grant.request.starts_with("owner-tool-direct-") {
                     "DIRECT · command and children receive the real secret"
                 } else if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
                 let name = s.policy.outbound.as_ref().and_then(|r| r.binding_name(&grant.host))
@@ -760,6 +762,10 @@ impl Manager {
             if matches!(s.phase.as_str(),"ready"|"parked"|"parking"|"resume_queued"|"restoring"|"recovery_pending"|"lost") {
                 self.workspace_button(panel,if show_more {"Fewer actions"} else {"More actions…"},"more_actions",&s.session,s.version,24.0,y,120.0);
                 y+=34.0;
+            }
+            if s.policy.outbound.as_ref().is_some_and(|r|!r.tools.is_empty()) {
+                self.workspace_button(panel,"Access history…","access_history",&s.session,s.version,24.,y,154.);
+                y+=34.;
             }
             if !workspace_finished(&s) {
                 y = self.workspace_times(panel, &s, w, y + 12.0);
@@ -981,6 +987,28 @@ impl Manager {
             return;
         };
         match action {
+            "access_history" => {
+                match sessions::human(OwnerCommand::AccessHistory{session}) {
+                    Err(e)=>self.alert("Access history unavailable",&e),
+                    Ok(log)=>{
+                        let mut lines=String::new();
+                        for e in log["entries"].as_array().into_iter().flatten(){
+                            let val=|k:&str|e[k].as_str().unwrap_or("");
+                            lines.push_str(&format!("{} · {} · {} · {}\n{} → {}  {}\n\n",
+                                ops::when(e["at"].as_u64().unwrap_or(0)),val("actor"),val("mode"),val("resource"),
+                                val("decision"),val("state"),val("service")));
+                        }
+                        if lines.is_empty(){lines.push_str("No tool access recorded for this run.");}
+                        let d=NSAlert::new(self.mtm());
+                        d.setMessageText(&ns("Access history"));
+                        d.setInformativeText(&ns("Newest first. Completed means delivery to the workspace. It does not confirm a command succeeded."));
+                        d.setAccessoryView(Some(&self.pairing_text(&lines,280.)));
+                        d.addButtonWithTitle(&ns("Done"));
+                        d.runModal();
+                    }
+                }
+                return;
+            }
             "vault_on" => {self.queue_local_vault(&session,version); return;}
             "vault_off" => {
                 if sessions::library_session(&session).is_ok_and(|s|s.version==version && crate::personal::vault::local::connected(&s)) {

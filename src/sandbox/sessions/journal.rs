@@ -85,6 +85,10 @@ fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
             policy["tools"] = Value::Array(route.tools.iter().map(|t|
                 {
                     let mut info=json!({"argv":t.argv,"approval":t.approval});
+                    if let Some(b)=&t.brokered {
+                        info["mode"]=json!("brokered");info["method"]=json!("GET");
+                        info["service"]=json!(t.connect[0]);info["auth"]=json!(b.auth);
+                    }
                     if !t.direct.is_empty() {info["mode"]=json!("direct"); info["connect"]=json!(t.connect);}
                     info
                 }).collect());
@@ -284,6 +288,22 @@ impl Journal {
         CREATE TABLE IF NOT EXISTS policies(client TEXT PRIMARY KEY REFERENCES clients(id),config TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS network_profiles(session TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS grants(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,host TEXT NOT NULL,operation TEXT NOT NULL,version INTEGER NOT NULL,expires INTEGER NOT NULL,seconds INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(session,id));
+        CREATE TABLE IF NOT EXISTS tool_access(
+            seq INTEGER PRIMARY KEY,session TEXT NOT NULL,request TEXT NOT NULL,at INTEGER NOT NULL,
+            actor TEXT NOT NULL,mode TEXT NOT NULL,resource TEXT NOT NULL,service TEXT,
+            decision TEXT NOT NULL,state TEXT NOT NULL,UNIQUE(session,request));
+        CREATE TRIGGER IF NOT EXISTS tool_access_change AFTER UPDATE OF state ON grants
+        BEGIN
+            UPDATE tool_access SET state=NEW.state, decision=CASE
+              WHEN NEW.state='approved' AND decision='pending' THEN 'allowed'
+              WHEN NEW.state='denied' THEN 'denied' ELSE decision END
+            WHERE session=NEW.session AND request=NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS tool_access_end AFTER DELETE ON grants
+        BEGIN
+            UPDATE tool_access SET state='interrupted'
+            WHERE session=OLD.session AND request=OLD.id AND state IN ('requested','approved','in_use','revoking');
+        END;
         CREATE TABLE IF NOT EXISTS disposable_calls(
             id TEXT PRIMARY KEY, slot INTEGER NOT NULL CHECK(slot IN (0,1)), client TEXT REFERENCES clients(id),
             conversation TEXT, call_id TEXT, started INTEGER NOT NULL, finished INTEGER,

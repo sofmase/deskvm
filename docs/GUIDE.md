@@ -1,5 +1,7 @@
 # DeskVM guide
 
+[Share a setup](PORTABLE-SETUPS.md) with a colleague and review it against your own files. For a local vault, choose [Brokered](BROKERED.md) for authenticated GETs or [Direct](DIRECT.md) when a trusted command needs the value. Check **Run details → Access history…** to review local access decisions.
+
 If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
 
 **Start in Workspaces.** Open a dedicated app or view a run in the same list. Use the first-launch choices or **New Workspace…** to set up a [browser or terminal](PERSONAL-WORKSPACES.md), connect an [agent project](AGENT-START.md), enroll a [service check](../integrations/access/README.md) or browse [profiles](WORKSPACE-PROFILES.md). Choose **Virtual machines** for disks, networking and advanced settings.

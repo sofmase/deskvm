@@ -15,7 +15,9 @@ These are observations of calls in the chat. Check DeskVM for current ownership 
 
 Ask “Use DeskVM Development to change the API and dashboard together. I'll choose the Git folders. Stop before exporting.” On an updated app, the native starter accepts `source=development` for an offline copy. Both hooks emit a fixed notice without folder names or file contents. Reinstall from the updated catalog and open a new chat for skill and hook updates.
 
-For `policy.local_vault`, check `workspace_status` for `workspace.local_vault_connected` before the first Direct command. If disconnected, wait for the person to choose **Connect vault…** in Run details. The plugin cannot choose logins. A connection ends on handover. Keep record choices and per-use approvals with the person.
+The Claude Code mod and Codex hook use the same fixed notice for Brokered reads. The tool uses a placeholder and the vault authenticates each approved GET. Never print the placeholder or retry in Direct mode. The owner reviews **Run details → Access history…**. To help draft or share a setup, follow the [setup guide](../../docs/PORTABLE-SETUPS.md) in the repository or the bundled skill.
+
+For `policy.local_vault`, check `workspace_status` for `workspace.local_vault_connected` before the first Direct or Brokered command. If disconnected, wait for the person to choose **Connect vault…** in Run details. The plugin cannot choose logins. A connection ends on handover. Keep record choices and per-use approvals with the person.
 
 If `workspace_profile` lists the exact task in `policy.tools`, use `approved_https` and `execute_in_workspace` with its ordinary argv. Keep the exact folder and lockfile options. Use a separate diagnostics command only when needed. The owner configures executable pins and any file path variable in Direct. The guest tool uses its configured endpoint. No grant parameter or separate request is needed. The hook and mod never repeat the rule contents. See [tool setup](https://github.com/sofmase/deskvm/blob/main/docs/TOOL-ACCESS.md).
 

@@ -199,7 +199,7 @@ impl Manager {
             if m.is_quitting() || vault::busy() || v.parse::<i64>()!=Ok(s.version) || !vault::local::eligible(&s) {return;}
             let dialog=NSAlert::new(m.mtm());
             dialog.setMessageText(&ns("Connect vault for this run"));
-            dialog.setInformativeText(&ns(&format!("{} · {} · {} control\nRun {}\n\nChoose records in the vault VM. The commands you authorize and their children can copy real values. Access ends within 15 minutes or when control changes. Use sample data assigns a test value to all configured resources.",s.label,s.project,s.owner,s.run)));
+            dialog.setInformativeText(&ns(&format!("{} · {} · {} control\nRun {}\n\nSelect records in the vault VM. Direct commands can copy real values. Brokered commands get placeholders for approved reads. Access ends after at most 15 minutes or on a control change. Sample data uses test values.",s.label,s.project,s.owner,s.run)));
             for item in ["Cancel","Bitwarden","Keeper","Use sample data"] {
                 dialog.addButtonWithTitle(&ns(item));
             }

@@ -220,6 +220,7 @@ enum Request {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OwnerCommand {
+    AccessHistory {session:String},
     Extend {
         session: String,
         version: i64,
@@ -1623,6 +1624,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
             let s = b.db.get(&session)?;
             input_window(shared, b, &s, version, &operation, window, &event, true)
         }
+        OwnerCommand::AccessHistory {session}=>b.db.access_history(&session),
         OwnerCommand::Attention => Ok(json!(b.db.attention_items()?)),
         OwnerCommand::AcknowledgeReview {session,run,review_revision} => {
             b.db.acknowledge_review(&session,&run,review_revision)?;

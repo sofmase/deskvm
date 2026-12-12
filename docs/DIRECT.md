@@ -2,7 +2,7 @@
 
 An owner decides which command can receive a real credential. The tool runs normally. A standard paired workspace can use a temporary file or environment variable. The starter and Light remain offline. Use synthetic inputs for evaluation.
 
-**Choose Direct only for trusted code.** A package script, child process or modified project file can use, save or transmit the value. Approval covers credential delivery for a command. It cannot authorize every downstream operation. For sensitive tasks consider [reviewed reads](TOOL-ACCESS.md) or a dedicated external service. [Brokered substitution](BROKERED-DESIGN.md) remains a design.
+**Choose Direct only for trusted code.** A package script, child process or modified project file can use, save or transmit the value. Approval covers credential delivery for a command. It cannot authorize every downstream operation. For sensitive tasks consider [reviewed reads](TOOL-ACCESS.md) or a dedicated external service. [Brokered reads](BROKERED.md) let the vault authenticate each HTTPS GET to one trusted service. The command receives a placeholder.
 
 ## Select the source
 

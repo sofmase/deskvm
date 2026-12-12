@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod portable;
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 128 * 1024;
 
@@ -174,7 +175,7 @@ impl Profile {
             // A narrower profile can never acquire only part of a command's authority.
             route.tools.retain(|t| {
                 t.connect.iter().all(|h| self.https_hosts.contains(h)) &&
-                t.routes.values().chain(t.direct.iter().map(|d|&d.resource))
+                t.routes.values().chain(t.deliveries().iter().map(|d|&d.resource))
                     .all(|r| route.bindings.iter().any(|b| &b.name == r))
             });
         }
@@ -515,9 +516,13 @@ pub(super) fn cli(args: &[String]) -> Result<()> {
     const USAGE: &str = concat!(
         "usage: deskvm workspace template import-tool FILE SHA256 | preview BASELINE SPEC.json | ",
         "save BASELINE SPEC.json REVIEWED_VERSION | list | show VERSION | ",
+        "draft NAME PURPOSE USE_WHEN STOP_WHEN | compare PREVIOUS NEXT | export VERSION | ",
         "pair VERSION PROFILE HARNESS PROJECT NEW_KEY_FILE | remove VERSION"
     );
     let output = match args {
+        [cmd,name,purpose,when,stop] if cmd=="draft"=>portable::draft(name,purpose,when,stop)?,
+        [cmd,id] if cmd=="export"=>portable::export(id)?,
+        [cmd,previous,next] if cmd=="compare"=>portable::compare(previous,next)?,
         [cmd, file, sha] if cmd == "import-tool" => super::tool::import(Path::new(file),sha)?,
         [cmd, baseline, spec, rest @ ..]
             if (cmd == "preview" && rest.is_empty()) || (cmd == "save" && rest.len() == 1) =>

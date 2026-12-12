@@ -100,6 +100,11 @@ fn seed(
                 include_str!("../guest/personal-vault/channel.py"),
             ),
             (
+                "/usr/local/lib/deskvm/brokered_command.py",
+                "0644",
+                include_str!("../guest/sandbox/brokered_command.py"),
+            ),
+            (
                 "/usr/local/lib/deskvm/direct_command.py",
                 "0644",
                 include_str!("../guest/sandbox/direct_command.py"),

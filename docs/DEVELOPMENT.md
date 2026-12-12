@@ -1,5 +1,7 @@
 # Develop a feature across repositories
 
+For an ordinary package install with dynamic metadata, review [Brokered GETs](BROKERED.md). For a trusted command with a real credential, use [Direct](DIRECT.md). [Share a setup](PORTABLE-SETUPS.md) without transferring a grant.
+
 If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
 
 Ask your agent to add a filter to a dashboard and the API that powers it. Choose the repositories. With [tool rules](TOOL-ACCESS.md) on a paired workspace, the agent runs `yarn install`. With [Direct](DIRECT.md), the approved command receives its credential at launch. A mediated rule resolves a credential on the first configured read.

@@ -295,6 +295,7 @@ fn launch_source(provider: Provider, config: String) -> Result<Guest, String> {
         ("channel.py", CHANNEL),
         ("providers.py", PROVIDERS),
         ("picker.py", PICKER),
+        ("broker.py", include_str!("../../guest/personal-vault/broker.py")),
         ("issuer.py", include_str!("../../guest/personal-vault/issuer.py")),
         ("setup.sh", SETUP),
         ("provider", provider.id()),

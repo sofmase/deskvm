@@ -2,11 +2,13 @@
 
 For dedicated browser, terminal and service check setups, use [personal profiles](WORKSPACE-PROFILES.md). This guide covers agent project templates. Read-only guidance describes a task. The reviewed file, network and lifetime limits are enforced separately.
 
+[Draft, export or compare a setup](PORTABLE-SETUPS.md) before creating a connection.
+
 A template gives several agents the same starting files, guest image and limits. Give a reviewer a read-only copy and a builder a writable copy. Each gets an independent VM. An edit to your Mac checkout after review only enters a new version if you approve it again.
 
 For a feature that spans several repositories, follow [Develop a feature across repositories](DEVELOPMENT.md). The combined baseline includes each folder name and commit. The native picker supports several Git roots in one selection. A single folder retains the working-tree option.
 
-For [local Direct](LOCAL-VAULT.md) use the local vault flag and reserved resource names. A template carries the rules. A person connects the vault separately for each live lease.
+For [local Direct](LOCAL-VAULT.md) or [Brokered reads](BROKERED.md) use the local vault flag and reserved resource names. A template carries the rules. A person connects the vault separately for each live lease.
 
 ## Decide whether a profile fits the job
 
