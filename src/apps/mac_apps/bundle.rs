@@ -1,5 +1,6 @@
 use super::*;
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+#[path = "shortcut_icon.rs"]
+mod shortcut_icon;
 use sha2::{Digest, Sha256};
 use std::os::unix::ffi::OsStrExt;
 
@@ -173,6 +174,10 @@ pub(super) struct Link {
     host: PathBuf,
     version: String,
     has_icon: bool,
+    // Older links tracked only presence. A repaired cache file must redraw
+    // the shortcut even if its path and the host executable did not change.
+    #[serde(default)]
+    icon_digest: Option<String>,
 }
 
 pub(super) fn lookup(k: &str) -> Option<Link> {
@@ -207,47 +212,6 @@ fn guest_icon(vm: &str, icon: &str) -> Option<Vec<u8>> {
     (width <= 256 && height <= 256).then_some(bytes)
 }
 
-fn artwork(png: Option<&[u8]>) -> Option<Vec<u8>> {
-    let badge = NSImage::initWithData(
-        NSImage::alloc(),
-        &NSData::with_bytes(include_bytes!("../../../assets/icon.png")),
-    )?;
-    let base = png.and_then(|b| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(b)));
-    let canvas = NSImage::initWithSize(NSImage::alloc(), NSSize::new(512., 512.));
-    let draw = |img: &NSImage, x: f64, y: f64, w: f64| {
-        let rect = NSRect::new(NSPoint::new(x, y), NSSize::new(w, w));
-        unsafe {
-            let _: () = msg_send![img,drawInRect:rect];
-        }
-    };
-    unsafe {
-        let _: () = msg_send![&*canvas, lockFocus];
-    }
-    if let Some(icon) = base {
-        draw(&icon, 28., 28., 456.);
-        draw(&badge, 333., 0., 179.);
-    } else {
-        draw(&badge, 0., 0., 512.);
-    }
-    unsafe {
-        let _: () = msg_send![&*canvas, unlockFocus];
-    }
-    let rep = NSBitmapImageRep::imageRepWithData(&*canvas.TIFFRepresentation()?)?;
-    let props = objc2_foundation::NSDictionary::new();
-    let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?.to_vec();
-    let tag = match rep.pixelsWide() {
-        512 => b"ic09",
-        1024 => b"ic10",
-        _ => return None,
-    };
-    let mut out = b"icns".to_vec();
-    out.extend_from_slice(&(data.len() as u32 + 16).to_be_bytes());
-    out.extend_from_slice(tag);
-    out.extend_from_slice(&(data.len() as u32 + 8).to_be_bytes());
-    out.extend_from_slice(&data);
-    Some(out)
-}
-
 fn sign(staging: &Path, link: &Link, icon: Option<&[u8]>) -> Result<(), String> {
     let contents = staging.join("Contents");
     let resources = contents.join("Resources");
@@ -255,7 +219,7 @@ fn sign(staging: &Path, link: &Link, icon: Option<&[u8]>) -> Result<(), String> 
     fs::create_dir_all(&resources).map_err(err)?;
     fs::copy(&link.host, contents.join("MacOS").join(EXECUTABLE)).map_err(err)?;
     fs::write(resources.join("Link.json"), serde_json::to_vec(link).map_err(err)?).map_err(err)?;
-    let icns = objc2::rc::autoreleasepool(|_| artwork(icon)).ok_or("Could not draw Mac app icon")?;
+    let icns = shortcut_icon::artwork(icon);
     fs::write(resources.join("App.icns"), icns).map_err(err)?;
     let title = xml(&link.label);
     let plist = format!(
@@ -341,6 +305,7 @@ pub(super) fn prepare(vm: &str, app: &Identity, pin: Option<&str>) -> Result<Pat
     let m = fs::metadata(&host).map_err(err)?;
     let version = format!("{}:{}:{}", m.ino(), m.mtime(), m.size());
     let icon = fs::read(cache).ok();
+    let icon_digest = icon.as_deref().map(digest);
     let mut app = app.clone();
     if let Some(prev) = &old {
         if app.command.is_empty() {
@@ -351,6 +316,7 @@ pub(super) fn prepare(vm: &str, app: &Identity, pin: Option<&str>) -> Result<Pat
             && prev.version == version
             && prev.host == host
             && prev.has_icon == icon.is_some()
+            && prev.icon_digest == icon_digest
             && prev.app.command == app.command
             && exe.is_file()
             && owned(&path, &k)
@@ -369,6 +335,7 @@ pub(super) fn prepare(vm: &str, app: &Identity, pin: Option<&str>) -> Result<Pat
         version,
         root: vms_root(),
         has_icon: icon.is_some(),
+        icon_digest,
     };
     let stage = parent.join(format!(".deskvm-{k}-{}.app", std::process::id()));
     fs::create_dir(&stage).map_err(err)?;
