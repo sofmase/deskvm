@@ -1,5 +1,9 @@
 # Use DeskVM from an agent harness
 
+For builds with **Set up agents…**, [choose your agent](AGENT-START.md) and start a new chat. DeskVM connects its native MCP server and skill through the plugin. Ask the agent to start the built-in handoff demo. For other hosts, use `deskvm mcp` as the command for each conversation.
+
+## Optional standalone skill
+
 The [Claude Code and Codex plugin guide](../plugins/deskvm/README.md) covers installation, a per-chat MCP connection and a handoff you can try. The plugin already includes the shared skill. The standalone installer below is also available.
 
 The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
@@ -30,10 +34,10 @@ Point DeskVM at the directory your harness scans for skills. It creates `deskvm/
 deskvm skill install --dir ./.agents/skills
 ```
 
-## Connect the VM tools
+## Optional paired Python integration
 
-The app includes its MCP and Deep Agents adapters in `deskvm.app/Contents/Resources/integrations/`. For MCP, use a Python environment with `mcp==1.30.0`. In the Library’s connection settings, copy the `mcp_script` path and use the displayed arguments for that chat. The guide below includes a complete configuration.
+The app includes its MCP and Deep Agents adapters in `deskvm.app/Contents/Resources/integrations/`. For the Python MCP adapter, use a Python environment with `mcp==1.30.0`. In the Library’s connection settings, copy the `mcp_script` path and use the displayed arguments for that chat. The guide below includes a complete configuration.
 
-A terminal-enabled harness can run `deskvm sandbox run -- uname -sm` with a workspace-capable build. For an MCP harness, follow the stdio setup for a [disposable command](GUIDE.md#use-the-disposable-tool-from-an-mcp-harness) or a [retained workspace](GUIDE.md#retained-workspaces-over-mcp). Retained access uses a connection, project policy and conversation binding. Keep the connection key in the trusted host configuration.
+A terminal-enabled harness can run `deskvm sandbox run -- uname -sm` with a workspace-capable build. For an MCP harness, follow the stdio setup for a [disposable command](GUIDE.md#use-the-disposable-tool-from-an-mcp-harness) or a [retained workspace](GUIDE.md#retained-workspaces-over-mcp). Paired access uses a connection, project policy and conversation binding. Keep the connection key in the trusted host configuration.
 
 A first end-to-end check is to ask your harness to run `uname -sm` in a disposable DeskVM guest. For a handoff test, use a paired retained workspace and ask the harness to wait for a choice. Open its link, return a note, and check that the same chat can read it and run another command.

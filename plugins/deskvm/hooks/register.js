@@ -1,4 +1,4 @@
-import { handoff, payload } from '../handoff.mjs'
+import { handoff, payload, profileNotice } from '../handoff.mjs'
 
 // Session-local observations only. Never persist a question, answer, key or lease.
 export function register(on) {
@@ -15,9 +15,15 @@ export function register(on) {
     return next(e)
   })
 
-  on('tool.call', { tool: /^mcp__deskvm__(run_in_vm|ask_workspace_human|workspace_decision|workspace_status)$/ }, async ($, e, next) => {
+  on('tool.call', { tool: /^mcp__(?:plugin_deskvm_)?deskvm__(workspace_profile|run_in_vm|ask_workspace_human|workspace_decision|workspace_status)$/ }, async ($, e, next) => {
     const reply = await next(e)
-    if (e.tool === 'mcp__deskvm__run_in_vm') {
+    const tool = e.tool.replace('mcp__plugin_deskvm_deskvm__', 'mcp__deskvm__')
+    if (tool === 'mcp__deskvm__workspace_profile') {
+      const notice = profileNotice(reply)
+      if (notice) $.ui.log(notice.message + '. ' + notice.hint)
+      return reply
+    }
+    if (tool === 'mcp__deskvm__run_in_vm') {
       const result = payload(reply)
       disposable = result?.outcome === 'exited' && Number.isInteger(result.exit_code)
         ? 'Disposable guest exited with code ' + result.exit_code
@@ -25,7 +31,7 @@ export function register(on) {
       return reply
     }
 
-    const notice = handoff(e.tool, e, reply)
+    const notice = handoff(tool, e, reply)
     if (!notice) return reply
     const previous = runs.get(notice.run)
     if (previous && previous.version >= notice.version) return reply
@@ -45,7 +51,7 @@ export function register(on) {
     }
     return { text: lines.length
       ? 'Last observed in this chat. Check DeskVM for current access.\n' + lines.join('\n')
-      : 'No DeskVM results yet. Connect the deskvm MCP server and try run_in_vm.' }
+      : 'No DeskVM results yet. Try the DeskVM handoff demo or run_in_vm.' }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

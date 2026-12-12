@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { handoff } from '../handoff.mjs'
+import { handoff, profileNotice } from '../handoff.mjs'
 
 let event
 try {
@@ -8,7 +8,10 @@ try {
   // Missing or malformed event. No feedback.
 }
 if (event?.hook_event_name === 'PostToolUse') {
-  const notice = handoff(event.tool_name, event.tool_input, event.tool_response)
+  const name = event.tool_name?.replace('mcp__plugin_deskvm_deskvm__', 'mcp__deskvm__')
+  const notice = name === 'mcp__deskvm__workspace_profile'
+    ? profileNotice(event.tool_response)
+    : handoff(name, event.tool_input, event.tool_response)
   if (notice) {
     console.log(JSON.stringify({
       systemMessage: notice.message,

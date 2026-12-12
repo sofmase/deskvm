@@ -7,9 +7,15 @@ Run one command in a clean Linux guest, or keep a project open while a person ta
 | Claude Code | The mod shows the number of reviews waiting above the prompt. Run `/deskvm-status` to see the last disposable exit and up to 16 recent handoffs, with a link for each outstanding request. |
 | Codex | A `PostToolUse` hook shows the DeskVM review link or decision and reminds the agent what to check next. Open `/hooks` to review and trust it before use. |
 
-These are observations of calls in the chat. Check DeskVM for current ownership and deadlines. Neither extension polls in the background, opens a link, grants access, answers for a person or runs a guest on installation. The plugins monitor the MCP server named `deskvm`. They ignore other servers and ordinary terminal commands.
+These are observations of calls in the chat. Check DeskVM for current ownership and deadlines. Neither extension polls in the background, opens a link, grants access, answers for a person or runs a guest on installation. The plugins monitor `deskvm`, including its plugin namespace in Claude Code. They ignore other servers and ordinary terminal commands.
 
-## Install from a checkout or the extracted package
+## Start from DeskVM
+
+With DeskVM in Applications, choose **Agent workspaces → Connections → Set up agents…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.
+
+## Alternative installation from a checkout or the extracted package
+
+The checkout plugin starts `/Applications/deskvm.app/Contents/MacOS/deskvm mcp`. Verify this build includes the native server. For another location, use the matching app’s `agent install codex` or `agent install claude` command.
 
 Use a local Apple silicon Mac with DeskVM and a recent CLI. Tested with Claude Code 2.1.346 and Codex CLI 0.163.0. The Codex hook uses Node.js on PATH. Read the mod and hook code before trusting them. They run on the Mac under your account.
 
@@ -41,27 +47,22 @@ For a project that may need a visual check, choose **Light · Firefox on demand*
 
 Already using the DeskVM adapter? Keep the server name `deskvm`, verify the chat binding and skip the launcher. Otherwise use [chat.py](chat.py) from this folder. The launcher passes a session-specific server configuration to the CLI. It uses the adapter and binary from the same DeskVM app, without writing a global MCP configuration. It does not disable other tools. Use a trusted host configuration and a fresh terminal for each chat.
 
-From the same marketplace root, set up a Python 3.11+ environment once. Choose a fresh path outside the project you want to share.
-
-```sh
-python3 -m venv "$HOME/.venvs/deskvm-mcp"
-"$HOME/.venvs/deskvm-mcp/bin/python" -m pip install 'mcp==1.30.0'
-```
-
-Choose one of the following commands. Append `--app /path/to/deskvm.app` if DeskVM is outside `/Applications`. To work in another checkout, use the absolute path to `chat.py` from that directory.
-
-```sh
-"$HOME/.venvs/deskvm-mcp/bin/python" plugins/deskvm/chat.py claude
-"$HOME/.venvs/deskvm-mcp/bin/python" plugins/deskvm/chat.py codex
-```
+To launch a single native chat without installing the plugin, run `python3 plugins/deskvm/chat.py codex` or `python3 plugins/deskvm/chat.py claude` from the marketplace root. Add `--app /path/to/deskvm.app` if needed. An installed plugin already supplies this server. Use only one configuration per chat.
 
 Check `/mcp`. You should see `run_in_vm`. Ask the agent to try this.
 
 > Use DeskVM's run_in_vm to run uname -sm. Report the output and guest exit code.
 
-Expect `Linux aarch64` and exit 0. Each unpaired call starts with an empty offline guest and discards its working disk when finished. A first run can require a Debian image download. Guest output goes to the harness and may reach its model provider.
+Expect `Linux aarch64` and exit 0. Each `run_in_vm` call starts with an empty offline guest and discards its working disk when finished. A first run can require a Debian image download. Guest output goes to the harness and may reach its model provider.
 
-## Try a handoff
+## Optional handoff with an existing paired policy
+
+The following path uses the paired Python adapter. Use a separate host profile without a second DeskVM MCP server. Set up a Python 3.11+ environment outside the project.
+
+```sh
+python3 -m venv "$HOME/.venvs/deskvm-mcp"
+"$HOME/.venvs/deskvm-mcp/bin/python" -m pip install 'mcp==1.30.0'
+```
 
 1. In DeskVM, open **Agent workspaces → Connections → Connect a harness…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
 2. In the terminal, supply the project and absolute client key path from that connection. Replace the example chat reference with a unique opaque value. Use `codex` in place of `claude` for Codex.

@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod comparison;
+pub(crate) mod agent;
 mod egress;
 mod journal;
 mod lifecycle;
@@ -1833,7 +1834,7 @@ fn owner(shared: &Shared, command: OwnerCommand) -> Result<Value> {
     }
 }
 
-fn call(token: &str, request: Request) -> Result<()> {
+fn exchange_request(token: &str, request: Request) -> Result<Vec<u8>> {
     let mut stream = UnixStream::connect(root().join("broker.sock"))
         .map_err(|e| format!("Workspace library unavailable: {e}"))?;
     send(
@@ -1843,7 +1844,11 @@ fn call(token: &str, request: Request) -> Result<()> {
             request,
         },
     )?;
-    let reply = frame(&mut BufReader::new(stream), REPLY_LIMIT)?;
+    frame(&mut BufReader::new(stream), REPLY_LIMIT)
+}
+
+fn call(token: &str, request: Request) -> Result<()> {
+    let reply = exchange_request(token, request)?;
     println!(
         "{}",
         std::str::from_utf8(&reply).map_err(|e| e.to_string())?

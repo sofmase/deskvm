@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "deskvm": {
+      "command": "/Applications/deskvm.app/Contents/MacOS/deskvm",
+      "args": ["mcp"]
+    }
+  }
+}

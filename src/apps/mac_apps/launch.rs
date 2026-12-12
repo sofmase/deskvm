@@ -370,6 +370,9 @@ pub(crate) fn control(m: &Manager, line: &str) -> Option<String> {
     }
     let id = parts.next().unwrap_or("");
     Some(match cmd {
+        "mac-options" => options(vm).into_iter()
+            .map(|app| format!("{}\t{}\n", app.id, app.title))
+            .collect(),
         "mac-apps" => clients(vm)
             .iter()
             .map(|c| format!("{}\t{}\t{}\n", c.app, c.pid, c.vm))
@@ -378,7 +381,9 @@ pub(crate) fn control(m: &Manager, line: &str) -> Option<String> {
             set_idle(vm, id == "on").map(|()| "ok\n".into()).unwrap_or_else(|e| e)
         }
         "mac-save" => {
-            let app = options(vm).into_iter().find(|a| a.id == id)?;
+            let Some(app) = options(vm).into_iter().find(|a| a.id == id) else {
+                return Some("error: choose an app from mac-options\n".into());
+            };
             let label = parts.collect::<Vec<_>>().join(" ");
             let label = if label.is_empty() {
                 format!("{} — {vm}", app.title)

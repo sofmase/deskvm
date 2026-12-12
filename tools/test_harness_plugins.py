@@ -85,6 +85,12 @@ class Plugins(unittest.TestCase):
             self.assertEqual(specific["hookEventName"], "PostToolUse")
         return raw
 
+    def test_profile_is_only_a_notice(self):
+        payload = {"project": "PRIVATE", "policy": {"read_only": True, "guidance": {"purpose": "PRIVATE"}}}
+        self.assertIn("read-only", self.feedback("workspace_profile", {}, payload))
+        self.assertFalse(self.feedback("workspace_profile", {}, payload, error=True))
+        self.assertFalse(self.feedback("workspace_profile", {}, {"project": "PRIVATE"}))
+
     def test_exact_activity_link(self):
         for content in (False, True):
             self.assertIn(URL, self.feedback("ask_workspace_human", ASK, WAITING, content=content))
@@ -126,7 +132,7 @@ class Plugins(unittest.TestCase):
         key = self.home / "paired key"
         key.write_text("PRIVATE")
         config = CHAT["server_options"]
-        self.assertNotIn("--client-key", config(app, None, None, None)["args"])
+        self.assertEqual(config(app, None, None, None), {"command": str(binary), "args": ["mcp"]})
         for values in [(key, "p", None), (None, "p", "id"), (key, "p", "YOUR_CHAT_ID"), (key, "", "id")]:
             with self.assertRaises(ValueError):
                 config(app, *values)
@@ -159,7 +165,21 @@ class Plugins(unittest.TestCase):
         self.assertEqual(json.loads(result)["transport"]["args"], opts["args"])
         self.check_codex_runtime()
 
-    def check_codex_runtime(self):
+    def test_app_install(self):
+        if not BINARY:
+            self.skipTest("Pass --binary to exercise the packaged installer and both MCP clients.")
+        bin_dir = self.home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        for host in ("codex", "claude"):
+            (bin_dir / host).symlink_to(shutil.which(host))
+            for _ in range(2):
+                result = json.loads(self.execute(BINARY, "agent", "install", host))
+                self.assertEqual(result["installed"], "deskvm@deskvm-tools")
+        self.check_codex_runtime(discovery=True)
+        status = self.execute("claude", "mcp", "list")
+        self.assertTrue(any("deskvm" in line and "Connected" in line for line in status.splitlines()), status)
+
+    def check_codex_runtime(self, discovery=False):
         # Installation alone doesn't guarantee the runtime loaded the hook.
         requests = [
             {"id": 1, "method": "initialize", "params": {
@@ -169,6 +189,8 @@ class Plugins(unittest.TestCase):
             {"id": 2, "method": "hooks/list", "params": {}},
             {"id": 3, "method": "skills/list", "params": {"forceReload": True}},
         ]
+        if discovery:
+            requests.append({"id": 4, "method": "mcpServerStatus/list", "params": {}})
         results = {}
         with subprocess.Popen(["codex", "app-server", "--stdio"], env=self.env, cwd=self.home,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
@@ -189,6 +211,10 @@ class Plugins(unittest.TestCase):
                 timer.cancel()
                 if proc.poll() is None:
                     proc.kill()
+        if discovery:
+            server, = [r for r in results[4]["data"] if r["name"] == "deskvm"]
+            expected = {t["name"] for t in json.loads(self.execute(BINARY, "agent", "tools"))}
+            self.assertEqual(set(server["tools"]), expected)
         for index, field in [(2, "hooks"), (3, "skills")]:
             items = results[index]["data"][0][field]
             item, = [i for i in items if i.get("pluginId") == "deskvm@deskvm-tools"]
@@ -199,9 +225,13 @@ class Plugins(unittest.TestCase):
                 self.assertTrue(Path(shlex.split(item["command"])[1]).is_file())
 
 
+BINARY = None
 HOSTS = False
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hosts", action="store_true", help="Also check isolated CLI installs and native mod tests.")
-    HOSTS = parser.parse_args().hosts
+    parser.add_argument("--binary", type=Path, help="Test the packaged installer in separate host profiles.")
+    args = parser.parse_args()
+    HOSTS = args.hosts
+    BINARY = args.binary.resolve(strict=True) if args.binary else None
     unittest.main(argv=[__file__], verbosity=2)

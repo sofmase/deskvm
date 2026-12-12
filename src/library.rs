@@ -138,6 +138,7 @@ define_class!(
             apps::install_status_item(self.mtm());
             if !self.ivars().opened_workspace_link.get() && !std::env::args().any(|a|a=="--from-mac-app") {
                 self.window().makeKeyAndOrderFront(None);
+                self.offer_agent_setup();
                 for name in login::autostart_vms() {
                     if !self.is_up(&name) { self.start_unattended(&name); }
                 }
@@ -382,13 +383,10 @@ define_class!(
                 .map(|b| b.state() == objc2_app_kit::NSControlStateValueOn)
                 .unwrap_or(true);
             if let Some(mut cfg) = self.sel_cfg() {
-                if on && cfg.personal.is_some() {
+                if let Err(e) = machine_tools::save_ports(&mut cfg, on) {
                     self.build_pane();
-                    self.alert("Personal workspace", "Automatic port forwarding is off for this workspace.");
-                    return;
+                    self.alert("Could not save port forwarding", &e);
                 }
-                cfg.autoforward = on;
-                let _ = cfg.save();
             }
         }
 
@@ -1674,20 +1672,8 @@ impl Manager {
                 if p.buttons.get("fast").map(|b| b.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(false) { 1u8 } else { 2u8 },
             )
         };
-        if let Err(e) = check_limits(cpus, mem, cfg.disk_gib.max(10)) {
-            self.alert("Invalid values", &e);
-            return;
-        }
-        cfg.cpus = cpus;
-        cfg.memory_gib = mem;
-        if scale != cfg.display_scale {
-            // Keep the same window size in points at the new scale.
-            cfg.width = cfg.width * scale as isize / cfg.display_scale as isize;
-            cfg.height = cfg.height * scale as isize / cfg.display_scale as isize;
-            cfg.display_scale = scale;
-        }
-        if let Err(e) = cfg.save() {
-            self.alert("Could not save", &e.to_string());
+        if let Err(e) = machine_tools::save_hardware(&mut cfg, cpus, mem, scale) {
+            self.alert("Could not save hardware", &e);
             return;
         }
         let msg = if self.is_up(&cfg.name) { "Saved. Restart the VM to apply." } else { "Saved." };
@@ -2305,18 +2291,7 @@ impl Manager {
 
     fn fill_logs(&self) {
         let Some(cfg) = self.sel_cfg() else { return };
-        let tail = |file: &str, n: usize| -> String {
-            let text = std::fs::read(cfg.dir.join(file)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            let clean: String = strip_ansi(&text);
-            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
-            lines[lines.len().saturating_sub(n)..].join("\n")
-        };
-        let text = format!(
-            "── deskvm ({}) ──\n{}\n\n── VM console ──\n{}\n",
-            cfg.dir.join("deskvm.log").display(),
-            tail("deskvm.log", 60),
-            tail("console.log", 400)
-        );
+        let text = machine_tools::logs(&cfg);
         if let Some(tv) = &self.ivars().pane.borrow().text {
             tv.setString(&ns(&text));
             unsafe { tv.scrollToEndOfDocument(None) };
@@ -3398,6 +3373,13 @@ impl Manager {
             }
             "personal-hub" => { self.show_personal_hub(); "Opened Personal Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
+            "hardware" | "ports" | "logs" => match machine_tools::library_request(line) {
+                Ok(value) => {
+                    if cmd != "logs" && parts.next().is_some() { self.refresh_sidebar(); }
+                    format!("{value}\n")
+                }
+                Err(error) => format!("error: {error}\n"),
+            },
             "audio" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "omarchy" => "Omarchy audio uses its virtual sound device.\n".into(),
                 Ok(cfg) => match parts.next() {
@@ -3840,7 +3822,7 @@ impl Manager {
     }
 }
 
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -3869,6 +3851,7 @@ fn _unused(_: Duration) {}
 include!("workspace_library.rs");
 include!("workspace_activity.rs");
 include!("workspace_pairing.rs");
+include!("agent_setup.rs");
 include!("workspace_comparison.rs");
 include!("workspace_results.rs");
 include!("workspace_adoption.rs");

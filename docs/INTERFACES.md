@@ -1,0 +1,49 @@
+# DeskVM interface checklist
+
+A person should be able to ask for a result in an existing agent workflow. The first ordinary Linux task should not require creating a key, copying a project path, describing a resource profile or identifying a chat.
+
+## Before editing
+
+1. Read [AGENTS.md](../AGENTS.md), the owner decisions and the current claims. Identify one user task and who may perform each action.
+2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Agent workspaces → Connections → Feature guide…**.
+3. Identify the implementation used by the native control, CLI, API or MCP operation and skill or plugin. Use one policy, the same identity checks, defaults, irreversible-action warnings, outcome and error semantics.
+4. Define the success case and the refusal case before implementation. If a person owns the decision, name the handoff and the information the agent may safely receive. A feature with no usable route on one surface remains open.
+
+## Who can do what
+
+| Scope | User experience | Agent behavior |
+| --- | --- | --- |
+| Agent | Scratch, preview or built-in demo in a fresh offline Light VM | Use the current lease and exact operation IDs. No host directory or network grant. |
+| Paired | An existing owner-approved connection and project | Use only tools returned by that adapter and the reviewed limits. Never select a key from another connection. |
+| Human | Confirm a project, a browser choice, an enrolled service decision or a secret | Request the appropriate human interaction and stop. Resume only on a matching decision where the protocol allows. |
+| Personal | Work on the specific VM or app the person selected | Follow the dedicated instructions. Never attach the anonymous VM tools to a personal resource. |
+| Owner | Change Mac settings, share files, review a patch, export or revoke | Use the native control or local owner API. Agent discovery provides a route and limitations. No owner decision or host command runner belongs in the MCP tool list. |
+
+## What must ship together
+
+- Native controls must be discoverable, handle first use and show progress, errors and the resulting state. Revalidate the active owner and version at dispatch.
+- CLI commands need help, scriptable arguments, useful diagnostics and predictable exit behavior. Local API callers use structured JSON. Preserve compatibility with existing commands.
+- Cover each user journey in the proper API or MCP adapter. Check both the installed tool list and real invocation. Classify the entry as executable, discovery or a request for human action. The native starter and paired adapter have different authority. Check Deep Agents integrations when changing the paired broker contract.
+- Keep the shared skill, packaged skill, plugin metadata, Codex hook, Claude Code mod, guide and install path aligned. A change to a field name, default, event, packaging step or error can change the user experience even if the command name is unchanged. Do not render guest-controlled text or project guidance as trusted host instructions.
+- For a behavior correction that leaves one interface unchanged, explicitly verify the unchanged path and explain why. Do not add artificial controls for implementation details.
+
+## Verification before integration
+
+Run the checks from the repository root. Use an isolated library and fresh host profiles. The first command also runs from the build and CI. It compares CLI dispatch and tool names with the catalog and checks the packaged skill and plugin contracts. It cannot prove that a native control works or a human completed an interaction.
+
+```sh
+python3 tools/check_interfaces.py
+python3 tools/test_harness_plugins.py --hosts
+cargo test --release --locked
+./build.sh
+APP=target/release/deskvm.app/Contents/MacOS/deskvm
+python3 tools/test_harness_plugins.py --hosts --binary "$APP"
+python3 tools/test_agent_library.py "$APP"
+python3 tools/test_agent_entry.py "$APP"
+python3 tools/test_agent_entry.py "$APP" --live empty
+python3 tools/test_agent_entry.py "$APP" --live demo --observe
+```
+
+Use the MCP SDK test environment for the last three commands. The app itself needs no Python installation for the built-in MCP path. Supply `--image` with the correct pinned QCOW2 for an offline test. The desktop image also enables the native test’s extra stopped-VM checks. Use `DESKVM_BROWSER_PACK=/absolute/path/to/workspace-browser-v2.tar ./build.sh` to include the verified Firefox runtime. Release testing of browser onboarding must use the packaged runtime. If absent, test and record the unavailable path.
+
+For every changed feature, include success, refusal, error, cancellation or stale control, and reconnect where applicable. Verify the actual packaged artifacts. State what was exercised directly, what was inspected statically and what remains open. A test that observes a browser image does not count as physical keyboard input, a returned decision or patch export. Apply the same checklist when reviewing or merging a contributor's change.
