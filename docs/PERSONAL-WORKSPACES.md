@@ -21,6 +21,10 @@ Choose **Workspaces…** in the Library or **Manage Workspaces…** in the statu
 - **Setup…** shows the original settings. Choose **Find or Repair Shortcut** to locate the Mac app in Finder, or **Save Template…** to export only its definition.
 - **New Service Check…** accepts a guest SSH alias and a share name. The operator enrolls keys separately. **Requests…** shows your requests. **Approvals…** on a separate ordinary dedicated terminal opens the owner inbox after enrollment. Follow the [self-hosted setup](../integrations/access/README.md).
 
+## Use one login
+
+**Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults…** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
+
 ## Reuse a setup
 
 Choose **Mac Apps → Save Workspace Template…** under the VM in Quick Launch. Select a new file. Use **Quick Launch → Use Workspace Template…** to review it and create another machine. The recipient gets an independent disk, SSH key and machine identity. Each person signs in separately. Duplicate labels get a local suffix.

@@ -108,7 +108,7 @@ fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
     alert.addButtonWithTitle(&ns("Cancel"));
     (alert.runModal() == 1000).then_some(t)
 }
-fn new_name(label: &str) -> String {
+pub(crate) fn new_name(label: &str) -> String {
     let slug = label
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())

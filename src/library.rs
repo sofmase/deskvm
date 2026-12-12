@@ -3380,6 +3380,22 @@ impl Manager {
                 }
                 out
             }
+            "personal-vaults" | "personal-vault-example" => {
+                let selected = match (name.as_str(), parts.next(), parts.next()) {
+                    ("", None, None) => None,
+                    (vm, Some(id), None) if crate::personal::vault::Target::load(vm).is_ok_and(|t| t.identity == id) => Some(name),
+                    _ => return "invalid workspace\n".into(),
+                };
+                self.show_personal_hub();
+                if cmd == "personal-vault-example" {
+                    if self.begin_vault(selected, crate::personal::vault::Provider::Sample).is_err() {
+                        return "busy\n".into();
+                    }
+                } else {
+                    self.show_vaults(selected);
+                }
+                "ok\n".into()
+            }
             "personal-hub" => { self.show_personal_hub(); "Opened Personal Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "audio" => match Config::load(&name) {

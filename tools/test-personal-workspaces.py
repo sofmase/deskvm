@@ -23,6 +23,10 @@ def check(app, image, root):
     path = Path(cli("skill", "install", "--dir", skills).strip().removeprefix("Installed "))
     assert path == skills / "deskvm" / "SKILL.md"
     assert body.strip() == path.read_text().strip()
+    assert "deskvm personal vaults NAME" in body
+    assert "vaults" in cli("personal", "help")
+    cli("personal", "vaults", "missing", fail=True)
+    cli("personal", "vaults", "first", "unexpected", fail=True)
     cli("skill", "install", "--dir", skills)
     path.write_text("personal edits")
     cli("skill", "install", "--dir", skills, fail=True)
@@ -35,6 +39,8 @@ def check(app, image, root):
         template.write_text(json.dumps(value))
         cli("personal", "create", "first", template, pin, fail=True)
         assert not (root / "first").exists()
+    template.write_text(json.dumps(dict(json.loads(definition), vault="synthetic")))
+    cli("personal", "review", template, fail=True)
     template.write_text(definition)
     check = json.loads(cli("personal", "template", "check", "Monitor", "monitor", "staging"))
     assert check["check"] == {"share": "staging", "alias": "monitor"}

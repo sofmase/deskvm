@@ -12,7 +12,7 @@ mod bundle;
 mod launch;
 mod presenter;
 mod personal_ui;
-pub(crate) use personal_ui::{choose_template, start_personal, save_definition, save_document};
+pub(crate) use personal_ui::{new_name, choose_template, start_personal, save_definition, save_document};
 pub(crate) use personal_ui::{open_personal, personal_dialog, save_personal, save_template_dialog, reopen, personal_label, creating, preparing, skip_open, menu_command};
 use bundle::Identity;
 pub(crate) use bundle::catalog;

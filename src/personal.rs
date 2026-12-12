@@ -8,10 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod vault;
+
 const LIMIT: u64 = 8192;
 const USAGE: &str = "deskvm personal template browser LABEL [HOST] | template terminal LABEL
        deskvm personal template check LABEL SSH_ALIAS SHARE
        deskvm personal access NAME request | status ID | use ID | history [OFFSET]
+       deskvm personal vaults [--example] [NAME]
        deskvm personal manage | list | revise NAME | compare NAME FILE
        deskvm personal review FILE
        deskvm personal create NAME FILE REVIEWED_SHA256
@@ -23,6 +26,7 @@ const USAGE: &str = "deskvm personal template browser LABEL [HOST] | template te
 pub(crate) enum App {
     Browser,
     Terminal,
+    Vault,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,6 +98,9 @@ impl Template {
             ..Self::browser(label, None)
         }
     }
+    pub(crate) fn is_vault(&self) -> bool {
+        self.app == App::Vault
+    }
     pub(crate) fn binding(&self) -> Option<(&str, &str)> {
         self.check
             .as_ref()
@@ -102,6 +109,7 @@ impl Template {
     pub(crate) fn kind(&self) -> &'static str {
         match (&self.app, &self.check) {
             (App::Browser, _) => "Browser",
+            (App::Vault, _) => "Vault",
             (App::Terminal, None) => "Terminal",
             (App::Terminal, Some(_)) => "Service check",
         }
@@ -256,7 +264,7 @@ impl Template {
     pub(crate) fn id(&self) -> &'static str {
         match self.app {
             App::Browser => "firefox",
-            App::Terminal => "foot",
+            App::Terminal | App::Vault => "foot",
         }
     }
     pub(crate) fn command(&self) -> String {
@@ -269,6 +277,7 @@ impl Template {
                     .unwrap_or_else(|| "about:blank".into())
             ),
             App::Terminal => "foot".into(),
+            App::Vault => vault::CONSOLE.into(),
         }
     }
     fn reviewed(&self, pin: &str) -> Result<(), String> {
@@ -303,13 +312,11 @@ impl Template {
             self.cpus,
             self.memory_gib,
             self.disk_gib,
-            self.host
-                .as_deref()
-                .unwrap_or(if self.app == App::Terminal {
-                    "guest terminal"
-                } else {
-                    "blank page"
-                }),
+            self.host.as_deref().unwrap_or(if self.app != App::Browser {
+                "guest terminal"
+            } else {
+                "blank page"
+            }),
             self.check
                 .as_ref()
                 .map(|b| format!(
@@ -344,6 +351,13 @@ fn validate_name(name: &str) -> Result<(), String> {
 }
 
 pub(crate) fn provision(name: &str, t: &Template) -> Result<PathBuf, String> {
+    if t.is_vault() {
+        return Err("Use Vaults to create the private vault VM.".into());
+    }
+    create_app(name, t)
+}
+
+fn create_app(name: &str, t: &Template) -> Result<PathBuf, String> {
     validate_name(name)?;
     t.validate()?;
     t.check_image()?;
@@ -401,6 +415,22 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
     let pretty = |t: &Template| serde_json::to_string_pretty(t).expect("serializable template");
     let path = |p: PathBuf| p.display().to_string();
     match a.as_slice() {
+        ["vaults", tail @ ..] => {
+            let (op, vm) = match tail {
+                ["--example", rest @ ..] => ("personal-vault-example", rest),
+                rest => ("personal-vaults", rest),
+            };
+            let req = match vm {
+                [vm] => format!("{op} {vm} {}", vault::Target::load(vm)?.identity),
+                [] => op.to_string(),
+                _ => return Err(USAGE.into()),
+            };
+            match crate::send(&req).as_deref().map(str::trim) {
+                Some("ok")=>Ok("Continue in DeskVM Vault.".into()),
+                Some("busy")=>Err("Finish the current vault request first.".into()),
+                _=>Err("Open DeskVM and choose a dedicated browser with a start site or a dedicated terminal.".into())
+            }
+        }
         ["manage"] => crate::send("personal-hub")
             .map(|s| s.trim().to_owned())
             .ok_or("Start DeskVM before opening Personal Workspaces.".into()),

@@ -4,6 +4,12 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 
 ## Rules for agents
 
+> **Required for every change (owner decision, 2026-12-12).** Check how the change affects
+> the shared DeskVM skill (`skills/deskvm/SKILL.md`), the Claude Code and Codex plugins,
+> the Claude Code mod and its Codex equivalent. **Update every affected component in the
+> same change.** Keep install instructions, examples and tests in sync. Verify the affected
+> workflows before marking the change complete, including human handoff when it changes.
+
 1. Read this whole file before you change anything.
 2. When you start an item, mark it `in progress` in the Backlog with the date.
 3. When you finish or stop, update the Backlog item **and** add an entry to the Progress log
@@ -71,6 +77,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
+- Codex · main · 2026-12-12 · Personal vault APIs, both workspace and record entry points, guest mediation, tests and skill. Coordinating dev.30.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -80,6 +87,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
 ### Owner decisions
+- **Personal vault APIs** (2026-12-12). Support selecting a record for a workspace and opening a workspace from a record. No vendor browser extension setup wizard.
 - **Open source first** (2026-12-12). Continue personal workspace management, template updates, operator-run record access and owner approvals before any hosted management work.
 - **Workspace first** (2026-12-12). Start with a separate browser in a VM accessible from the Dock. GitLab Owner is an example. Build sharing access to a specific secret on top of reusable workspaces. Complete the open source product before cloud management.
 - **One native library for personal VMs and agent workspaces** (2026-12-11). The owner asked to merge Activity into the main UI, with clear attribution and a better daily workflow.
@@ -440,6 +448,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `in progress (2026-12-12)` Personal vault API integration with workspace-first and record-first selection.
 - `done (2026-12-12)` Native personal workspace management, side-by-side revisions, self-hosted approvals, history, revocation, operator preflight and offline provider tests. Real vault enrollment and cross-device approvals need separate staging verification.
 - `done (2026-12-12)` Published the combined personal workspaces and Phase 3 in dev.28 at `5322e78` after owner approval. Physical handoff and comparison still need manual verification.
 - `done locally (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.

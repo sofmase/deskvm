@@ -738,6 +738,7 @@ pub(crate) struct AppIvars {
     pressed: RefCell<HashSet<u32>>,
     /// Device-dependent modifier bits last seen, to tell which modifier changed.
     mods: Cell<usize>,
+    primary_click: Cell<bool>,
     /// The guest closed this window (or the connection went): don't ask it again.
     closed: Cell<bool>,
     /// Last size sent in a Configure, to skip repeats.
@@ -871,12 +872,16 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
-            self.button(e, 0x110, true);
+            // Laptop trackpads have no middle button. Wayland PRIMARY stays inside the guest.
+            let primary = e.modifierFlags().contains(NSEventModifierFlags::Function)
+                && personal::get(&self.ivars().vm).is_ok_and(|t| t.id() == "firefox");
+            self.ivars().primary_click.set(primary);
+            self.button(e, if primary { 0x112 } else { 0x110 }, true);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
-            self.button(e, 0x110, false);
+            self.button(e, if self.ivars().primary_click.replace(false) { 0x112 } else { 0x110 }, false);
         }
 
         #[unsafe(method(rightMouseDown:))]
@@ -925,6 +930,7 @@ impl AppView {
             window: OnceCell::new(),
             pressed: RefCell::new(HashSet::new()),
             mods: Cell::new(0),
+            primary_click: Cell::new(false),
             closed: Cell::new(false),
             size: Cell::new((0, 0)),
             cfgs: Cell::new(0),

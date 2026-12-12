@@ -22,6 +22,8 @@ Open **Library → Workspaces…** or **Quick Launch → Manage Workspaces…** 
 
 Choose **Quick Launch → New Dedicated Browser…**, name it **GitLab Owner** and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
 
+Choose **Use Secret…** beside a dedicated browser with a start site or a personal terminal. To start from a login, choose **Vaults…** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
+
 Use [personal workspaces](docs/PERSONAL-WORKSPACES.md) to create a browser or terminal, save a versioned setup and let each colleague sign in independently. For limited access to a specific monitoring record, try the optional [self-hosted check service](integrations/access/README.md) with synthetic data. Run `deskvm skill show` for the bundled agent instructions.
 
 See the [workspace roadmap](docs/WORKSPACE-ROADMAP.md) for design decisions, current limits and pilot criteria.

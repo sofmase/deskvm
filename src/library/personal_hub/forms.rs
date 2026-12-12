@@ -3,7 +3,12 @@ use crate::personal_access::name;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn form(m: &Manager, title: &str, hint: &str, specs: &[(&str, &str)]) -> Option<Vec<String>> {
+pub(super) fn form(
+    m: &Manager,
+    title: &str,
+    hint: &str,
+    specs: &[(&str, &str)],
+) -> Option<Vec<String>> {
     let mtm = m.mtm();
     let dialog = NSAlert::new(mtm);
     dialog.setMessageText(&ns(title));

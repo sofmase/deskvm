@@ -8,7 +8,7 @@ A workspace is the foundation. A template describes how to create it. A grant le
 
 | Step | User outcome | Open source scope | Next evidence |
 |---|---|---|---|
-| 1 · Personal apps | I recognize my admin window and know where my files go. | Dedicated browser, local disk, Dock shortcut and visible label. | Compare with a browser profile on two Mac teams. |
+| 1 · Personal apps | I recognize my admin window and know where my files go. | Dedicated browser, local disk, Dock shortcut, visible label and optional access to one personal login. | Compare with a browser profile on two Mac teams. |
 | 2 · Templates | Ten colleagues start with the same setup and sign in separately. | Reviewed JSON, terminal and browser presets, image pin and fresh VM creation. | Roll out a revised definition and measure manual work. |
 | 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Customer-run check service, conditional approval, policy changes and audit export. | Verify one staging vault and an independent approval device. |
 | 4 · Organization | A platform lead can see who still uses an outdated setup. | Future optional management service. No cloud work in this release. | Validate a recurring problem and a paid pilot. |
@@ -24,6 +24,12 @@ The first three steps have local preview implementations. The remaining work bel
 **Tradeoff.** A [browser profile](https://support.mozilla.org/en-US/kb/profile-management) already separates browsing state. The VM also separates execution, the guest filesystem and installed tools. The Mac still owns the disk, administration, display and input. Keep a required dedicated device. [GitLab roles](https://docs.gitlab.com/user/permissions/) follow the identity and inherited membership. A second window cannot downgrade a privileged account.
 
 **Pilot gate.** Platform engineering and security should compare DeskVM with a browser profile and the existing approved workflow. Use two teams of five, alternate order and include cold setup, warm return, incorrect-window use and misplaced downloads. Stop on any unexplained boundary crossing. Seek three voluntary users per team on at least three separate days in week two. These are proposed criteria. No customer results are claimed.
+
+### Personal vaults
+
+Open [Vaults](PERSONAL-VAULTS.md) to choose a login first, or **Use Secret…** to start from the workspace. A separate VM runs the Bitwarden CLI or Keeper Commander SDK. Remembering a pairing keeps a reference in that VM. Each delivery needs a fresh local decision. A destination that receives login fields can retain them. Agent approvals remain a separate service workflow.
+
+Before a pilot, check vendor authentication and lock behavior using a dedicated account, exact browser hostname matches, command input, cancellation, guest clipboard managers and rotation. Use the synthetic example first.
 
 ## 2 · Templates
 
@@ -66,4 +72,4 @@ Potential extensions include group assignment through an identity provider such 
 
 ## Release checks
 
-Run `cargo test --release --locked`, `go test ./...` in `net`, and `python3 -m unittest discover -s integrations/access`. Build with `./build.sh`. Run `python3 tools/test-personal-workspaces.py target/release/deskvm.app/Contents/MacOS/deskvm` and supply `--image PATH` for the stopped-VM checks. Use a fresh isolated root and free ports for every live trial. Verify a visible browser window, clipboard settings, absence of the Mac folder device, reuse of the correct shortcut and a complete synthetic approval cycle. Never use company credentials for a demo.
+Run `python3 tools/test-personal-vault.py` with Python cryptography 40 or later, `cargo test --release --locked`, `go test ./...` in `net`, and `python3 -m unittest discover -s integrations/access`. Build with `./build.sh`. Run `python3 tools/test-personal-workspaces.py target/release/deskvm.app/Contents/MacOS/deskvm` and supply `--image PATH` for the stopped-VM checks. Use a fresh isolated root and free ports for every live trial. Verify a visible browser window, clipboard settings, absence of the Mac folder device, reuse of the correct shortcut and a complete synthetic approval cycle. Never use company credentials for a demo.

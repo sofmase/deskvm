@@ -5,7 +5,9 @@ use crate::apps::mac_apps;
 use crate::personal::{self, Template};
 use crate::personal_access::console::{Item, Job, Page, Session, View};
 mod forms;
+mod vault_ui;
 use forms::*;
+use personal::vault;
 
 const W: f64 = 828.;
 const H: f64 = 548.;
@@ -14,6 +16,9 @@ const PAGE: usize = 6;
 #[derive(Clone)]
 enum Action {
     List(usize),
+    Vaults(Option<String>),
+    BeginVault(Option<String>, vault::Provider),
+    CancelVault,
     Browser,
     Terminal,
     Check,
@@ -32,7 +37,9 @@ enum Action {
 impl Action {
     fn vm(&self) -> Option<&str> {
         match self {
-            Self::Open(v)
+            Self::Vaults(Some(v))
+            | Self::BeginVault(Some(v), _)
+            | Self::Open(v)
             | Self::Setup(v)
             | Self::Save(v)
             | Self::Shortcut(v)
@@ -200,6 +207,7 @@ impl Manager {
         s.button(19., 82., 150., "New Browser…", Action::Browser);
         s.button(177., 82., 150., "New Terminal…", Action::Terminal);
         s.button(335., 82., 174., "New Service Check…", Action::Check);
+        s.button(515., 82., 120., "Vaults…", Action::Vaults(None));
         s.button(640., 82., 168., "Use Template…", Action::Import);
         if rows.is_empty() {
             s.line(126.);
@@ -227,11 +235,16 @@ impl Manager {
         }
         for (i, (vm, t)) in rows.iter().skip(offset).take(PAGE).enumerate() {
             let y = 126. + i as f64 * 61.;
+            let text_width = if t.id() == "foot" && t.binding().is_none() && !t.is_vault() {
+                310.
+            } else {
+                425.
+            };
             s.line(y);
             s.text(
                 24.,
                 y + 9.,
-                425.,
+                text_width,
                 &mac_apps::personal_label(vm, t),
                 15.,
                 true,
@@ -249,14 +262,42 @@ impl Manager {
                     "   ·   Older image"
                 }
             );
-            s.text(24., y + 33., 440., &info, 12., false, true);
+            s.text(24., y + 33., text_width, &info, 12., false, true);
+            if t.is_vault() {
+                s.button(464., y + 15., 124., "Vaults…", Action::Vaults(None));
+                s.button(
+                    594.,
+                    y + 15.,
+                    214.,
+                    "Find or Repair Shortcut",
+                    Action::Shortcut(vm.clone()),
+                );
+                continue;
+            }
             if t.id() == "foot" {
                 let caption = if t.binding().is_some() {
                     "Requests…"
                 } else {
                     "Approvals…"
                 };
+                if t.binding().is_none() {
+                    s.button(
+                        349.,
+                        y + 15.,
+                        110.,
+                        "Use Secret…",
+                        Action::Vaults(Some(vm.clone())),
+                    );
+                }
                 s.button(464., y + 15., 124., caption, Action::Connect(vm.clone()));
+            } else if !t.site().is_empty() {
+                s.button(
+                    464.,
+                    y + 15.,
+                    124.,
+                    "Use Secret…",
+                    Action::Vaults(Some(vm.clone())),
+                );
             }
             s.button(594., y + 15., 100., "Setup…", Action::Setup(vm.clone()));
             s.button(700., y + 15., 108., "Open", Action::Open(vm.clone()));
@@ -401,6 +442,12 @@ impl Manager {
         let mtm = self.mtm();
         match action {
             Action::List(page) => self.personal_list(page),
+            Action::Vaults(vm) => self.show_vaults(vm),
+            Action::BeginVault(vm, provider) => self.begin_vault(vm, provider)?,
+            Action::CancelVault => {
+                vault::cancel();
+                self.personal_list(0);
+            }
             Action::Browser => mac_apps::personal_dialog(false, mtm),
             Action::Import => mac_apps::personal_dialog(true, mtm),
             Action::Terminal => new_terminal(self, false)?,
