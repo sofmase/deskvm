@@ -70,6 +70,7 @@ struct Pane {
 pub(crate) struct ManagerIvars {
     activity: RefCell<Option<ActivityWindow>>,
     activity_epoch: Cell<u64>,
+    nav_highlight: RefCell<Option<Retained<NSBox>>>,
     home_nav: RefCell<Option<Retained<NSButton>>>,
     home_links: RefCell<Option<Retained<FlippedView>>>,
     personal_nav: RefCell<Option<Retained<NSButton>>>,
@@ -869,6 +870,7 @@ impl Manager {
         let this = Self::alloc(mtm).set_ivars(ManagerIvars {
             activity: RefCell::new(None),
             activity_epoch: Cell::new(0),
+            nav_highlight: RefCell::new(None),
             home_nav: RefCell::new(None),
             home_links: RefCell::new(None),
             personal_nav: RefCell::new(None),
@@ -1162,8 +1164,18 @@ impl Manager {
         for v in sidebar.subviews().to_vec() {
             v.removeFromSuperview();
         }
+        // AppKit changes content insets when a border is toggled. Move a
+        // separate background behind the active row and keep every cell fixed.
+        let highlight = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.,0.,1.,1.));
+        highlight.setBoxType(NSBoxType::Custom);
+        highlight.setTitlePosition(NSTitlePosition::NoTitle);
+        highlight.setBorderWidth(0.);
+        highlight.setCornerRadius(7.);
+        highlight.setFillColor(&NSColor::unemphasizedSelectedContentBackgroundColor());
+        sidebar.addSubview(&highlight);
+        *self.ivars().nav_highlight.borrow_mut() = Some(highlight);
         let hub = make_button("Workspaces",sel!(showPersonalHub:),self,mtm);
-        hub.setFrame(rect(12., 5., SIDEBAR_W - 24., 32.));
+        hub.setFrame(rect(20., 5., SIDEBAR_W - 40., 32.));
         hub.setKeyEquivalent(&ns("1"));
         hub.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&hub);
@@ -1179,7 +1191,7 @@ impl Manager {
             (1,138.,"Saved setups","square.grid.2x2")
         ] {
             let item=make_button(title,sel!(homeSection:),self,mtm);
-            item.setFrame(rect(12.,y,SIDEBAR_W-24.,31.));
+            item.setFrame(rect(20.,y,SIDEBAR_W-40.,31.));
             item.setAlignment(objc2_app_kit::NSTextAlignment::Left);
             item.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
             item.setBordered(false);
@@ -1195,7 +1207,7 @@ impl Manager {
         advanced.setFrame(rect(19.,232.,SIDEBAR_W-38.,18.));
         sidebar.addSubview(&advanced);
         let personal = make_button("Virtual machines",sel!(showPersonal:),self,mtm);
-        personal.setFrame(rect(12.0,253.0,SIDEBAR_W - 24.0,32.0));
+        personal.setFrame(rect(20.0,253.0,SIDEBAR_W - 40.0,32.0));
         personal.setKeyEquivalent(&ns("2"));
         personal.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&personal);
@@ -1335,7 +1347,11 @@ impl Manager {
             .filter(|p|!p.scroll.isHidden() && p.link.is_none()).map(|p|p.page.clone());
         let section=if home {personal_hub::home::section()} else if page==Some(LibraryPage::Connections) {3} else if page.is_some() {4} else {0};
         let mark=|b:&NSButton, selected:bool|{
-            b.setBordered(selected);
+            b.setBordered(false);
+            if selected && let Some(bg) = self.ivars().nav_highlight.borrow().as_ref() {
+                let row = b.convertRect_toView(b.bounds(), Some(self.ivars().sidebar.get().unwrap()));
+                bg.setFrame(rect(10.,row.origin.y+1.,SIDEBAR_W-20.,row.size.height-2.));
+            }
             b.setState(if selected {1} else {0});
         };
         for (nav,selected) in [
