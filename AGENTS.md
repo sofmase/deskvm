@@ -77,7 +77,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · 2026-12-12 · Personal vault APIs, both workspace and record entry points, guest mediation, tests and skill. Coordinating dev.30.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -173,6 +172,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+- **Personal vaults.** The clean terminal image can lack the package lock directory. Create it before locking. Keeper ML-KEM 1.0.2 needs a verified source build on Linux ARM64. Browser use relies on Wayland primary selection being discarded by the Apps bridge. Keep this invariant when changing clipboard support.
+
 
 - **Personal workspaces and decisions.** Names can be reused. Compare machine identity and template digest before acting on a saved row. Give each new record or target its own share name. Update the customer-run script before opening the console. Remote revocation requires the policy version, independent of the template revision. Treat an interrupted claimed operation as uncertain.
 
@@ -448,7 +449,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
-- `in progress (2026-12-12)` Personal vault API integration with workspace-first and record-first selection.
+- `done (2026-12-12)` Personal vault picker, Keeper and Bitwarden clients, encrypted one-use handoff, workspace-first and record-first selection. Provider login and account lifecycle checks still require approved staging.
 - `done (2026-12-12)` Native personal workspace management, side-by-side revisions, self-hosted approvals, history, revocation, operator preflight and offline provider tests. Real vault enrollment and cross-device approvals need separate staging verification.
 - `done (2026-12-12)` Published the combined personal workspaces and Phase 3 in dev.28 at `5322e78` after owner approval. Physical handoff and comparison still need manual verification.
 - `done locally (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.
@@ -712,6 +713,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, personal vaults** (Codex, implementation `b876317`). Added the vault guest, personal client setup, login search, per-use decisions, remembered pairing hashes and single-recipient encrypted delivery for browsers and terminals. The official Bitwarden CLI ran unauthenticated and the Keeper SDK loaded on Debian ARM64. Verified both synthetic journeys on disposable VM pairs, including terminal byte count, guest primary selection, a local Firefox form with simulated middle clicks and native chooser rendering. Verified 93 Rust tests, Go, 17 vault checks, 17 service tests, stopped VMs, skill validation and the installer. Real provider authentication, account revocation, physical Fn-click, and the complete interactive new-target dialog remain unverified. The shared skill covers human-only vault handoff. No new agent tool or harness contract. Incorporated the coordinated agent guidance rule from `6a75a68`. Plugin packaging is tracked separately.
 
 - **2026-12-12, personal workspace management and owner review** (Codex, implementation `7dc869f`). Based on published dev.28 (`5322e78`). Added the Mac management window, template revisions and comparisons, draft policy form, requester history, independent owner inbox, versioned revocation, provider checks and bundled skill guidance. Verified 91 Rust tests, Go, 17 broker tests, skill validation and isolated installer checks, stopped VM identities and revision handling. Tested the native lists with synthetic fixtures, a requester through guest SSH and the owner operations in a separate disposable terminal using a separate local fixture. Keeper SDK 18.0.0 decoded a synthetic record. Checked bws 2.1.0 command syntax and a synthetic subprocess response. No real tenant, physical multi-device approval or production assurance. The native approval tests exercised the client logic without physical clicks.
 
