@@ -7,6 +7,8 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 **Capture steering before switching tasks.** Read [WORK.md](WORK.md) first.
 Give each new outcome a stable ID, acceptance check, next step and owner there, including requests received mid-task. Keep earlier items open when interrupted. Record a replacement ID for changes of direction. Do not publish sensitive context. Before handoff, update evidence and gaps, run `python3 tools/work_board.py` and report changed IDs, open work and the verified release separately. Never infer acceptance from a commit or a green build. Keep the engineering log below in sync.
 
+After release verification, follow [the board receipt procedure](WORK.md#release-verification). Include only IDs shipped with local evidence and the one release ID. Re-render with `--published TAG` and retain pending reviews and private follow-ups separately.
+
 > **Standing release authorization for all DeskVM agents (2026-12-12).**
 > The owner authorizes normal pushes of completed, tested DeskVM changes to
 > GitHub `main` and publication of verified DeskVM releases, including the tag,
@@ -513,6 +515,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
+- `done (2026-12-12)` UX-05, UX-06, UX-07 and PM-02. Physical review remains with UX-02 and UX-04. One Workspaces surface, stale navigation guards, release evidence on the board and native checks at two sizes.
+
 - `done (2026-12-12)` Track requests through review and release in WORK.md. Simplify the native workspace list, creation, profiles and connection flow. Preserve shortcuts, advanced controls and authority checks.
 
 - `done (2026-12-12)` Direct guest env and file delivery plus the scoped Brokered proxy design.
@@ -793,6 +797,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-12 · Codex · `ed5194a` on `cf99d49` · UX-05/06/07. One Library destination and one creation flow. Activity is inside Workspaces, with Connections under Setup. Scoped links hide owner navigation. View uses current session and run IDs and leaves control unchanged. The owner-facing index does not expand agent discovery. Updated the interface matrix, both skills, Claude mod and Codex hook. Verified with the signed build, 116 Rust tests, Go, 32 service checks, 18 synthetic vault checks, 47 interface entries, 10 plugin checks with both hosts, native navigation with two guests and VM settings tests. In a scratch AppKit copy checked 920×560 and 1120×720, keyboard navigation and scoped guards, direct project cancellation and first launch. No live credentials, person-to-person handoff, production deployment or host app installation. See UX-02/04, HAND-01 and VAULT-01.
+- 2026-12-12 · Codex · `87c2ed0` · PM-02. Kept the source ledger immutable after tagging, added the Open filter and opt-in `--published` verifier. Four board tests cover missing, duplicate, wrong or unverified items and an isolated browser checked filtering, keyboard, search and widths from 320 to 1280. REL-02 is reconciled only after comparing downloaded assets. No additional app or harness interface for the engineering board.
 
 - 2026-12-12 · Codex · `3c706de` on `abbbf0e` · dev.36. Added the [request ledger](WORK.md), validator, offline dashboard, compact workspace table and creation flow. Direct gives a trusted command an actual credential in the guest. The operator service explicitly opts in. Standard paired commands support env or file, per-launch approval, pinned executables and optional CONNECT destinations. Dedicated terminal delivery remains interactive. NET-01 is a design only. Updated the owner form, capabilities, both skill copies, shared hook, Claude mod behavior and documentation. Existing Quick Launch and advanced VM controls passed. Private AppKit views covered empty and populated screens. Verified native Add Direct and cancel, isolated real Debian Node and Yarn Classic through MCP with a synthetic TLS service, env delivery, cleanup, refusal, cancellation and replay. Also passed 116 release Rust tests, Go, 32 service tests, 18 vault tests, 10 plugin tests including both host installs, 3 ledger tests, 46 interface rows, native pairing, Light Firefox, Deep Agents and existing network regressions. Physical UI, real vaults, external identity and production assurance remain open. See the release record for packaging and download verification.
 
