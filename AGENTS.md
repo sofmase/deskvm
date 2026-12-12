@@ -217,6 +217,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- Use shared status probes for the local vault activation. An exclusive probe could look like an active owner to another reader. Check the live owner and the file identity as well. Run concurrent reads after closing the owner.
+- Brokered authenticates one supported GET at a time. Test a metadata lookup and a tarball read. A lockfile pinned to the original URL may skip the configured registry. Never silently downgrade to Direct.
+
 - Schedule AppKit consent via a run loop selector. A modal alert inside the main dispatch queue can prevent control socket events during approval. A missing local activation must fail the individual invocation, since an error escaping begin_tool can terminate the worker. In registry fixtures, hash and serve the same archive bytes to avoid different gzip timestamps.
 
 - For Direct, test the explicit recipient header, an authenticated operator fixture and a real tool. A successful mediated read alone exercises none of the Direct delivery path. Keep placeholders and proxy substitution out of shipped claims until NET-02.
@@ -516,6 +519,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `done (2026-12-12)` Local Brokered reads, owner history, setup reuse and vault status checks (NET-02/03, AUD-01, SET-01 and OPS-05). No hosted service.
 
 - `done (2026-12-12)` OPS-02, OPS-03, OPS-04, DIR-04, DIR-06, DIR-07 and MAINT-01. Local Direct for one lease and network module refresh. Physical, staging and live overlay verification remain open.
 
@@ -803,6 +807,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12 · a5f977e · dev.40 candidate**. NET-02/03, AUD-01, SET-01 and OPS-05. Added a per-command placeholder endpoint, per-read approval and TLS authentication inside the vault VM. Owners can review activity and draft, export and compare setup versions. Updated the native screens, CLI, owner API, scoped paired guidance, skills, Claude mod, Codex hook and docs. Agent access stays on profile and ordinary execution. No owner authority added to MCP.
+  - Verified build and signature, 122 release Rust tests including concurrent receipt probes, Go checks, 51 interface rows, both plugin hosts, issuer, broker, vault, service and board tests. Isolated native pairing and two-VM synthetic integration verified dynamic Yarn metadata and archive, three header methods, refusal, transfer, history, reconnect boundaries, portable settings and stale pins. No production targets. A transient stale activation assertion prompted the lock change. Four consecutive suites passed afterward.
+  - Evidence remaining under UX-02/04, HAND-01, VAULT-01 and SEC-01 requires people, provider test accounts or organizational decisions. ORG-01/02 stay deferred. Verify release files using the REL-05 receipt in WORK.md.
 
 - 2026-12-12 · Codex · `6479a99` · MAINT-01. Rebuilt the macOS ARM64 helper with updated Go modules. Checked module selection, build and Go tests. No live overlay session. No interface change.
 - 2026-12-12 · Codex · `0b5e02e` on `4c0e31c` · OPS-02/03/04, DIR-04/06/07. Local Direct uses a dedicated vault guest and a single live controller. Added owner setup, command review, disconnect, optional guest references and paired status. Updated both skill copies, plugin guidance, interfaces and docs. Checked 119 Rust tests, native pairing, both plugin hosts, synthetic guest issuer and personal terminal, two Debian guests and paired MCP Yarn with an authenticated local registry fixture. No live provider, manual handback or production assurance. Release under standing owner authorization.
