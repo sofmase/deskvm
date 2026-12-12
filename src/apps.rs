@@ -1510,6 +1510,7 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 #[derive(Clone)]
 enum Action {
     NewPersonal(bool),
+    PersonalHub,
     OpenPersonal(String),
     SaveTemplate(String),
     MacApp(String, String),
@@ -1598,6 +1599,7 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
         Action::OpenPersonal(vm) => mac_apps::reopen(&vm, mtm),
         Action::SaveTemplate(vm) => mac_apps::save_template_dialog(&vm, mtm),
         Action::NewPersonal(import) => mac_apps::personal_dialog(import, mtm),
+        Action::PersonalHub => MANAGER.with(|m| { if let Some(m) = m.get() { m.show_personal_hub(); } }),
         Action::MacApp(vm, id) => mac_apps::add(&vm, &id),
         Action::IdleSuspend(vm) => mac_apps::idle_toggle(&vm),
         Action::Launch(vm, cmd) => {
@@ -1771,6 +1773,7 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
+        self.item(menu, "Personal Workspaces…", Some(Action::PersonalHub));
         let quick = self.item(menu, "Quick Launch", None);
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
@@ -1888,6 +1891,7 @@ impl AppsMenu {
             }
         }
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Personal Workspaces"), mtm));
+        symbol(&self.item(menu, "Manage Workspaces…", Some(Action::PersonalHub)), "rectangle.grid.2x2");
         for vm in list_vms() {
             if let Some(t) = Config::load(&vm).ok().and_then(|c| c.personal) {
                 let item = self.item(menu, &mac_apps::personal_label(&vm, &t), Some(Action::OpenPersonal(vm.clone())));

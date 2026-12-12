@@ -11,7 +11,8 @@ use std::{
 const LIMIT: u64 = 8192;
 const USAGE: &str = "deskvm personal template browser LABEL [HOST] | template terminal LABEL
        deskvm personal template check LABEL SSH_ALIAS SHARE
-       deskvm personal access NAME request | status ID | use ID
+       deskvm personal access NAME request | status ID | use ID | history [OFFSET]
+       deskvm personal manage | list | revise NAME | compare NAME FILE
        deskvm personal review FILE
        deskvm personal create NAME FILE REVIEWED_SHA256
        deskvm personal browser NAME LABEL [HOST]
@@ -83,7 +84,106 @@ impl Template {
             disk_gib,
         }
     }
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn terminal(label: &str, binding: Option<(&str, &str)>) -> Self {
+        Template {
+            app: App::Terminal,
+            check: binding.map(|(alias, share)| Binding {
+                alias: alias.into(),
+                share: share.into(),
+            }),
+            ..Self::browser(label, None)
+        }
+    }
+    pub(crate) fn binding(&self) -> Option<(&str, &str)> {
+        self.check
+            .as_ref()
+            .map(|b| (b.alias.as_str(), b.share.as_str()))
+    }
+    pub(crate) fn kind(&self) -> &'static str {
+        match (&self.app, &self.check) {
+            (App::Browser, _) => "Browser",
+            (App::Terminal, None) => "Terminal",
+            (App::Terminal, Some(_)) => "Service check",
+        }
+    }
+    pub(crate) fn site(&self) -> &str {
+        self.host.as_deref().unwrap_or("")
+    }
+    pub(crate) fn revision(&self) -> u32 {
+        self.revision
+    }
+    pub(crate) fn current_image(&self) -> bool {
+        self.check_image().is_ok()
+    }
+    pub(crate) fn next_revision(&self) -> Result<Self, String> {
+        let mut next = self.clone();
+        next.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or("Revision limit reached.")?;
+        next.image_sha256 = debian::desktop_image_sha256().into();
+        Ok(next)
+    }
+    pub(crate) fn edit(
+        &mut self,
+        label: &str,
+        site: &str,
+        resources: [&str; 3],
+    ) -> Result<(), String> {
+        self.label = label.to_owned();
+        self.host = (!site.is_empty()).then(|| site.to_ascii_lowercase());
+        self.cpus = resources[0]
+            .parse()
+            .map_err(|_| "Enter a whole number of CPUs.")?;
+        self.memory_gib = resources[1]
+            .parse()
+            .map_err(|_| "Enter memory in whole GiB.")?;
+        self.disk_gib = resources[2]
+            .parse()
+            .map_err(|_| "Enter disk size in whole GiB.")?;
+        self.validate()
+    }
+    pub(crate) fn sizes(&self) -> [String; 3] {
+        [
+            self.cpus.to_string(),
+            self.memory_gib.to_string(),
+            self.disk_gib.to_string(),
+        ]
+    }
+    pub(crate) fn changes(&self, next: &Self) -> Result<String, String> {
+        next.validate()?;
+        next.check_image()?;
+        if next.app != self.app || next.check != self.check {
+            return Err(
+                "This changes the app or service binding. Review it as a separate workspace."
+                    .into(),
+            );
+        }
+        if next.revision <= self.revision {
+            return Err("An update must increase the template revision.".into());
+        }
+        let old = serde_json::to_value(self).unwrap();
+        let new = serde_json::to_value(next).unwrap();
+        let mut lines = Vec::new();
+        for k in [
+            "revision",
+            "label",
+            "host",
+            "cpus",
+            "memory_gib",
+            "disk_gib",
+            "image_sha256",
+        ] {
+            if old[k] != new[k] {
+                lines.push(format!("{k}   {} → {}", old[k], new[k]));
+            }
+        }
+        if next.binding().is_some() {
+            lines.push("This check needs a new policy digest and separate key enrollment.".into())
+        }
+        Ok(lines.join("\n"))
+    }
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if let Some(binding) = &self.check {
             if self.app != App::Terminal
                 || !crate::personal_access::name(&binding.alias)
@@ -150,7 +250,7 @@ impl Template {
     pub(crate) fn json(&self) -> String {
         serde_json::to_string(self).expect("serializable template")
     }
-    fn digest(&self) -> String {
+    pub(crate) fn digest(&self) -> String {
         hex(&Sha256::digest(self.json().as_bytes()))
     }
     pub(crate) fn id(&self) -> &'static str {
@@ -264,11 +364,20 @@ fn shortcut(name: &str, t: &Template) -> Result<PathBuf, String> {
     apps::mac_apps::save_personal(name, t)
         .map_err(|e| format!("The VM is ready. Retry with deskvm personal shortcut {name}. {e}"))
 }
-fn get(name: &str) -> Result<Template, String> {
+pub(crate) fn get(name: &str) -> Result<Template, String> {
     validate_name(name)?;
     Config::load(name)?
         .personal
         .ok_or("This VM has no personal app template.".into())
+}
+
+pub(crate) fn instance(vm: &str) -> Result<String, String> {
+    let t = get(vm)?;
+    let raw = fs::read(crate::vm_path(vm).join("machine-id")).map_err(err)?;
+    if raw.is_empty() {
+        return Err("Missing machine identity.".into());
+    }
+    Ok(format!("{}:{}", hex(&Sha256::digest(&raw)), t.digest()))
 }
 
 pub(crate) fn title(vm: &str, title: &str) -> String {
@@ -292,28 +401,39 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
     let pretty = |t: &Template| serde_json::to_string_pretty(t).expect("serializable template");
     let path = |p: PathBuf| p.display().to_string();
     match a.as_slice() {
+        ["manage"] => crate::send("personal-hub")
+            .map(|s| s.trim().to_owned())
+            .ok_or("Start DeskVM before opening Personal Workspaces.".into()),
+        ["list"] => {
+            let rows:Vec<_> = crate::list_vms().into_iter().filter_map(|vm| {
+                let t=get(&vm).ok()?;
+                Some(serde_json::json!({"name":vm,"label":apps::mac_apps::personal_label(&vm,&t),
+                    "kind":t.kind(),"revision":t.revision(),"current_image":t.current_image(),"template_sha256":t.digest()}))
+            }).collect();
+            Ok(serde_json::to_string_pretty(&rows).unwrap())
+        }
+        ["revise", name] => Ok(pretty(&get(name)?.next_revision()?)),
+        ["compare", name, file] => {
+            let next = read(Path::new(file))?;
+            Ok(format!(
+                "{}\n{}\nReviewed SHA-256  {}",
+                get(name)?.changes(&next)?,
+                next.summary(),
+                next.digest()
+            ))
+        }
         ["template", "browser", label, host @ ..] if host.len() <= 1 => {
             let t = Template::browser(label, host.first().copied());
             t.validate()?;
             Ok(pretty(&t))
         }
         ["template", "terminal", label] => {
-            let t = Template {
-                app: App::Terminal,
-                ..Template::browser(label, None)
-            };
+            let t = Template::terminal(label, None);
             t.validate()?;
             Ok(pretty(&t))
         }
         ["template", "check", label, alias, share] => {
-            let t = Template {
-                app: App::Terminal,
-                check: Some(Binding {
-                    alias: alias.to_string(),
-                    share: share.to_string(),
-                }),
-                ..Template::browser(label, None)
-            };
+            let t = Template::terminal(label, Some((alias, share)));
             t.validate()?;
             Ok(pretty(&t))
         }
@@ -332,6 +452,14 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
                 .is_none_or(|s| s.split_whitespace().next() != Some("running"))
             {
                 return Err("Open the named check workspace first.".into());
+            }
+            if let ["history", tail @ ..] = args {
+                let offset = match tail {
+                    [] => 0,
+                    [n] => n.parse::<u32>().map_err(|_| "Expected a history offset.")?,
+                    _ => return Err(USAGE.into()),
+                };
+                return crate::personal_access::console::mine(&cfg, t, offset);
             }
             crate::personal_access::run(&cfg, &binding.alias, &binding.share, &t.digest(), args)
         }
@@ -372,6 +500,27 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revision_does_not_import_state_or_silently_rebind() {
+        let original = Template::browser("Admin", Some("old.example.org"));
+        let mut next = original.next_revision().unwrap();
+        next.edit("Revised", "new.example.org", ["2", "4", "24"])
+            .unwrap();
+        assert!(original.changes(&next).unwrap().contains("old.example.org"));
+        assert!(next.changes(&original).is_err());
+        assert_ne!(original.digest(), next.digest());
+        let a = Template::terminal("Staging", Some(("monitor", "test")));
+        let b = Template::terminal("Staging", Some(("monitor", "other")))
+            .next_revision()
+            .unwrap();
+        assert!(a.changes(&b).is_err());
+        assert!(
+            a.changes(&a.next_revision().unwrap())
+                .unwrap()
+                .contains("enrollment")
+        );
+        assert!(original.changes(&b).is_err())
+    }
     #[test]
     fn checked_origin_only() {
         for s in [

@@ -2,6 +2,7 @@
 //! Hardware, Storage, Network, Sharing, Snapshots and Logs. Everything updates live.
 
 use super::ops::{self, Forward};
+mod personal_hub;
 use super::*;
 use objc2_app_kit::{
     NSStandardKeyBindingResponding, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSSegmentSwitchTracking,
@@ -177,6 +178,12 @@ define_class!(
     }
 
     impl Manager {
+        #[unsafe(method(showPersonalHub:))]
+        fn open_personal_hub(&self, _sender: Option<&AnyObject>) {self.show_personal_hub();}
+        #[unsafe(method(personalHubAction:))]
+        fn personal_hub_action(&self, sender: &NSButton) {
+            self.act_personal(sender);
+        }
         #[unsafe(method(selectRow:))]
         fn select_row(&self, sender: &NSButton) {
             if self.ivars().sidebar.get().unwrap().isHidden() { return; }
@@ -1097,6 +1104,10 @@ impl Manager {
         let head = label("LIBRARY", 11.0, true, true, mtm);
         head.setFrame(rect(18.0, 17.0, SIDEBAR_W - 36.0, 17.0));
         sidebar.addSubview(&head);
+        let hub = make_button("Workspaces…",sel!(showPersonalHub:),self,mtm);
+        hub.setFrame(rect(111.0, 8.0, 125.0, 28.0));
+        hub.setToolTip(Some(&ns("Open personal apps, templates and access requests")));
+        sidebar.addSubview(&hub);
         let nav = make_button("Agent workspaces",sel!(showActivity:),self,mtm);
         nav.setFrame(rect(12.0, 40.0, SIDEBAR_W - 24.0, 32.0));
         sidebar.addSubview(&nav);
@@ -3080,6 +3091,7 @@ impl Manager {
         }
         ops::set_watched(up, apps_mode);
 
+        if t % 4 == 0 {self.refresh_personal_hub();}
         if t % 4 == 0 && let Ok((requests, notify)) = sessions::poll_attention() {
             apps::update_workspace_attention(requests.len(), notify);
             if self.window().isVisible() && !self.ivars().sidebar.get().unwrap().isHidden()
@@ -3368,6 +3380,7 @@ impl Manager {
                 }
                 out
             }
+            "personal-hub" => { self.show_personal_hub(); "Opened Personal Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "audio" => match Config::load(&name) {
                 Ok(cfg) if cfg.distro == "omarchy" => "Omarchy audio uses its virtual sound device.\n".into(),

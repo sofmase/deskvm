@@ -27,7 +27,7 @@ The first three steps have local preview implementations. The remaining work bel
 
 ## 2 · Templates
 
-**Try it.** Save the setup from **Mac Apps → Save Workspace Template…** and open it under **Use Workspace Template…**. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation.
+**Try it.** Choose **Manage Workspaces… → Setup… → Save Template…**. Open the file with **Use Template…**. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 
@@ -37,7 +37,7 @@ The first three steps have local preview implementations. The remaining work bel
 
 ## 3 · Shared access
 
-**Try it.** A vault owner shares a workspace for a particular monitoring record. A colleague checks service health directly. The colleague’s separately enrolled agent needs the owner’s approval for each check. Run the [offline demo and setup guide](../integrations/access/README.md).
+**Try it.** Choose **New Service Check…** and draft an access policy in **Setup…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals…** in an independently enrolled terminal. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
 **Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
 

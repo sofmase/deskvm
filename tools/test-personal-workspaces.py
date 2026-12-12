@@ -17,6 +17,7 @@ def check(app, image, root):
         return result.stdout
 
     assert not cli("list").strip()
+    assert json.loads(cli("personal", "list")) == []
     body = cli("skill", "show")
     skills = root / "skills"
     path = Path(cli("skill", "install", "--dir", skills).strip().removeprefix("Installed "))
@@ -59,6 +60,18 @@ def check(app, image, root):
         cli("export", name, root / "bad.deskvm", fail=True)
     for file in ("machine-id", "ssh_key.pub"):
         assert (root / "first" / file).read_bytes() != (root / "second" / file).read_bytes()
+    rows = json.loads(cli("personal", "list"))
+    assert {r["name"] for r in rows} == {"first", "second"}
+    assert all(r["current_image"] and r["revision"] == 1 for r in rows)
+    revision = root / "revision.json"
+    revision.write_text(cli("personal", "revise", "first"))
+    assert json.loads(revision.read_text())["revision"] == 2
+    changed = cli("personal", "compare", "first", revision)
+    assert "revision" in changed and "Reviewed SHA-256" in changed
+    cli("personal", "compare", "first", template, fail=True)
+    cli("personal", "create", "third", revision, pin, fail=True)
+    assert not (root / "third").exists()
+    assert cli("personal", "export", "first") == definition
     (root / "second" / ".personal-v1").unlink()
     cli("personal", "status", "second", fail=True)
 

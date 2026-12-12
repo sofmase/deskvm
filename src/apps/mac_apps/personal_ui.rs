@@ -73,7 +73,7 @@ fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
         (!site.is_empty()).then_some(site),
     ))
 }
-fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
+pub(crate) fn choose_template(mtm: MainThreadMarker) -> Option<personal::Template> {
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseDirectories(false);
     panel.setCanChooseFiles(true);
@@ -90,9 +90,20 @@ fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
             return None;
         }
     };
+    Some(t)
+}
+fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
+    let t = choose_template(mtm)?;
+    if !t.current_image() {
+        show_error(
+            mtm,
+            "This template pins a different Debian image. Review an updated template.",
+        );
+        return None;
+    }
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns("Create a new personal workspace?"));
-    alert.setInformativeText(&ns(&format!("{}\n\nReview the start site before signing in. This creates a fresh disk and a Mac shortcut.",t.summary())));
+    alert.setInformativeText(&ns(&format!("{}\n\nTemplate SHA-256\n{}\n\nReview the start site before signing in. This creates a fresh disk and a Mac shortcut.",t.summary(),t.digest())));
     alert.addButtonWithTitle(&ns("Create & Open"));
     alert.addButtonWithTitle(&ns("Cancel"));
     (alert.runModal() == 1000).then_some(t)
@@ -169,6 +180,22 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
     }) else {
         return;
     };
+    start_personal(t, mtm)
+}
+pub(crate) fn start_personal(t: personal::Template, mtm: MainThreadMarker) {
+    if creating()
+        || MANAGER.with(|m| {
+            m.get()
+                .is_none_or(|m| m.is_quitting() || m.quick_launch_vm().is_some())
+        })
+    {
+        show_error(mtm, "Wait for the current launch to finish.");
+        return;
+    }
+    if let Err(e) = t.validate() {
+        show_error(mtm, &e);
+        return;
+    }
     let vm = new_name(&t.label);
     SETUP.with(|s| {
         s.replace(Some(Setup {
@@ -191,6 +218,7 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
                 MANAGER.with(|m| {
                     let m = m.get().ok_or("Open DeskVM to finish setup.")?;
                     m.rebuild();
+                    m.refresh_personal_hub();
                     if !open {
                         return Ok(());
                     }
@@ -213,9 +241,25 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
 pub(crate) fn save_template_dialog(vm: &str, mtm: MainThreadMarker) {
     let Ok(cfg) = Config::load(vm) else { return };
     let Some(t) = cfg.personal else { return };
+    save_definition(vm, &t, mtm);
+}
+pub(crate) fn save_definition(vm: &str, t: &personal::Template, mtm: MainThreadMarker) {
+    save_document(
+        &format!("{vm}.json"),
+        t,
+        "Save the setup and image pin. Check site and share names before sharing. Files, logins and keys stay in the VM.",
+        mtm,
+    );
+}
+pub(crate) fn save_document<T: serde::Serialize>(
+    filename: &str,
+    t: &T,
+    detail: &str,
+    mtm: MainThreadMarker,
+) {
     let panel = objc2_app_kit::NSSavePanel::savePanel(mtm);
-    panel.setNameFieldStringValue(&ns(&format!("{vm}.json")));
-    panel.setMessage(Some(&ns("Save the original setup and image pin. Check site and share names before sharing. Files, logins and keys stay in the VM.")));
+    panel.setNameFieldStringValue(&ns(filename));
+    panel.setMessage(Some(&ns(detail)));
     if panel.runModal() != NSModalResponseOK {
         return;
     }

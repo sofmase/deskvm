@@ -3,6 +3,7 @@
 use crate::{Config, ops};
 use serde::Deserialize;
 use std::time::Duration;
+pub(crate) mod console;
 
 pub(crate) fn name(s: &str) -> bool {
     (1..=64).contains(&s.len())
@@ -92,13 +93,23 @@ pub(crate) fn run(
         return Err("Invalid workspace binding.".into());
     }
     let msg = message(share, pin, action)?;
-    // All variable fields above are allowlisted. The broker ignores SSH_ORIGINAL_COMMAND.
+    parse(&exchange(cfg, alias, &msg)?, action)
+}
+
+fn exchange(cfg: &Config, alias: &str, msg: &str) -> Result<String, String> {
+    if !name(alias) || msg.contains(['\'', '\n', '\r']) || msg.len() > 1024 {
+        return Err("Invalid access request.".into());
+    }
+    // No raw guest text is ever displayed. Keep stdout below the SSH pipe capacity.
     let script = format!(
-        "printf '%s\\n' '{msg}' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=6 -o ControlMaster=no -o ControlPath=none {alias} deskvm-access-v1"
+        "set -o pipefail\nprintf '%s\\n' '{msg}' | timeout 42 ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=6 -o ControlMaster=no -o ControlPath=none {alias} deskvm-access-v1 2>/dev/null | head -c 12289"
     );
     let raw=ops::ssh_run(cfg,&script,Duration::from_secs(50))
         .map_err(|_|"Could not confirm the result. Check workspace enrollment and request status before retrying.")?;
-    parse(&raw, action)
+    if raw.len() > 12288 {
+        return Err("Unexpected response size.".into());
+    }
+    Ok(raw)
 }
 
 #[cfg(test)]

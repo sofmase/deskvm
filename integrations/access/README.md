@@ -17,6 +17,17 @@ The demo creates a temporary database and uses a synthetic record. Maya has dire
 
 ## Configure a test workspace
 
+**Upgrade the service before using the new console.** The Mac app bundles the script in `Contents/Resources/integrations/access/`. Deploy the reviewed script with the existing private service root. Remote revocation now requires a matching policy version. A decision receipt includes the request ID, or the share and version for revocation. Old clients that omit a revocation version will get a denial.
+
+### Prepare the files in the Mac app
+
+1. Open **Manage Workspaces… → New Service Check…**. Name the terminal, enter the approved guest SSH alias and a share name, then review the template. A template carries no SSH key or grant.
+2. Choose **Create & Open**. In **Setup…**, save the template for recipients. **Draft Access Policy…** creates a different file for the service operator. The draft contains the template digest, one record ID, the exact endpoint and named grants. Supply only identifiers. Never type a vault token or password into these fields.
+3. For a rehearsal, keep `fixture`, `monitor-v1` and `fixture://health`. Enter a distinct owner and person. An optional agent has a separate identity and requires approval in this draft. Choose `direct` or `approval` for the person. The first policy version is 1. Increase it on every publication, independently of the template revision. A draft lasts 24 hours and its requests last at most five minutes.
+4. Send the policy privately to the operator for validation and publication. Send the template to each recipient for review. Enroll the SSH keys separately as described below. A template revision requires an updated policy and enrollment. Under an existing share name the record ID, provider and destination are fixed. Changing any of them requires a fresh share and template.
+
+### Set up the service and enrollment
+
 1. On the Mac, run `deskvm personal template check "Service check" monitor staging > check.json`. Run `deskvm personal review check.json`. Verify the displayed setup, especially the SSH alias `monitor` and share `staging`.
 2. After approval, run `deskvm personal create check check.json REVIEWED_SHA256` and `deskvm personal open check`. Use the digest printed by review. A second user creates a separate VM from the same file. Generate a new SSH identity for each person or agent inside their own guest through the organization’s enrollment process.
 3. The operator runs the Python script on a separate, trusted service host. Use a dedicated account and a private service directory with mode `0700`. Keep the Python interpreter, service script and SSH enrollment rules under administrator control. Use a separate directory per trust domain. Its default is `$HOME/.deskvm-access`. Pass `--root /absolute/path` before the command to change it.
@@ -35,11 +46,18 @@ The service takes identity and scope from the forced command. The digest checks 
 
 ## Request and decide
 
-From the Mac, request the health check through the running VM. All three commands pass through the guest’s SSH alias.
+In **Manage Workspaces…**, open the enrolled service terminal. Choose **Requests… → Request Check…**. Confirm the alias and share. Use **Refresh** for the current decision, then **Run Check… → Run Once** to consume the approval. Closing the window does not cancel work already sent.
+
+On a separate trusted review device, create a **New Terminal…** without a service binding. Enroll the owner's key and host alias inside that guest. Open the terminal, choose **Approvals…**, and type the owner alias. It must come from the operator. The inbox shows the requester and delegation. **Review…** displays the exact destination, record, digest, expiry and request ID. Choose **Approve Once** or **Deny**. Under **Shared Records**, **Manage… → Revoke Share** ends access for all recipients of the displayed version.
+
+**History** shows the latest request states for currently enabled shares at their current policy version. A requester sees only their own entries. Use the operator’s event journal for earlier versions, revoked shares or a complete timeline. A history page contains up to six requests. Refresh after any change. A clock check at dispatch controls expiry.
+
+From the Mac, the following commands pass through the running VM's SSH alias.
 
 ```
 deskvm personal access check request
 deskvm personal access check status REQUEST_ID
+deskvm personal access check history
 deskvm personal access check use REQUEST_ID
 ```
 
@@ -49,7 +67,8 @@ For a direct grant the first reply is `approved`. For a conditional grant, the o
 echo '{"op":"pending"}' | ssh -T monitor-owner
 echo '{"op":"approve","request":"REQUEST_ID"}' | ssh -T monitor-owner
 echo '{"op":"deny","request":"REQUEST_ID"}' | ssh -T monitor-owner
-echo '{"op":"revoke","share":"staging"}' | ssh -T monitor-owner
+echo '{"op":"console","view":"shares","offset":0}' | ssh -T monitor-owner
+echo '{"op":"revoke","share":"staging","version":1}' | ssh -T monitor-owner
 ```
 
 On the service host, `python3 -I deskvm_access.py audit` exports JSON Lines. Protect these records as sensitive metadata. `python3 -I deskvm_access.py revoke staging` disables a binding. To remove one delegate, publish a higher version without their entry. Replacing a policy invalidates outstanding requests. Remove the associated SSH authorization separately.
@@ -61,7 +80,11 @@ Use a staging token limited to the health endpoint. Give the operator, who contr
 - **Keeper Secrets Manager** uses the [Keeper Python SDK](https://docs.keeper.io/keeperpam/secrets-manager/developer-sdk-library/python-sdk) installed in the service interpreter. Complete vendor enrollment outside DeskVM. Store the bound configuration as `ksm-config.json` in the private root. Set `provider` to `keeper` and `record` to the record UID. The adapter reads the password field.
 - **Bitwarden Secrets Manager** uses the [Bitwarden CLI](https://bitwarden.com/help/secrets-manager-cli/). Install the verified `bws` binary in the private root. Provision `bws-token` there with service-only read permissions. Set `provider` to `bitwarden` and use the secret ID as `record`. The token goes into the child environment only. The CLI and service account remain trusted.
 
-The adapters have synthetic contract tests. Independently validate vendor versions, permissions, rotation, enrollment and endpoint behavior in an authorized test tenant before operational use. Never paste a real token into a template, Git, command argument, support ticket or agent chat.
+The service account must own its private files. Set mode 0600 on the bound Keeper configuration or Bitwarden token and 0700 on the verified Bitwarden binary. Supply regular files. The service rejects symlinks, group-readable credentials and a group-writable executable.
+
+Run `python3 -I deskvm_access.py preflight policy.json` before publication. This checks policy shape, revision, stable destination and local files. It opens the service database and creates empty tables on a new installation. It neither publishes the policy nor calls the provider. For an authorized staging record only, add `--read-record` to verify a lookup. Neither mode sends the token to the health endpoint. The lookup returns a status only. Publishing reads the record again and binds the reviewed version.
+
+For offline compatibility checks, install the SDK in an isolated Python environment and verify the CLI against the vendor checksum. From the repository run `python3 tools/test-access-providers.py --keeper --bws /path/to/verified/bws`. It exercises a synthetic encrypted record, the CLI help and an isolated subprocess fixture. Independently validate provider enrollment, token scope, rotation, timeouts and endpoint behavior in an authorized test tenant before operational use.
 
 ## Failure and recovery
 

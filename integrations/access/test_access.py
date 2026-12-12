@@ -39,6 +39,8 @@ class Case(unittest.TestCase):
             payload["template"] = pin
         if op in ("request", "revoke"):
             payload["share"] = "staging"
+            if op == "revoke":
+                payload["version"] = 1
         elif key is not None:
             payload["request"] = key
         return self.b.rpc(actor, pin, payload)
@@ -102,7 +104,9 @@ class Case(unittest.TestCase):
 
     def test_republish(self):
         k = self.call("request")["request"]
-        self.b.publish(dict(self.p, version=2, record="different"))
+        with self.assertRaises(access.Denied):
+            self.b.publish(dict(self.p, version=2, record="different"))
+        self.b.publish(dict(self.p, version=2))
         with self.assertRaises(access.Denied):
             self.call("use", k)
         with self.assertRaises(access.Denied):
@@ -138,6 +142,9 @@ class Case(unittest.TestCase):
                 self.call("use", second)
         self.assertEqual(use(second), "rejected")
         self.assertEqual(self.call("status", second)["state"], "claimed")
+        self.owner("revoke")
+        events = [e["event"] for e in self.b.audit() if e["request"] == second]
+        self.assertEqual(events[-1], "unknown")
 
     def test_revoke_during_vault_lookup(self):
         k = self.call("request")["request"]
@@ -174,6 +181,10 @@ class Case(unittest.TestCase):
                 access.validate(item, self.now)
 
     def test_provider_adapters_with_fake_objects(self):
+        for filename, mode in (("ksm-config.json", 0o600), ("bws-token", 0o600), ("bws", 0o700)):
+            path = self.root / filename
+            path.write_text("fake")
+            path.chmod(mode)
         record = types.SimpleNamespace(uid=self.p["record"], field=lambda *a, **kw: self.key)
         client = types.SimpleNamespace(get_secrets=lambda uids: [record])
         api = types.SimpleNamespace(SecretsManager=lambda config: client)
@@ -202,6 +213,89 @@ class Case(unittest.TestCase):
             self.assertNotEqual(out.returncode, 0)
             self.assertIn("error", json.loads(out.stdout))
             self.assertFalse(out.stderr)
+
+    def console(self, view, actor="alex", pin="owner", offset=0):
+        q = {"op": "console", "view": view, "offset": offset}
+        if pin != "owner":
+            q.update(template=pin, share="staging")
+        return self.b.rpc(actor, pin, q)
+
+    def test_console_scope_and_decision(self):
+        key = self.call("request", actor="maya-agent")["request"]
+        self.assertEqual(self.console("inbox")["items"][0]["request"], key)
+        self.assertEqual(self.console("history", "maya", PIN)["items"], [])
+        self.assertEqual(self.console("shares", "other")["items"], [])
+        self.assertEqual(self.console("inbox", "other")["items"], [])
+        for view in ("inbox", "shares", "audit"):
+            with self.assertRaises(access.Denied):
+                self.console(view, "maya", PIN)
+        self.owner("approve", key)
+        self.assertFalse(self.console("inbox")["items"])
+        self.assertEqual(self.console("history")["items"][0]["decided_by"], "alex")
+        mine = self.console("history", "maya-agent", PIN)["items"][0]
+        self.assertEqual(mine["on_behalf_of"], "maya")
+        self.assertNotIn("record", mine)
+        self.assertNotIn("target", mine)
+        self.assertNotIn("decided_by", mine)
+        self.assertNotIn(self.key, json.dumps(self.console("history")))
+        self.b.publish(dict(self.p, version=2, owner="new"))
+        self.assertEqual(self.console("history", "new")["items"], [])
+        self.assertEqual(self.console("history")["items"], [])
+
+    def test_history_after_policy_expiry(self):
+        self.call("request")
+        self.assertTrue(self.console("history", "maya", PIN)["can_request"])
+        self.assertFalse(self.console("inbox")["can_request"])
+        self.now = self.p["expires_at"]
+        history = self.console("history", "maya", PIN)
+        self.assertFalse(history["can_request"])
+        self.assertEqual(history["items"][0]["state"], "expired")
+
+    def test_paged_history_expiry_and_versioned_revoke(self):
+        with self.assertRaises(access.Denied):
+            self.b.rpc("alex", "owner", {"op":"revoke","share":"staging"})
+        for _ in range(7):
+            self.call("request", actor="maya-agent")
+        page = self.console("inbox")
+        tail = self.console("inbox", offset=6)
+        self.assertTrue(page["more"])
+        self.assertFalse(tail["more"])
+        self.assertEqual(len({i["request"] for i in page["items"] + tail["items"]}), 7)
+        self.now += 301
+        self.assertFalse(self.console("inbox")["items"])
+        self.assertEqual(self.console("history")["items"][0]["state"], "expired")
+        q = {"op": "revoke", "share": "staging", "version": 1}
+        self.b.publish(dict(self.p, version=2))
+        with self.assertRaises(access.Denied):
+            self.b.rpc("alex", "owner", q)
+        self.assertEqual(self.console("shares")["items"][0]["version"], 2)
+        self.assertEqual(self.b.rpc("alex", "owner", dict(q, version=2)),
+                         {"state": "revoked", "version": 2, "share": "staging"})
+        self.assertEqual(self.console("shares")["items"], [])
+
+    def test_provider_file_permissions_and_preflight(self):
+        k = self.root / "ksm-config.json"
+        k.write_text("dummy")
+        k.chmod(0o644)
+        with self.assertRaises(access.Denied):
+            access.provider_files(self.root, "keeper")
+        k.chmod(0o600)
+        access.provider_files(self.root, "keeper")
+        k.rename(self.root / "elsewhere")
+        k.symlink_to(self.root / "elsewhere")
+        with self.assertRaises(access.Denied):
+            access.provider_files(self.root, "keeper")
+        policy = self.root / "test-policy.json"
+        policy.write_text(json.dumps(dict(access.demo_policy(PIN),version=2)))
+        cmd = [sys.executable, "-I", str(Path(access.__file__)), "--root", str(self.root),
+               "preflight", str(policy)]
+        for args, outcome in [([], "skipped"), (["--read-record"], "verified")]:
+            result = json.loads(subprocess.check_output(cmd + args))
+            self.assertEqual(result["lookup"], outcome)
+            self.assertFalse(result["published"])
+        self.assertEqual(len(list(self.b.audit())), 1)
+        policy.write_text(json.dumps(access.demo_policy(PIN)))
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,14 @@ Give a browser or terminal its own Linux VM, Dock identity and local disk. Keep 
 
 For a first walkthrough, use a blank page and synthetic data. A company can require a separate administrative device. Keep that device and the approved access path in place. [GitLab roles](https://docs.gitlab.com/user/permissions/) follow the account and its memberships. If the account already has Owner access, signing in on another browser gives it the same access to that group. Keep that account signed out of the daily browser if the goal is to separate sessions. A genuinely lower role needs an identity arrangement supported by the organization.
 
+## Manage personal workspaces
+
+Choose **Workspaces…** in the Library or **Manage Workspaces…** in the status menu. With DeskVM already running, `deskvm personal manage` opens the same window. `deskvm personal list` lists personal workspaces as JSON, including the VM name, revision, template digest and image status. Ordinary VMs and agent runs stay in their existing views.
+
+- **New Browser…** opens the dedicated browser dialog. **New Terminal…** creates a separate Linux terminal or saves its definition.
+- **Setup…** shows the original settings. Choose **Find or Repair Shortcut** to locate the Mac app in Finder, or **Save Template…** to export only its definition.
+- **New Service Check…** accepts a guest SSH alias and a share name. The operator enrolls keys separately. **Requests…** shows your requests. **Approvals…** on a separate ordinary dedicated terminal opens the owner inbox after enrollment. Follow the [self-hosted setup](../integrations/access/README.md).
+
 ## Reuse a setup
 
 Choose **Mac Apps → Save Workspace Template…** under the VM in Quick Launch. Select a new file. Use **Quick Launch → Use Workspace Template…** to review it and create another machine. The recipient gets an independent disk, SSH key and machine identity. Each person signs in separately. Duplicate labels get a local suffix.
@@ -45,7 +53,17 @@ Review the settings and use the exact review digest as the last argument to `cre
 
 ### Updates
 
-Keep the template in version control. To update, generate a definition from the newer DeskVM build, increment `revision`, compare the diff, review it and create a fresh VM alongside the old one. Move work over after checking it. Retire old sessions at the provider. Existing disks remain readable when the bundled image changes. A mismatched image pin blocks new creation. The image digest pins the starting QCOW2. Firefox and guest package updates have their own lifecycle, so this does not provide a reproducible package lock.
+In **Setup…**, choose **New Revision…** to edit the app name, start site and starting resources. **Compare Update…** reads an updated template from a colleague. Review the differences and choose **Save Revision…** or **Create Alongside**. A revision must increase and keep the app type and service binding. Use a new workspace for a different service. Re-enroll a revised check under its new digest. A user who receives a new template still needs independent authorization.
+
+For the same workflow in the terminal, start with a new file, review the proposed revision and choose a fresh VM name.
+
+```
+deskvm personal revise owner > owner-v2.json
+deskvm personal compare owner owner-v2.json
+deskvm personal create owner-v2 owner-v2.json REVIEWED_SHA256
+```
+
+Keep templates in version control. Move work over only after verifying the new VM. Retire old sessions at the provider. Existing disks remain readable when the bundled image changes. A mismatched image pin blocks new creation. The image digest pins the starting QCOW2. Firefox and guest package updates have their own lifecycle, so this does not provide a reproducible package lock.
 
 ### Boundaries
 
