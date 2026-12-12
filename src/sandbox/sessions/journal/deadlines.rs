@@ -283,7 +283,7 @@ mod tests {
         let policy = WorkspacePolicy {
             max_ttl_seconds: 900,
             outbound: Some(crate::sandbox::policy::Outbound {
-                bindings: vec![],
+                bindings: vec![], tools: vec![],
                 hosts: vec!["fixture.invalid".into()],
                 proxy: "127.0.0.1:9000".parse().unwrap(),
                 trusted_ca: String::new(),

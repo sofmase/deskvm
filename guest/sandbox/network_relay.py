@@ -9,7 +9,7 @@ line=sys.stdin.buffer.readline(8193)
 if len(line)<=8192 and line.endswith(b"\n"):
     try:
         with socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM) as host:
-            host.settimeout(35)
+            host.settimeout(115)
             host.connect((socket.VMADDR_CID_HOST,7110))
             host.sendall(line)
             with host.makefile("rb") as response:

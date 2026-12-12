@@ -98,6 +98,8 @@ class Plugins(unittest.TestCase):
         self.assertIn("read-only", self.feedback("workspace_profile", {}, payload))
         payload["policy"]["resources"] = [{"name": "PRIVATE", "destination": "PRIVATE"}]
         self.assertIn("by name", self.feedback("workspace_profile", {}, payload))
+        payload["policy"]["tools"] = [{"argv": ["PRIVATE"], "approval": "automatic"}]
+        self.assertIn("exact reviewed tool", self.feedback("workspace_profile", {}, payload))
         self.assertFalse(self.feedback("workspace_profile", {}, payload, error=True))
         self.assertFalse(self.feedback("workspace_profile", {}, {"project": "PRIVATE"}))
 

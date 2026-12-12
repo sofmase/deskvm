@@ -80,6 +80,10 @@ fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
         && !route.bindings.is_empty()
     {
         policy["resources"] = json!(route.bindings);
+        if !route.tools.is_empty() {
+            policy["tools"] = Value::Array(route.tools.iter().map(|t|
+                json!({"argv":t.argv,"approval":t.approval})).collect());
+        }
     }
     if p.lightweight { policy["lightweight"] = json!(true); }
     if let Some(guidance) = &p.guidance {

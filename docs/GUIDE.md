@@ -473,6 +473,10 @@ The Mac applies the CPU, memory, command and session limits. The guest mounts th
 
 [Development workspaces](DEVELOPMENT.md) combine the reviewed commits of several folders. The built-in MCP source is offline. Standard paired projects can also request a pinned package or a development metric. You can review resources and code together, then decide each read separately.
 
+### Run a configured tool
+
+Use **Resources… → Tool rules** when pairing a standard workspace. A matching command receives local endpoint URLs for the selected inputs. Preauthorize exact reads or require approval on first use. [Setup and limits](TOOL-ACCESS.md)
+
 ### Approve a guest HTTPS request from Activity
 
 Use **Resources…** to map a name such as `packages=ui-kit`. For `deskvm workspace call` with `action` set to `request_network`, supply exactly one of `resource` (for example `packages`) or `host` alongside the usual lease, request and operation fields. Both use the same owner review.

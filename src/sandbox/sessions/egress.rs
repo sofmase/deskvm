@@ -13,8 +13,18 @@ const PORT: u32 = 7110;
 const LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
+enum Access {
+    Explicit(Grant),
+    Tool {
+        operation: String,
+        automatic: bool,
+        routes: std::collections::BTreeMap<String, String>,
+        used: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    },
+}
+#[derive(Clone)]
 struct Scope {
-    grant: Grant,
+    access: Access,
     ticket: String,
     open: Arc<AtomicBool>,
 }
@@ -30,10 +40,10 @@ struct Gate {
     idle: Condvar,
 }
 impl Gate {
-    fn begin(&self, grant: Grant) -> Result<String> {
+    fn begin(&self, access: Access) -> Result<String> {
         let ticket = unique()?;
         self.state.lock().unwrap().scope = Some(Scope {
-            grant,
+            access,
             ticket: ticket.clone(),
             open: Arc::new(AtomicBool::new(true)),
         });
@@ -71,10 +81,37 @@ impl Gate {
             path: String,
         }
         let data = frame(&mut BufReader::new(&*stream), 8192)?;
-        let fetch: Fetch = serde_json::from_slice(&data).map_err(|_| "Invalid HTTPS request.")?;
+        let mut fetch: Fetch =
+            serde_json::from_slice(&data).map_err(|_| "Invalid HTTPS request.")?;
         let scope = self.acquire(&fetch.ticket)?;
         let job = (|| {
-            if !self.route.permits(&scope.grant.host, &fetch.host, &fetch.path) {
+            let mut db = Journal::open(&root())?;
+            let grant = match &scope.access {
+                Access::Explicit(g) => g.clone(),
+                Access::Tool {
+                    operation,
+                    automatic,
+                    routes,
+                    used,
+                } => {
+                    let name = routes.get(&fetch.path).ok_or("Unknown tool path.")?;
+                    if !fetch.host.is_empty() || !used.lock().unwrap().insert(fetch.path.clone()) {
+                        return Err("Tool path unavailable or already consumed.".into());
+                    }
+                    let dest = self.route.resolve_resource(name)?;
+                    let (host, alias) =
+                        dest.split_once('/').ok_or("Expected an exact resource.")?;
+                    fetch.host = host.to_owned();
+                    fetch.path = format!("/{alias}");
+                    let grant = db.tool_grant(&self.session, operation, dest, *automatic)?;
+                    if let Err(e) = db.await_tool(&self.session, &grant, &scope.open) {
+                        db.close_tool(&self.session, &grant)?;
+                        return Err(e);
+                    }
+                    grant
+                }
+            };
+            if !self.route.permits(&grant.host, &fetch.host, &fetch.path) {
                 return Err("Destination does not match the approved host or resource.".into());
             }
             if !fetch.path.starts_with('/')
@@ -87,12 +124,22 @@ impl Gate {
             {
                 return Err("Invalid HTTPS request path.".into());
             }
-            let mut db = Journal::open(&root())?;
-            db.consume_network(&self.session, &scope.grant)?;
+            if !scope.open.load(Ordering::Acquire)
+                || db.canceled(&self.session, &grant.operation, grant.version)?
+            {
+                if matches!(scope.access, Access::Tool { .. }) {
+                    db.close_tool(&self.session, &grant)?;
+                }
+                return Err("Tool command ended.".into());
+            }
+            if let Err(e) = db.consume_network(&self.session, &grant) {
+                if matches!(scope.access, Access::Tool { .. }) {
+                    db.close_tool(&self.session, &grant)?;
+                }
+                return Err(e);
+            }
             let live = || -> Result<()> {
-                if !scope.open.load(Ordering::Acquire)
-                    || !db.network_live(&self.session, &scope.grant)?
-                {
+                if !scope.open.load(Ordering::Acquire) || !db.network_live(&self.session, &grant)? {
                     return Err("Network request was revoked or expired.".into());
                 }
                 Ok(())
@@ -108,7 +155,7 @@ impl Gate {
                 }
                 Ok(())
             })();
-            db.finish_network(&self.session, &scope.grant, response.is_ok())?;
+            db.finish_network(&self.session, &grant, response.is_ok())?;
             response
         })();
         let mut state = self.state.lock().unwrap();
@@ -268,7 +315,19 @@ impl Endpoint {
         })
     }
     pub(super) fn begin(&self, grant: Grant) -> Result<String> {
-        self.gate.begin(grant)
+        self.gate.begin(Access::Explicit(grant))
+    }
+    pub(super) fn begin_tool(
+        &self,
+        operation: String,
+        tool: &crate::sandbox::tool::Tool,
+    ) -> Result<String> {
+        self.gate.begin(Access::Tool {
+            operation,
+            automatic: tool.approval == crate::sandbox::tool::Approval::Automatic,
+            routes: tool.routes.clone(),
+            used: Default::default(),
+        })
     }
     pub(super) fn close(&self) {
         self.gate.close();

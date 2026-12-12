@@ -15,7 +15,9 @@ These are observations of calls in the chat. Check DeskVM for current ownership 
 
 Ask “Use DeskVM Development to change the API and dashboard together. I'll choose the Git folders. Stop before exporting.” On an updated app, the native starter accepts `source=development` for an offline copy. Both hooks emit a fixed notice without folder names or file contents. Reinstall from the updated catalog and open a new chat for skill and hook updates.
 
-A paired agent reads the approved profile and calls `request_workspace_resource` with the workspace name of the input. The hook and mod give fixed guidance without echoing labels or URLs. After approval it can use `fetch_workspace_resource` with a reviewed digest. The bundled offline starter does not receive these tools. See the [development guide](https://github.com/sofmase/deskvm/blob/main/docs/DEVELOPMENT.md).
+If `workspace_profile` lists the exact task in `policy.tools`, use `approved_https` and `execute_in_workspace` with its ordinary argv. The guest tool uses its configured endpoint. No grant parameter or separate request is needed. The hook and mod never repeat the rule contents. See [tool setup](https://github.com/sofmase/deskvm/blob/main/docs/TOOL-ACCESS.md).
+
+For an explicit file or metric, a paired agent calls `request_workspace_resource` with the workspace name of the input. The hook and mod give fixed guidance without echoing labels or URLs. After approval it can use `fetch_workspace_resource` with a reviewed digest. The bundled offline starter does not receive these tools. See the [development guide](https://github.com/sofmase/deskvm/blob/main/docs/DEVELOPMENT.md).
 
 If automatic Debian download is unavailable, use **VMs → Install Debian Image…** with the matching release file. The [offline setup guide](https://github.com/sofmase/deskvm/blob/main/docs/DEBIAN-IMAGES.md) lists both files. No GitHub token belongs in chat.
 

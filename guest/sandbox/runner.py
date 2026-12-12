@@ -72,8 +72,20 @@ def run():
     if not isinstance(policy.get("read_only"), bool):
         raise ValueError("Missing workspace write policy")
     path_policy = "ReadOnlyPaths=/workspace" if policy["read_only"] else "ReadWritePaths=/workspace"
-    command.extend("--property=" + prop for prop in (*PROPERTIES, path_policy))
-    command.extend(["--", "/usr/bin/env", "-i", "--", "PATH=/usr/local/bin:/usr/bin:/bin",
+    properties = PROPERTIES
+    if argv[0] == b"/usr/local/lib/deskvm/tool_bridge.py":
+        if len(argv) < 4 or not argv[1].isdigit() or int(argv[1]) >= len(policy.get("tools", [])):
+            raise ValueError("Missing tool policy")
+        tool = policy["tools"][int(argv[1])]
+        if argv[3:] != [s.encode() for s in tool["argv"]]:
+            raise ValueError("Unreviewed tool arguments")
+        properties = tuple("RestrictAddressFamilies=AF_UNIX AF_INET" if p == "RestrictAddressFamilies=AF_UNIX" else p for p in properties)
+        argv = [b"/usr/bin/python3", b"-I", *argv]
+    command.extend("--property=" + prop for prop in (*properties, path_policy))
+    search = "/usr/local/bin:/usr/bin:/bin"
+    if policy.get("tools"):
+        search += ":/opt/deskvm/bin"
+    command.extend(["--", "/usr/bin/env", "-i", "--", "PATH=" + search,
                     "HOME=/workspace", "LANG=C.UTF-8"])
     canceled = False
     with subprocess.Popen(command + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

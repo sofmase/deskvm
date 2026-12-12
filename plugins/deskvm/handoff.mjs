@@ -31,7 +31,9 @@ export function profileNotice(reply) {
   if (typeof data?.project !== 'string' || !data.project ||
       !policy || typeof policy.read_only !== 'boolean') return
   const access = policy.read_only ? 'read-only' : 'writable copy'
-  const resources = Array.isArray(policy.resources) && policy.resources.length > 0
+  const resources = Array.isArray(policy.tools) && policy.tools.length > 0
+    ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.'
+    : Array.isArray(policy.resources) && policy.resources.length > 0
     ? ' Request a configured resource by name only when needed. Wait for owner approval. Never request a token.'
     : ''
   return {

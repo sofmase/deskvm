@@ -195,7 +195,7 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
         network_grant: str | None = None,
         stream: bool = False,
     ) -> dict[str, Any]:
-        """Run argv in the retained guest. Set stream=true to start a long command and use workspace_command_output until done. Reuse the same operation and identical arguments to recover status. Cancel with cancel_workspace_command."""
+        """Run argv in the retained guest. For a matching policy.tools entry use the exact argv on approved_https with no network_grant or separate resource request. Owner approval may pause a read. Set stream=true to start a long command and use workspace_command_output until done. Reuse the same operation and identical arguments to recover status. Cancel with cancel_workspace_command."""
         result = await execute(ctx, lease, operation, argv, timeout, network_grant, stream)
         for stream in ("stdout", "stderr"):
             if len(result.get(stream, "")) > 8192:

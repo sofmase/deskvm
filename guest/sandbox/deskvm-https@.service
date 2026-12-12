@@ -12,4 +12,4 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 RestrictAddressFamilies=AF_VSOCK
-RuntimeMaxSec=40
+RuntimeMaxSec=120

@@ -162,7 +162,8 @@ fn valid_api(args: &[String]) -> bool {
             ..,
         ] => true,
         ["debian-image", "list"] | ["debian-image", "import", _] => true,
-        ["workspace", "install-browser-runtime", _]
+        ["workspace", "template", "import-tool", _, _]
+        | ["workspace", "install-browser-runtime", _]
         | ["workspace", "template", "list" | "show" | "preview", ..]
         | ["project", "preview" | "bundle-preview" | "bundle-save", ..] => true,
         ["quick-app", _] => UnixStream::connect(socket_path()).is_ok(),

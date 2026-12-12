@@ -479,7 +479,7 @@ fn worker(id: &str) -> Result<()> {
     let lazy = session.policy.lightweight && session.policy.browser;
     let channel = window::transport::inherited(session.policy.browser)?;
     enum Work {
-        Execute(Job, Arc<super::AtomicBool>, Option<journal::Grant>),
+        Execute(String, Job, Arc<super::AtomicBool>, Option<journal::Grant>),
         Park(String, i64),
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -498,8 +498,8 @@ fn worker(id: &str) -> Result<()> {
                     network,
                 }) => {
                     let flag = Arc::new(super::AtomicBool::new(false));
-                    active = Some((operation, flag.clone()));
-                    if tx.send(Work::Execute(job, flag, network)).is_err() {
+                    active = Some((operation.clone(), flag.clone()));
+                    if tx.send(Work::Execute(operation, job, flag, network)).is_err() {
                         break;
                     }
                 }
@@ -589,9 +589,14 @@ fn worker(id: &str) -> Result<()> {
                     Err(error) => send(&mut output, &json!({"parking_error":error}))?,
                 }
             }
-            Ok(Work::Execute(mut job, flag, grant)) => {
+            Ok(Work::Execute(operation, mut job, flag, grant)) => {
                 validate_job(&job)?;
-                if let Some(g) = grant {
+                let tool = session.policy.outbound.as_ref().and_then(|r|
+                    r.tools.iter().enumerate().find(|(_, t)| t.argv==job.argv));
+                if let (Some((index,t)), Some(endpoint), None) = (tool,&network,&grant) {
+                    let ticket=endpoint.begin_tool(operation,t)?;
+                    job.argv.splice(0..0,["/usr/local/lib/deskvm/tool_bridge.py".into(),index.to_string(),ticket]);
+                } else if let Some(g) = grant {
                     let ticket = network
                         .as_ref()
                         .ok_or("Missing HTTPS endpoint.")?
@@ -1324,9 +1329,18 @@ fn execute(
     s: Session,
     op: &str,
     version: i64,
-    job: Job,
+    mut job: Job,
     human: bool,
 ) -> Result<Value> {
+    // Owner Run command and Deep Agents normally send a shell string. Only
+    // translate a simple, literal match. Never parse or expand shell syntax.
+    if s.profile=="approved_https" && let [sh, flag, text]=job.argv.as_slice()
+        && sh=="/bin/sh" && flag=="-c"
+        && text.bytes().all(|b|b.is_ascii_alphanumeric() || b" ._/@+-".contains(&b))
+        && let Some(t)=s.policy.outbound.as_ref().and_then(|r|r.tools.iter().find(|t| t.argv.join(" ")==*text))
+    {
+        job.argv=t.argv.clone();
+    }
     if job.timeout > s.policy.max_command_seconds {
         return Err(format!(
             "The paired policy limits commands to {} seconds.",
@@ -1353,6 +1367,10 @@ fn execute(
         .get(&s.session)
         .ok_or("Workspace VM unavailable.")?
         .clone();
+    if s.profile=="approved_https" && s.policy.outbound.as_ref().is_some_and(|r|r.tools.iter().any(|t|t.argv==job.argv))
+        && job.grant.is_some() {
+        return Err("Use the configured tool without a separate network grant.".into());
+    }
     let network = job
         .grant
         .as_deref()

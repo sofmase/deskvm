@@ -4,6 +4,7 @@ mod checkpoint;
 mod guest_io;
 use guest_io::{exchange, Admission};
 mod policy;
+pub(crate) mod tool;
 pub(crate) mod templates;
 mod prepared;
 mod startup;
@@ -87,6 +88,11 @@ fn seed(
     if outbound {
         for (path, mode, contents) in [
             (
+                "/usr/local/lib/deskvm/tool_bridge.py",
+                "0644",
+                include_str!("../guest/sandbox/tool_bridge.py"),
+            ),
+            (
                 "/usr/local/bin/deskvm-get",
                 "0755",
                 include_str!("../guest/sandbox/deskvm-get.py"),
@@ -113,11 +119,18 @@ fn seed(
             ));
         }
     }
-    // The command supervisor only needs the writable-workspace setting.
-    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only}))
+    let route = policy.outbound.as_ref().filter(|r| outbound && !r.tools.is_empty());
+    let tools = route.map(|r| r.tools.as_slice()).unwrap_or_default();
+    // Never pass service credentials, host paths or TLS settings into the guest.
+    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only,"tools":tools}))
         .map_err(|e| e.to_string())?;
     data.push_str(&format!("  - path: /etc/deskvm-workspace-policy.json\n    permissions: '0444'\n    content: |\n      {encoded}\n"));
     data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
+    if let Some(r) = route {
+        data.push_str("  - [mkdir, -p, /run/deskvm-source]\n  - [mount, -t, iso9660, -o, 'ro,nodev,nosuid,noexec', /dev/vdb, /run/deskvm-source]\n");
+        data.push_str(&tool::seed(&seed,r)?);
+        data.push_str("  - [umount, /run/deskvm-source]\n");
+    }
     if let Some(id) = baseline {
         data.push_str("  - [mkdir, -p, /run/deskvm-source]\n  - [mount, -t, iso9660, -o, 'ro,nodev,nosuid,noexec', /dev/vdb, /run/deskvm-source]\n  - [install, -m, '0444', /run/deskvm-source/baseline.gz, /run/deskvm-import.gz]\n  - [umount, /run/deskvm-source]\n");
         // Only root can create the readiness marker. The digest is validated

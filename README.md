@@ -1,6 +1,6 @@
 # DeskVM
 
-Use a dedicated workspace on your Mac for the parts of a job that need access. Keep the GitLab Owner session in its own browser. Give a coding agent the repositories for one feature. When a test needs a private package, let the agent request that package through your own service. The provider token stays on the service.
+Use a dedicated workspace on your Mac for the parts of a job that need access. Keep the GitLab Owner session in its own browser. Give a coding agent the repositories for one feature. In a configured workspace the agent runs `yarn install` normally. Your service uses its vault credential when the tool reads a configured dependency.
 
 | I want to… | Start here |
 | --- | --- |
@@ -60,7 +60,7 @@ For repeated offline tasks, try `deskvm sandbox run --light -- uname -sm`. The f
 
 For work that spans several turns, ask for a retained workspace. Use the built-in demo, approve a copy of your commit, or pair a reusable project. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
-For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in path starts offline. On a paired standard VM, **Resources…** can enable [one approved read at a time](docs/DEVELOPMENT.md). Map `packages` to an approved file on your gateway. The agent asks for `packages` wherever you store that file or its credential. Choose the tools and their sign-in methods when setting up the environment. This grant covers one file or number.
+For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in copy starts offline. On a standard paired workspace, [configure a tool once](docs/TOOL-ACCESS.md). The agent runs an ordinary command. Preauthorize exact reads or decide each one in Run details. The preview covers pinned inputs through your authenticated gateway. [Direct requests](docs/DEVELOPMENT.md) remain available.
 
 Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES.md) to give a reviewer read-only files and a builder a writable copy of the same version. Each gets its own VM and permissions.
 

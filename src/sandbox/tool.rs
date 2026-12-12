@@ -1,0 +1,273 @@
+//! Owner-defined, exact commands with an isolated loopback service for approved reads.
+use super::policy::Outbound;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Approval {
+    Ask,
+    Automatic,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tool {
+    pub argv: Vec<String>,
+    pub approval: Approval,
+    pub endpoints: BTreeMap<String, String>,
+    pub routes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub binaries: BTreeMap<String, String>,
+    /// Pinned JSON documents can point to other exact paths in the same tool.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub json_links: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn simple(s: &str) -> bool {
+    (1..=80).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+}
+fn pin(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn path(s: &str) -> bool {
+    s.starts_with('/')
+        && s.len() <= 512
+        && s.split('/').skip(1).all(|s| {
+            !matches!(s, "" | "." | "..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+        })
+}
+
+pub(super) fn validate(route: &Outbound) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    let mut files = BTreeMap::new();
+    if route.tools.len() > 12
+        || serde_json::to_vec(&route.tools)
+            .map_err(|e| e.to_string())?
+            .len()
+            > 16384
+    {
+        return Err("Use at most 12 tool rules and 16 KiB of configuration.".into());
+    }
+    for t in &route.tools {
+        if t.argv.is_empty()
+            || !simple(&t.argv[0])
+            || t.argv.len() > 32
+            || !seen.insert(&t.argv)
+            || t.argv
+                .iter()
+                .any(|a| a.is_empty() || a.len() > 256 || !a.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err("Specify a unique exact argument list starting with a tool name.".into());
+        }
+        if t.routes.is_empty()
+            || t.routes.len() > 32
+            || t.routes
+                .iter()
+                .any(|(p, r)| !path(p) || route.resolve_resource(r).is_err())
+        {
+            return Err("Map each exact tool path to an approved resource in this profile.".into());
+        }
+        if t.endpoints.is_empty()
+            || t.endpoints.len() > 8
+            || t.endpoints.iter().any(|(key, v)| {
+                !(1..=80).contains(&key.len())
+                    || !key.as_bytes()[0].is_ascii_alphabetic()
+                    || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || matches!(
+                        key.as_str(),
+                        "PATH" | "HOME" | "LANG" | "SHELL" | "ENV" | "BASH_ENV" | "NODE_OPTIONS"
+                    )
+                    || ["LD_", "DESKVM_", "PYTHON"]
+                        .iter()
+                        .any(|prefix| key.starts_with(prefix))
+                    || !(v == "/" || t.routes.contains_key(v))
+            })
+        {
+            return Err(
+                "Choose URL environment variables mapped to / or an exact tool path.".into(),
+            );
+        }
+        for (document, links) in &t.json_links {
+            if !t.routes.contains_key(document)
+                || links.is_empty()
+                || links.iter().any(|(url, destination)| {
+                    !url.starts_with("https://")
+                        || url.len() > 1024
+                        || !url
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic() && !b"?#@\\".contains(&b))
+                        || !t.routes.contains_key(destination)
+                })
+            {
+                return Err(
+                    "Map exact HTTPS links in a configured JSON response to reviewed tool paths."
+                        .into(),
+                );
+            }
+        }
+        for (name, sha) in &t.binaries {
+            if files.insert(name, sha).is_some_and(|other| other != sha) {
+                return Err(
+                    "Use one verified digest per executable name across this profile.".into(),
+                );
+            }
+            if !simple(name) || !pin(sha) || files.len() > 12 || t.binaries.len() > 12 {
+                return Err("Use simple executable names and up to 12 pinned guest files.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cache() -> PathBuf {
+    super::vms_root().join(".cache/workspace-tools-v1")
+}
+const MAX: u64 = 192 * 1024 * 1024;
+fn checked(path: &Path, sha: &str) -> Result<Vec<u8>, String> {
+    if !pin(sha) {
+        return Err("Expected a lowercase SHA-256.".into());
+    }
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| format!("Import the guest tool matching {sha} first."))?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || !(1..=MAX).contains(&meta.len()) {
+        return Err("Choose a regular guest executable up to 192 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    f.take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != meta.len() || super::sessions::digest(&bytes) != sha {
+        return Err("Guest tool changed or does not match the reviewed SHA-256.".into());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn import_reviewed(
+    path: &Path,
+    pins: BTreeSet<&String>,
+) -> Result<serde_json::Value, String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || !(1..=MAX).contains(&meta.len()) {
+        return Err("Choose a regular guest executable up to 192 MiB.".into());
+    }
+    let digest = crate::template_disk::sha256(&mut file)?;
+    if !pins.contains(&digest) {
+        return Err("No matching SHA-256 in the reviewed tool rules.".into());
+    }
+    import(path, &digest)
+}
+
+pub(crate) fn import(path: &Path, sha: &str) -> Result<serde_json::Value, String> {
+    let bytes = checked(path, sha)?;
+    let dir = cache();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let scratch = dir.join(format!(
+        ".import-{}",
+        getrandom::u64().map_err(|e| e.to_string())?
+    ));
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&scratch)
+        .map_err(|e| e.to_string())?;
+    let result = f
+        .write_all(&bytes)
+        .and_then(|_| f.sync_all())
+        .and_then(|_| fs::rename(&scratch, dir.join(sha)));
+    if let Err(e) = result {
+        let _ = fs::remove_file(&scratch);
+        return Err(e.to_string());
+    }
+    Ok(serde_json::json!({"sha256":sha,"bytes":bytes.len()}))
+}
+
+// The VM receives only opaque files. Nothing is unpacked or run on the Mac.
+// Numbered ISO entries and validated filenames never interpolate arbitrary argv.
+pub(super) fn seed(seed: &Path, route: &Outbound) -> Result<String, String> {
+    let mut total = 0;
+    let mut commands = String::from("  - [install, -d, -m, '0755', /opt/deskvm/bin]\n");
+    let files: BTreeMap<_, _> = route.tools.iter().flat_map(|t| &t.binaries).collect();
+    for (j, (name, sha)) in files.into_iter().enumerate() {
+        let data = checked(&cache().join(sha), sha)?;
+        total += data.len();
+        if total > 384 * 1024 * 1024 {
+            return Err("Tool files exceed the 384 MiB workspace limit.".into());
+        }
+        let file = format!("tool{j}");
+        File::create_new(seed.join(&file))
+            .and_then(|mut f| f.write_all(&data))
+            .map_err(|e| e.to_string())?;
+        let dst = format!("/opt/deskvm/bin/{name}");
+        commands.push_str(&format!(
+            "  - [install, -m, '0555', /run/deskvm-source/{file}, {dst}]\n"
+        ));
+    }
+    Ok(commands)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::WorkspacePolicy;
+    use serde_json::json;
+
+    #[test]
+    fn validate_exact_tool_grants_and_deny_misconfigured_access() {
+        let mut p = WorkspacePolicy::default();
+        p.development_resources("gateway.example.org", "asset=sample", "8080")
+            .unwrap();
+        let mut r = p.outbound.unwrap();
+        let ok = json!({"argv":["tool","action"],"endpoints":{"BASE_URL":"/"},"routes":{"/file":"asset"},"approval":"ask"});
+        r.tools.push(serde_json::from_value(ok.clone()).unwrap());
+        assert!(validate(&r).is_ok());
+        r.tools.push(r.tools[0].clone());
+        assert!(validate(&r).is_err());
+        for change in [
+            json!({"argv":["/bin/sh"]}),
+            json!({"argv":[]}),
+            json!({"endpoints":{"PATH":"/"}}),
+            json!({"endpoints":{"ENV":"https://example.com"}}),
+            json!({"routes":{"/dir/../file":"asset"}}),
+            json!({"routes":{"/file?q":"asset"}}),
+            json!({"routes":{"/unknown":"other"}}),
+            json!({"approval":"always"}),
+            json!({"binaries":{"../app":"bad"}}),
+            json!({"token":"unacceptable"}),
+            json!({"json_links":{"/file":{"https://example.org/f":"/missing"}}}),
+        ] {
+            let mut v = ok.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            if let Ok(t) = serde_json::from_value::<Tool>(v.clone()) {
+                r.tools = vec![t];
+                assert!(validate(&r).is_err(), "accepted {v}");
+            }
+        }
+        let mut missing = ok;
+        missing.as_object_mut().unwrap().remove("approval");
+        assert!(serde_json::from_value::<Tool>(missing).is_err());
+    }
+}

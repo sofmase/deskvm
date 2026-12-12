@@ -61,13 +61,13 @@ impl WorkspacePolicy {
             }
             hosts.push(entry);
         }
-        let route = Outbound { hosts, bindings, proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
+        let route = Outbound { hosts, bindings, tools: vec![], proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
         route.validate()?;
         self.outbound = Some(route);
         Ok(())
     }
 
-    pub(super) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if let Some(guidance) = &self.guidance {
             guidance.validate()?;
         }
@@ -107,6 +107,8 @@ fn valid_name(name: &str) -> bool {
 pub(crate) struct Outbound {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<ResourceBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<super::tool::Tool>,
     pub hosts: Vec<String>,
     pub proxy: std::net::SocketAddr,
     #[serde(default)]
@@ -161,6 +163,7 @@ impl Outbound {
                 return Err("Give each approved exact resource one distinct name (letters, numbers, hyphens and underscores, up to 64 characters).".into());
             }
         }
+        super::tool::validate(self)?;
         if !self.trusted_ca.is_empty()
             && (self.trusted_ca.len() > 16384
                 || !self
@@ -208,7 +211,7 @@ mod tests {
     fn exact_resource_is_bound_to_both_policy_and_grant() {
         let alias = "gw.example.org/deskvm/v1/packages";
         let mut r = Outbound {
-            bindings: vec![],
+            bindings: vec![], tools: vec![],
             hosts: vec![alias.into(), "gw.example.org/deskvm/v1/logs".into(), "example.net".into()],
             proxy: "127.0.0.1:8080".parse().unwrap(),
             trusted_ca: String::new(),

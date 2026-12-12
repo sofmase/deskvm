@@ -515,7 +515,7 @@ impl Manager {
     }
 
     fn edit_resources(&self, setup: &mut PairingSetup) -> bool {
-        let mut values = [String::new(), String::new(), String::new()];
+        let mut values: [String; 4] = Default::default();
         if let Some(route) = &setup.policy.outbound {
             values[0] = route.hosts[0].split('/').next().unwrap_or("").to_owned();
             values[1] = route.hosts.iter().map(|entry| {
@@ -526,14 +526,15 @@ impl Manager {
                 }
             }).collect::<Vec<_>>().join(", ");
             values[2] = route.proxy.port().to_string();
+            if !route.tools.is_empty() { values[3] = serde_json::to_string(&route.tools).unwrap_or_default(); }
         }
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Development resources"));
-            dialog.setInformativeText(&ns("Give each resource a name the agent can request. For example, packages=ui-kit maps packages to ui-kit on your gateway. Each read needs approval. Keep tokens and vault details out of this form."));
-            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 137.0));
+            dialog.setInformativeText(&ns("Map names to gateway resources. Add optional tool rules to run ordinary commands with automatic or owner-approved reads. Never paste tokens or vault details."));
+            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 176.0));
             let mut fields = Vec::new();
-            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "packages=ui-kit, status=dev-ready"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1")].iter().enumerate() {
+            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "packages=ui-kit, status=dev-ready"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1"), ("Tool rules", "Optional JSON array from the development guide")].iter().enumerate() {
                 let y = 35.0 * i as f64;
                 let caption = label(title, 13.0, true, false, self.mtm());
                 caption.setFrame(rect(0.0, y + 3.0, 102.0, 22.0));
@@ -545,23 +546,49 @@ impl Manager {
                 content.addSubview(&field);
                 fields.push(field);
             }
-            let hint = label("Separate names with commas. Clear all three fields to return to offline only.", 12.0, false, true, self.mtm());
-            hint.setFrame(rect(0.0, 106.0, 558.0, 22.0));
+            let hint = label("Separate names with commas. Clear all fields for offline only.", 12.0, false, true, self.mtm());
+            hint.setFrame(rect(0.0, 142.0, 558.0, 22.0));
             content.addSubview(&hint);
             dialog.setAccessoryView(Some(&content));
             dialog.window().setInitialFirstResponder(Some(&fields[0]));
             dialog.addButtonWithTitle(&ns("Review resources"));
             dialog.addButtonWithTitle(&ns("Cancel"));
-            if dialog.runModal() != 1000 {
-                return false;
-            }
+            dialog.addButtonWithTitle(&ns("Import executable…"));
+            let action = dialog.runModal();
+            if !matches!(action,1000|1002) {return false;}
             for (v, f) in values.iter_mut().zip(fields) {
                 *v = f.stringValue().to_string().trim().to_owned();
             }
-            match setup.policy.development_resources(&values[0], &values[1], &values[2]) {
-                Ok(()) => return true,
-                Err(e) => self.alert("Check the development resources", &e),
+            let mut draft = setup.policy.clone();
+            let validated = draft.development_resources(&values[0], &values[1], &values[2]).and_then(|_| {
+                if !values[3].is_empty() {
+                    let route = draft.outbound.as_mut().ok_or("Tool rules need a gateway and resources.")?;
+                    route.tools = serde_json::from_str(&values[3]).map_err(|_| "Check the tool rules JSON array.")?;
+                }
+                draft.validate()
+            });
+            if let Err(e)=validated {self.alert("Check the development resources", &e);continue;}
+            if action==1002 {
+                let pins:std::collections::BTreeSet<_>=draft.outbound.iter().flat_map(|r|&r.tools)
+                    .flat_map(|t| t.binaries.values()).collect();
+                if pins.is_empty(){self.alert("No pinned executables","Add a guest executable name and SHA-256 under binaries in Tool rules first.");continue;}
+                let panel=NSOpenPanel::openPanel(self.mtm());
+                panel.setCanChooseFiles(true);
+                panel.setCanChooseDirectories(false);
+                panel.setAllowsMultipleSelection(false);
+                panel.setMessage(Some(&ns("Choose a Linux ARM64 tool or script. DeskVM caches only files matching a SHA-256 in these rules. The cache survives cancellation.")));
+                if panel.runModal()==NSModalResponseOK
+                    && let Some(path)=panel.URL().and_then(|u|u.path()).map(|p|PathBuf::from(p.to_string())) {
+                    let result = crate::sandbox::tool::import_reviewed(&path,pins);
+                    match result {
+                        Ok(v)=>self.alert("Guest executable cached",&format!("Verified SHA-256 {}",v["sha256"])),
+                        Err(e)=>self.alert("Could not import tool",&e),
+                    }
+                }
+                continue;
             }
+            setup.policy=draft;
+            return true;
         }
     }
 
@@ -584,7 +611,28 @@ impl Manager {
             ));
         }
         if let Some(route) = &setup.policy.outbound {
-            list.push_str("\nOffline by default. You decide each HTTPS read.\n");
+            list.push_str("\nOffline by default. Explicit reads require approval.\n");
+            for t in &route.tools {
+                let mode = match t.approval {
+                    crate::sandbox::tool::Approval::Automatic => "Automatic reads · no prompt",
+                    crate::sandbox::tool::Approval::Ask => "Ask before the first read of each path",
+                };
+                list.push_str(&format!("\n{}  ·  {mode}\n", t.argv.join(" ")));
+                for (key, path) in &t.endpoints {
+                    list.push_str(&format!("{key} → http://127.0.0.1:4873{path}\n"));
+                }
+                for (path, resource) in &t.routes {
+                    list.push_str(&format!("GET {path} → {resource}\n"));
+                }
+                for (name, sha) in &t.binaries {
+                    list.push_str(&format!("{name} · SHA-256 {sha}\n"));
+                }
+                for (document, links) in &t.json_links {
+                    for (url, path) in links {
+                        list.push_str(&format!("In {document} · {url} → {path}\n"));
+                    }
+                }
+            }
             for entry in &route.hosts {
                 let scope = if entry.contains('/') { "Only this resource" } else { "Any path on this host" };
                 if let Some(name) = route.binding_name(entry) {

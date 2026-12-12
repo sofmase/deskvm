@@ -66,6 +66,7 @@ def check():
     for name in ("vault", "check", "handoff", "projects"):
         expect(authority.get(name) == "human", f"Preserve the human decision for {name}")
     expect(authority.get("development") == "human", "Keep the Mac file review in development")
+    expect(authority.get("workspace-tools") == "paired" and "policy.tools" in read("skills/deskvm/SKILL.md"), "Keep ordinary tool access paired")
     expect(authority.get("workspace-resources") == "paired", "Keep named resource requests paired")
     expect(authority.get("development-reads") == "paired", "Keep resource reads off the offline starter")
     for name in ("connections", "results", "recovery", "folders", "certificates", "network", "debian-image"):

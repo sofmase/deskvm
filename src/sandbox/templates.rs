@@ -171,6 +171,8 @@ impl Profile {
             }
             route.hosts.clone_from(&self.https_hosts);
             route.bindings.retain(|b| self.https_hosts.contains(&b.destination));
+            // A narrower profile can never acquire only part of a command's authority.
+            route.tools.retain(|t| t.routes.values().all(|r| route.bindings.iter().any(|b| &b.name == r)));
         }
         policy.validate()?;
         Ok(policy)
@@ -507,11 +509,12 @@ pub(crate) fn save_native(
 
 pub(super) fn cli(args: &[String]) -> Result<()> {
     const USAGE: &str = concat!(
-        "usage: deskvm workspace template preview BASELINE SPEC.json | ",
+        "usage: deskvm workspace template import-tool FILE SHA256 | preview BASELINE SPEC.json | ",
         "save BASELINE SPEC.json REVIEWED_VERSION | list | show VERSION | ",
         "pair VERSION PROFILE HARNESS PROJECT NEW_KEY_FILE | remove VERSION"
     );
     let output = match args {
+        [cmd, file, sha] if cmd == "import-tool" => super::tool::import(Path::new(file),sha)?,
         [cmd, baseline, spec, rest @ ..]
             if (cmd == "preview" && rest.is_empty()) || (cmd == "save" && rest.len() == 1) =>
         {
@@ -653,7 +656,12 @@ mod tests {
         p.development_resources("gateway.example.org", "input=archive,metrics=report", "8080").unwrap();
         let dest = "gateway.example.org/deskvm/v1/archive";
         let view = Profile { name: "read".into(), https_hosts: vec![dest.into()], ..Default::default() };
+        p.outbound.as_mut().unwrap().tools=serde_json::from_str(r#"[
+            {"argv":["build"],"endpoints":{"BASE_URL":"/"},"routes":{"/file":"input"},"approval":"ask"},
+            {"argv":["test"],"endpoints":{"BASE_URL":"/"},"routes":{"/file":"input","/status":"metrics"},"approval":"automatic"}]"#).unwrap();
         let restricted = view.restrict(&p).unwrap().outbound.unwrap();
+        assert_eq!(restricted.tools.len(),1);
+        assert_eq!(restricted.tools[0].argv,["build"]);
         assert_eq!(restricted.resolve_resource("input").unwrap(), dest);
         assert!(restricted.resolve_resource("metrics").is_err());
         for names in ["name=a,name=b", "a=thing,b=thing", "bad name=ok", "a=b=c", "=no", "a="] {

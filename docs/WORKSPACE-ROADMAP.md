@@ -45,7 +45,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 3 · Shared access
 
-**Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. A Mac owner approves one exact read. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
+**Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. For an [exact tool command](TOOL-ACCESS.md), a Mac owner can preauthorize the listed reads or decide on first use. Direct file requests require approval. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
 
 **Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
@@ -73,7 +73,7 @@ Potential extensions include group assignment through an identity provider such 
 | DevOps engineer | Linux terminal for approved CLI tools | Prefer short-lived read roles. The cloud provider sets their scope. |
 | Engineer serving several clients | One VM per client from a common definition | Independently verify routing and sign-in for each client. |
 | Developer reviewing dependencies | A disposable project with limited files and no unrelated credentials | Keep untrusted builds outside administration workspaces. |
-| Developer working with an agent | Reviewed repository copies and a package requested at test time | Keep provider tokens on an operator service. Review the patch before releasing the guest. |
+| Developer working with an agent | Reviewed repository copies and an ordinary install using configured dependencies | Keep provider tokens on an operator service. Review the patch before releasing the guest. |
 | Owner of a vault record | One shared service check with a named approver | People can use direct or conditional access. Delegated checks require owner approval and can also require consent. |
 | On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
 | Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |

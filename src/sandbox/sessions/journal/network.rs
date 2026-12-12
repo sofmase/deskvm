@@ -16,7 +16,7 @@ impl Journal {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .msg()?;
         let changed = {
-            let mut q=tx.prepare("SELECT g.session,g.id,CASE WHEN g.expires<=? THEN 'expired' ELSE 'revoked' END FROM grants g JOIN sessions s ON s.id=g.session WHERE g.state IN ('requested','approved') AND (g.expires<=? OR s.version!=g.version OR s.phase!='ready' OR s.owner!='agent')").msg()?;
+            let mut q=tx.prepare("SELECT g.session,g.id,CASE WHEN g.expires<=? THEN 'expired' ELSE 'revoked' END FROM grants g JOIN sessions s ON s.id=g.session WHERE g.state IN ('requested','approved') AND (g.expires<=? OR s.version!=g.version OR s.phase!='ready' OR (s.owner!='agent' AND NOT (s.owner='human' AND g.id GLOB 'owner-tool-*' AND s.active IS g.operation)))").msg()?;
             q.query_map(params![now(), now()], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -52,6 +52,9 @@ impl Journal {
         host: &str,
         seconds: u32,
     ) -> Result<Value> {
+        if id.starts_with("owner-tool-") {
+            return Err("Reserved tool request identifier.".into());
+        }
         if s.profile != "approved_https"
             || !s
                 .policy
@@ -124,7 +127,12 @@ impl Journal {
     ) -> Result<Value> {
         if s.deadlines.closed()
             || s.version != version
-            || s.owner != "agent"
+            || !(s.owner == "agent"
+                || (s.owner == "human"
+                    && id.starts_with("owner-tool-")
+                    && s.network.as_ref().is_some_and(|g| {
+                        g.request == id && s.active.as_ref() == Some(&g.operation)
+                    })))
             || s.phase != "ready"
             || s.expires <= now()
         {
@@ -183,12 +191,118 @@ impl Journal {
         Ok(grant.clone())
     }
 
+    /// Only a VM worker with the currently executing command can reach this path.
+    /// Automatic decisions come exclusively from the owner's pinned tool policy.
+    pub(crate) fn tool_grant(
+        &mut self,
+        session: &str,
+        op: &str,
+        host: &str,
+        automatic: bool,
+    ) -> Result<Grant> {
+        let s = self.get(session)?;
+        if s.profile != "approved_https"
+            || !matches!(s.owner.as_str(), "agent" | "human")
+            || s.active.as_deref() != Some(op)
+            || s.phase != "ready"
+            || s.deadlines.closed()
+            || self.canceled(session, op, s.version)?
+        {
+            return Err("Tool operation is no longer active.".into());
+        }
+        let mut request = super::super::unique()?;
+        // Owner-originated reads stay bound to the active owner operation and its control version.
+        if s.owner == "human" {
+            request = format!("owner-tool-{request}");
+        }
+        let state = if automatic { "approved" } else { "requested" };
+        let expires = (now() + 90).min(s.expires).min(s.deadlines.cutoff());
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .msg()?;
+        let n = tx.execute(
+            "INSERT INTO grants SELECT ?,?,?,?,?,?,90,? WHERE ? > ?
+             AND EXISTS(SELECT 1 FROM sessions s JOIN clients c ON c.id=s.client WHERE s.id=? AND s.version=? AND s.active=? AND s.phase='ready' AND s.owner=? AND c.key_digest NOT LIKE 'revoked-%')
+             AND NOT EXISTS(SELECT 1 FROM grants WHERE session=? AND state IN ('requested','approved','in_use','revoking') AND expires>?)
+             AND (SELECT count(*) FROM grants WHERE session=?) < 256",
+            params![session,request,host,op,s.version,expires,state,expires,now(),session,s.version,op,s.owner,session,now(),session]).msg()?;
+        if n != 1 {
+            return Err("No available tool read for this run.".into());
+        }
+        event(
+            &tx,
+            session,
+            "network_requested",
+            &json!({"request":request,"operation":op,"host":host,
+              "method":"GET","port":443,"expires":expires,"via":"tool","automatic":automatic}),
+        )?;
+        if automatic {
+            event(
+                &tx,
+                session,
+                "network_decision",
+                &json!({"request":request,"state":"approved","via":"tool_policy"}),
+            )?;
+        }
+        tx.commit().msg()?;
+        Ok(Grant {
+            request,
+            operation: op.into(),
+            host: host.into(),
+            version: s.version,
+            expires,
+            state: state.into(),
+        })
+    }
+
+    pub(crate) fn await_tool(
+        &self,
+        session: &str,
+        g: &Grant,
+        open: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        while open.load(std::sync::atomic::Ordering::Acquire) && g.expires > now() {
+            let s = self.get(session)?;
+            if s.active.as_ref() != Some(&g.operation)
+                || s.version != g.version
+                || s.owner
+                    != if g.request.starts_with("owner-tool-") {
+                        "human"
+                    } else {
+                        "agent"
+                    }
+                || s.deadlines.closed()
+                || self.canceled(session, &g.operation, g.version)?
+            {
+                break;
+            }
+            let Some(current) = s.network.filter(|n| n.request == g.request) else {
+                break;
+            };
+            match current.state.as_str() {
+                "approved" => return Ok(()),
+                "requested" => std::thread::sleep(std::time::Duration::from_millis(90)),
+                _ => break,
+            }
+        }
+        Err("Tool access was declined, canceled or expired.".into())
+    }
+
+    pub(crate) fn close_tool(&mut self, session: &str, g: &Grant) -> Result<()> {
+        let tx = self.0.transaction().msg()?;
+        if tx.execute("UPDATE grants SET state='revoked' WHERE session=? AND id=? AND state IN ('requested','approved')",params![session,g.request]).msg()?==1 {
+            event(&tx,session,"network_closed",&json!({"request":g.request,"state":"revoked"}))?;
+        }
+        tx.commit().msg()
+    }
+
     pub(crate) fn consume_network(&mut self, session: &str, g: &Grant) -> Result<()> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .msg()?;
-        let changed=tx.execute("UPDATE grants SET state='in_use' WHERE session=? AND id=? AND version=? AND host=? AND operation=? AND state='approved' AND expires>? AND EXISTS(SELECT 1 FROM sessions s JOIN clients c ON c.id=s.client WHERE s.id=grants.session AND s.version=grants.version AND s.active=grants.operation AND s.owner='agent' AND s.phase='ready' AND s.expires>? AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,g.version,g.host,g.operation,now(),now()]).msg()?;
+        let changed=tx.execute("UPDATE grants SET state='in_use' WHERE session=? AND id=? AND version=? AND host=? AND operation=? AND state='approved' AND expires>? AND EXISTS(SELECT 1 FROM sessions s JOIN clients c ON c.id=s.client WHERE s.id=grants.session AND s.version=grants.version AND s.active=grants.operation AND s.owner=CASE WHEN grants.id GLOB 'owner-tool-*' THEN 'human' ELSE 'agent' END AND s.phase='ready' AND s.expires>? AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,g.version,g.host,g.operation,now(),now()]).msg()?;
         if changed != 1 {
             return Err("Destination grant expired, revoked or already consumed.".into());
         }
@@ -201,7 +315,7 @@ impl Journal {
         tx.commit().msg()
     }
     pub(crate) fn network_live(&self, session: &str, g: &Grant) -> Result<bool> {
-        self.0.query_row("SELECT EXISTS(SELECT 1 FROM grants g JOIN sessions s ON s.id=g.session JOIN clients c ON c.id=s.client WHERE g.session=? AND g.id=? AND g.state='in_use' AND g.expires>? AND s.expires>? AND s.version=g.version AND s.active=g.operation AND s.phase='ready' AND s.owner='agent' AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,now(),now()],|r|r.get(0)).msg()
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM grants g JOIN sessions s ON s.id=g.session JOIN clients c ON c.id=s.client WHERE g.session=? AND g.id=? AND g.state='in_use' AND g.expires>? AND s.expires>? AND s.version=g.version AND s.active=g.operation AND s.phase='ready' AND s.owner=CASE WHEN g.id GLOB 'owner-tool-*' THEN 'human' ELSE 'agent' END AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,now(),now()],|r|r.get(0)).msg()
     }
     pub(crate) fn finish_network(
         &mut self,

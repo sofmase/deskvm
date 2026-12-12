@@ -128,8 +128,9 @@ def check(lib):
     modal("Review resources")
     answer("Cancel")
     assert "Offline" in "\n".join(modal("Grant access")["text"])
-    for names, expected in [(("gw.example.org", "deps=package,repo", "8642"), True),
-                            (("", "", ""), False)]:
+    tools = json.dumps([dict(argv=["yarn","install"], endpoints={"REGISTRY":"/"}, routes={"/file":"deps"}, approval="automatic")])
+    for names, expected in [(("gw.example.org", "deps=package,repo", "8642", tools), True),
+                            (("", "", "", ""), False)]:
         answer("Resources…")
         entry = modal("Review resources")
         for tag, val in enumerate(names, 2015):
@@ -137,7 +138,7 @@ def check(lib):
         answer("Review resources")
         text = "\n".join(modal("Grant access")["text"])
         for term in ("Resource deps", "Resource repo", "https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
-                     "127.0.0.1:8642"):
+                     "127.0.0.1:8642", "Automatic reads · no prompt", "yarn install", "GET /file → deps"):
             assert (term in text) == expected, text
     answer("Cancel")
     no_grant()

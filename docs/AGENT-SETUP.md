@@ -38,7 +38,7 @@ deskvm skill install --dir ./.agents/skills
 
 ## Development access
 
-The bundled starter can request an offline `development` copy across repositories. Install the updated plugin in each host and start a new chat to pick up the new skill and hooks. On an existing paired connection, use `workspace_profile` first. On an eligible standard connection, choose a name from `policy.resources` and call `request_workspace_resource` for that name. Older connections can still request an approved destination with `request_workspace_https`. `fetch_workspace_resource` stages approved bytes in guest storage and reports the digest. [End-to-end example](DEVELOPMENT.md)
+The bundled starter can request an offline `development` copy across repositories. Install the updated plugin in each host and start a new chat to pick up the new skill and hooks. On an existing paired connection, use `workspace_profile` first. For a match in `policy.tools`, use the [ordinary command](TOOL-ACCESS.md) on `approved_https`. For a separate file or number on an eligible standard connection, choose a name from `policy.resources` and call `request_workspace_resource` for that name. Older connections can still request an approved destination with `request_workspace_https`. `fetch_workspace_resource` stages approved bytes in guest storage and reports the digest. [End-to-end example](DEVELOPMENT.md)
 
 ## Optional paired Python integration
 

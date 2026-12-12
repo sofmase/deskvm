@@ -377,7 +377,10 @@ impl Manager {
                 content.addSubview(&notes);
                 y += height + 8.0;
             }
-            let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };
+            let network = if s.profile != "approved_https" { "Offline" }
+                else if s.policy.outbound.as_ref().is_some_and(|r| r.tools.iter().any(|t|t.approval==crate::sandbox::tool::Approval::Automatic)) {
+                    "HTTPS · preapproved tool reads"
+                } else { "HTTPS by approval" };
             let files = if s.policy.read_only { "Read-only files" } else { "Writable copy" };
             let runtime = if s.policy.lightweight {
                 format!("Light · {} GiB  ·  ", s.policy.memory_gib)
@@ -649,7 +652,7 @@ impl Manager {
                 };
                 if let Some(g) = &s.network
                     && s.version == g.version
-                    && s.owner == "agent"
+                    && (s.owner == "agent" || (s.owner=="human" && g.request.starts_with("owner-tool-")))
                 {
                     match g.state.as_str() {
                         "requested" => {
@@ -1243,7 +1246,7 @@ impl Manager {
                 OwnerCommand::End { session, version }
             }
             "exec" => {
-                let Some(cmd)=self.ask("Run a command in this Linux workspace","The output is shown to you. Files you change remain in the workspace when you return control.","Run","") else{return;};
+                let Some(cmd)=self.ask("Run a command in this Linux workspace","Exact configured tool commands use their reviewed access rules. Output is shown to you. File changes remain in the workspace.","Run","") else{return;};
                 if cmd.is_empty() {
                     return;
                 }
