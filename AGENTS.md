@@ -74,6 +74,7 @@ habit of your own tooling.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 ### Owner decisions
+- **Workspace first** (2026-12-12). Start with a separate browser in a VM accessible from the Dock. GitLab Owner is an example. Build sharing access to a specific secret on top of reusable workspaces. Complete the open source product before cloud management.
 - **Personal Mac apps** (2026-12-11). The owner approved 2A, 3A and 3B. Give personal
   Apps Mode windows a distinct Dock and switcher identity per machine and app, with
   badged icons, opt-in Applications shortcuts, custom names and optional idle suspension.
@@ -369,6 +370,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
+- `done (2026-12-12)` Personal app preview, portable setup files, customer-run health checks, bundled skill and English workspace roadmap. See [the guide](docs/PERSONAL-WORKSPACES.md).
+
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Private networks (`net/`)
@@ -599,6 +602,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, personal workspaces** (Codex, implementation `d6062e3`). Added dedicated Debian browsers and terminals, reviewed template export and import, and a self-hosted one-record health check with separate actor identities, approval, expiry, revocation and audit. Added the offline DeskVM skill and workspace roadmap. Verified 33 Rust tests, the Go suite, 13 Python tests, skill validation, independent stopped VMs, repeated labels, rendered Firefox launch and reopen, guest terminal, and a synthetic SSH check through approval and audit on Apple silicon. Live controls used disposable VMs with independent roots and ports. The SSH test used one guest with a simulated owner. Live vaults, real tenant login, physical Dock dragging and independent approval hardware remain unverified.
 
 ### 2026-12-12
 - **Craterline** (Codex, `0333e01`). Added a pixel-art title, one-round Quick Duel,
