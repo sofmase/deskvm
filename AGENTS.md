@@ -109,7 +109,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · 2026-12-12 · Direct command delivery, explicit guest network policy and Brokered design from abbbf0e. Owns dev.36 including generic workspace navigation and the delivery ledger.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -514,9 +513,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
-- `checked locally (2026-12-12)` Track requests through review and release in WORK.md. Simplify the native workspace list, creation, profiles and connection flow. Preserve shortcuts, advanced controls and authority checks.
+- `done (2026-12-12)` Track requests through review and release in WORK.md. Simplify the native workspace list, creation, profiles and connection flow. Preserve shortcuts, advanced controls and authority checks.
 
-- `checked locally (2026-12-12)` Direct guest env and file delivery plus the scoped Brokered proxy design.
+- `done (2026-12-12)` Direct guest env and file delivery plus the scoped Brokered proxy design.
 
 - `done (2026-12-12)` Run ordinary tool commands with lazy reads, owner-reviewed automatic or per-use access and pinned tool files. Follow up with staging identity, registry and lockfile compatibility.
 - `done (2026-12-12)` Provider-neutral bindings in the paired workspace and self-hosted reader. Environment setup owns CLI sign-in. Validate the chosen connectors and identity layer in staging.
@@ -794,6 +793,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-12 · Codex · `3c706de` on `abbbf0e` · dev.36. Added the [request ledger](WORK.md), validator, offline dashboard, compact workspace table and creation flow. Direct gives a trusted command an actual credential in the guest. The operator service explicitly opts in. Standard paired commands support env or file, per-launch approval, pinned executables and optional CONNECT destinations. Dedicated terminal delivery remains interactive. NET-01 is a design only. Updated the owner form, capabilities, both skill copies, shared hook, Claude mod behavior and documentation. Existing Quick Launch and advanced VM controls passed. Private AppKit views covered empty and populated screens. Verified native Add Direct and cancel, isolated real Debian Node and Yarn Classic through MCP with a synthetic TLS service, env delivery, cleanup, refusal, cancellation and replay. Also passed 116 release Rust tests, Go, 32 service tests, 18 vault tests, 10 plugin tests including both host installs, 3 ledger tests, 46 interface rows, native pairing, Light Firefox, Deep Agents and existing network regressions. Physical UI, real vaults, external identity and production assurance remain open. See the release record for packaging and download verification.
 
 - 2026-12-12 · Codex · `2c3fe57` · Tool access on `11d310d`. Pinned Linux executables, profile-scoped loopback URLs, optional exact JSON links, automatic or per-read approval, owner Run command and paired MCP. Updated CLI/API, native review, both plugin hosts, shared skill and guides. Isolated signed build, 115 Rust tests, Go, 32 service checks, 17 personal vault tests, 10 plugin checks, 45 interface rows, native pairing including Light and Firefox, existing HTTPS and Deep Agents regressions passed. Real Debian, Node and Yarn Classic via packaged MCP with a synthetic registry verified cold install, module load and replay. The second tool verified denial and cancellation before lookup, approval and owner takeover through the API. Live credentials, arbitrary registries, external lockfiles, manual chat handoff and production use remain unverified.
 
