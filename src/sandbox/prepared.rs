@@ -262,6 +262,23 @@ fn builder_seed(dir: &Path, mac: &str, recipe: &str, nonce: &str, graphical: boo
     iso(dir)
 }
 
+fn confirm_seal(receipt: &str, recipe: &str, nonce: &str) -> Result<(), String> {
+    // Require a complete line from this build. Reject mixed, partial, stale
+    // and repeated markers even if one marker happens to match.
+    let expected = format!("DESKVM-PREPARED {recipe} {nonce}");
+    let mut records = receipt
+        .split_inclusive('\n')
+        .filter(|line| line.contains("DESKVM-PREPARED"));
+    let first = records.next().ok_or("Prepared OS builder did not confirm sealing (no marker).")?;
+    if records.next().is_some() {
+        return Err("Prepared OS builder returned multiple seal markers.".into());
+    }
+    if first.strip_suffix('\n').map(|s| s.trim_end_matches('\r')) != Some(expected.as_str()) {
+        return Err("Prepared OS builder returned an incomplete or mismatched seal marker.".into());
+    }
+    Ok(())
+}
+
 fn build(
     stage: &Path,
     image: &Path,
@@ -315,19 +332,6 @@ fn build(
         if INTERRUPTED.load(Ordering::Acquire) {
             return Err("Prepared OS builder was canceled.".into());
         }
-        let mut receipt = String::new();
-        open_regular(&stage.join("seal.log"), 16384)?
-            .read_to_string(&mut receipt)
-            .map_err(|e| e.to_string())?;
-        let expected = format!("DESKVM-PREPARED {recipe} {nonce}");
-        if receipt
-            .lines()
-            .filter(|line| line.trim() == expected)
-            .count()
-            != 1
-        {
-            return Err("Prepared OS builder did not confirm sealing.".into());
-        }
         Ok(())
     })();
     if outcome.is_err() && unsafe { machine.vm.state() } != VZVirtualMachineState::Stopped {
@@ -337,6 +341,13 @@ fn build(
     // Release all writable attachments before inspecting or publishing the disk.
     drop(machine);
     outcome?;
+    // Inspect the serial file only after releasing the VM and its writable
+    // attachments. Cancellation and forced stops never reach publication.
+    let mut receipt = String::new();
+    open_regular(&stage.join("seal.log"), 16384)?
+        .read_to_string(&mut receipt)
+        .map_err(|e| e.to_string())?;
+    confirm_seal(&receipt, recipe, &nonce)?;
     fs::set_permissions(stage.join("disk"), fs::Permissions::from_mode(0o400))
         .map_err(|e| e.to_string())?;
     let mut disk = open_regular(&stage.join("disk"), DISK_BYTES)?;
@@ -479,6 +490,25 @@ pub(super) fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_requires_one_complete_framed_receipt() {
+        let ok = |text: &str| confirm_seal(text, "recipe", "nonce").is_ok();
+        let line = "DESKVM-PREPARED recipe nonce\r\n";
+        assert!(ok(line));
+        assert!(ok(&format!("\x1b[6n\r\n{line}\x1b[!p")));
+        for value in [
+            String::new(),
+            format!("\x1b[6n{line}"),
+            line.trim_end().to_string(),
+            format!("{line}{line}"),
+            line.replace("nonce", "previous"),
+            line.replace("recipe", "other"),
+            format!("DESKVM-PREPARED partial\n{line}"),
+        ] {
+            assert!(!ok(&value));
+        }
+    }
 
     #[test]
     fn browser_and_command_recipes_cannot_alias() {

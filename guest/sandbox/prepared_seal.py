@@ -77,6 +77,8 @@ os.sync()
 # The host also requires a natural Stopped state, and rejects all timeout/cancel
 # paths. This builder-only serial device is absent from the published workspace.
 with open('/dev/hvc0', 'w') as serial:
-    serial.write(f'DESKVM-PREPARED {recipe} {nonce}\n')
+    # Other terminal users can emit control sequences with no final newline.
+    # Write both boundaries with the record so it occupies its own line.
+    serial.write(f'\nDESKVM-PREPARED {recipe} {nonce}\n')
     serial.flush()
 run('systemctl', '--no-block', 'poweroff')
