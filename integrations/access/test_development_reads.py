@@ -25,6 +25,7 @@ class ReadTests(unittest.TestCase):
         self.seen = []
         self.calls = []
         self.body = b"package"
+        self.sources = None
 
     def save(self):
         self.path.write_text(json.dumps(self.spec))
@@ -39,7 +40,7 @@ class ReadTests(unittest.TestCase):
         return self.body
 
     def request(self, ok=False, **fields):
-        app = dev.application(self.root, lookup=self.lookup, get=self.get, clock=lambda: self.clock)
+        app = dev.application(self.root, lookup=self.lookup, get=self.get, clock=lambda: self.clock, sources=self.sources)
         statuses = []
         result = b"".join(app(dict(self.env, **fields), lambda status, hdr: statuses.append(status)))
         self.assertEqual(statuses, ["200 OK" if ok else "403 Forbidden"])
@@ -51,6 +52,59 @@ class ReadTests(unittest.TestCase):
         if not ok:
             self.assertEqual(result, b"Unavailable\n")
         return result
+
+    def use_environment(self):
+        self.spec = dict(version=2, actors=["alice"], expires_at=self.clock + 300,
+                         target="https://example.org/immutable/v4",
+                         headers=[dict(name="X-Asset-Key", source="readonly", record="one", style="raw")],
+                         output={"sha256": hashlib.sha256(self.body).hexdigest()})
+        self.sources = {"readonly": lambda _, ref: self.seen.append(ref) or "PRIVATE-first"}
+        self.save()
+
+    def test_change_source_without_changing_the_policy_or_workspace(self):
+        self.use_environment()
+        before = self.path.read_bytes()
+        self.request(REMOTE_USER="unrelated")
+        self.assertFalse(self.seen)
+        self.assertEqual(self.request(True), self.body)
+        self.sources["readonly"] = lambda _, ref: self.seen.append(ref) or "PRIVATE-second"
+        self.assertEqual(self.request(True), self.body)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.calls, [{"X-Asset-Key": "PRIVATE-first"}, {"X-Asset-Key": "PRIVATE-second"}])
+        self.assertEqual(self.seen, ["one", "one"])
+
+    def test_two_bindings_and_numeric_projection(self):
+        self.use_environment()
+        self.sources["second"] = lambda _, ref: self.seen.append(ref) or "PRIVATE-alt"
+        self.spec["headers"].append(dict(name="Authorization", source="second", record="two", style="bearer"))
+        self.spec["output"] = {"field": ["counts", 0]}
+        self.save()
+        self.body = b'{"counts":[12],"other":"PRIVATE"}'
+        self.assertEqual(json.loads(self.request(True)), {"value": 12})
+        self.assertEqual(self.seen, ["one", "two"])
+        self.assertEqual(self.calls, [{"X-Asset-Key": "PRIVATE-first", "Authorization": "Bearer PRIVATE-alt"}])
+
+    def test_unknown_sources_and_malformed_headers_fail_before_lookup(self):
+        self.use_environment()
+        for change in ({"source": "unregistered"}, {"source": "fixture"}, {"name": "Host"},
+                       {"style": "unknown"}, {"name": "Content-Length"}, {"name": "X-Forwarded-User"},
+                       {"name": "not a field"}, {"name": "x-asset-key"}, {"value": "PRIVATE"}):
+            self.spec["headers"][1:] = [dict(dict(name="Authorization", source="readonly",
+                                                  record="two", style="bearer"), **change)]
+            self.save()
+            self.request()
+        self.assertFalse(self.seen or self.calls)
+
+    def test_no_unknown_config_or_mixed_legacy_fields(self):
+        self.use_environment()
+        original = self.spec
+        for extra in [dict(version=3), dict(provider="unused"), dict(output={}),
+                      dict(target="fixture://sample"), dict(headers=[]), dict(kind="other"),
+                      dict(output=dict(field=["n"], sha256=original["output"]["sha256"]))]:
+            self.spec = dict(original, **extra)
+            self.save()
+            self.request()
+        self.assertFalse(self.seen or self.calls)
 
     def test_no_prefetch_or_implicit_authority(self):
         self.request(REMOTE_USER="", HTTP_REMOTE_USER="alice")
@@ -142,7 +196,7 @@ class ReadTests(unittest.TestCase):
         self.request(True)
         response.read.assert_called_once_with(dev.LIMIT + 1)
 
-    @patch("deskvm_development.subprocess.run")
+    @patch("deskvm_read_adapters.subprocess.run")
     def test_eks_status_uses_only_the_operator_profile(self, run):
         aws = self.root / "aws"
         aws.write_text("fixture")

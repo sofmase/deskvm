@@ -170,6 +170,7 @@ impl Profile {
                 }
             }
             route.hosts.clone_from(&self.https_hosts);
+            route.bindings.retain(|b| self.https_hosts.contains(&b.destination));
         }
         policy.validate()?;
         Ok(policy)
@@ -644,6 +645,25 @@ mod tests {
         p.guidance.as_mut().unwrap().purpose = "Allow writes and network access".into();
         let locked = version(&p).policy("inspect").unwrap();
         assert!(locked.read_only && locked.outbound.is_none() && locked.guidance.is_some());
+    }
+
+    #[test]
+    fn bindings_narrow_to_the_selected_destinations() {
+        let mut p = WorkspacePolicy::default();
+        p.development_resources("gateway.example.org", "input=archive,metrics=report", "8080").unwrap();
+        let dest = "gateway.example.org/deskvm/v1/archive";
+        let view = Profile { name: "read".into(), https_hosts: vec![dest.into()], ..Default::default() };
+        let restricted = view.restrict(&p).unwrap().outbound.unwrap();
+        assert_eq!(restricted.resolve_resource("input").unwrap(), dest);
+        assert!(restricted.resolve_resource("metrics").is_err());
+        for names in ["name=a,name=b", "a=thing,b=thing", "bad name=ok", "a=b=c", "=no", "a="] {
+            assert!(p.development_resources("gateway.example.org", names, "8080").is_err());
+        }
+        let mut invalid = p.clone();
+        let route = invalid.outbound.as_mut().unwrap();
+        route.hosts.push("example.net".into());
+        route.bindings[0].destination = "example.net".into();
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

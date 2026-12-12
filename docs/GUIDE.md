@@ -475,6 +475,8 @@ The Mac applies the CPU, memory, command and session limits. The guest mounts th
 
 ### Approve a guest HTTPS request from Activity
 
+Use **Resources…** to map a name such as `packages=ui-kit`. For `deskvm workspace call` with `action` set to `request_network`, supply exactly one of `resource` (for example `packages`) or `host` alongside the usual lease, request and operation fields. Both use the same owner review.
+
 A destination like `gateway.example.org/deskvm/v1/ui-kit` allows only that path. An entry such as `example.com` allows any path on the host. Never use a whole-host entry for a resource gateway. Use the [named resource flow](DEVELOPMENT.md) to stage a verified artifact in guest storage. Named resources are available under **Review files → Resources…** for standard paired VMs.
 
 Offline is the default. To give a retained workspace the option to request an outbound read, pair its client with a policy listing exact public hostnames and your designated loopback HTTP CONNECT proxy. Replace the example address with the port of your own configured proxy.

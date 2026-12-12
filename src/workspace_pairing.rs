@@ -518,17 +518,22 @@ impl Manager {
         let mut values = [String::new(), String::new(), String::new()];
         if let Some(route) = &setup.policy.outbound {
             values[0] = route.hosts[0].split('/').next().unwrap_or("").to_owned();
-            values[1] = route.hosts.iter().map(|entry| entry.rsplit('/').next().unwrap_or(""))
-                .collect::<Vec<_>>().join(", ");
+            values[1] = route.hosts.iter().map(|entry| {
+                let alias = entry.rsplit('/').next().unwrap_or("");
+                match route.binding_name(entry) {
+                    Some(name) if name != alias => format!("{name}={alias}"),
+                    _ => alias.to_owned(),
+                }
+            }).collect::<Vec<_>>().join(", ");
             values[2] = route.proxy.port().to_string();
         }
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Development resources"));
-            dialog.setInformativeText(&ns("Use your operator’s authenticated gateway. Enter resource names only. The agent sees these names and asks before each read. Keep tokens and vault details out of this form."));
+            dialog.setInformativeText(&ns("Give each resource a name the agent can request. For example, packages=ui-kit maps packages to ui-kit on your gateway. Each read needs approval. Keep tokens and vault details out of this form."));
             let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 137.0));
             let mut fields = Vec::new();
-            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "ui-kit, dev-status"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1")].iter().enumerate() {
+            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "packages=ui-kit, status=dev-ready"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1")].iter().enumerate() {
                 let y = 35.0 * i as f64;
                 let caption = label(title, 13.0, true, false, self.mtm());
                 caption.setFrame(rect(0.0, y + 3.0, 102.0, 22.0));
@@ -582,6 +587,9 @@ impl Manager {
             list.push_str("\nOffline by default. You decide each HTTPS read.\n");
             for entry in &route.hosts {
                 let scope = if entry.contains('/') { "Only this resource" } else { "Any path on this host" };
+                if let Some(name) = route.binding_name(entry) {
+                    list.push_str(&format!("Resource {name} · "));
+                }
                 list.push_str(&format!("{scope} · https://{entry}\n"));
             }
             list.push_str(&format!("CONNECT proxy: {}. No shared folders or clipboard.\n", route.proxy));

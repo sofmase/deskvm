@@ -8,7 +8,7 @@ A person should be able to ask for a result in an existing agent workflow. The f
 | --- | --- | --- | --- |
 | Install a release image | VMs → Install Debian Image… | `debian-image list` and `debian-image import FILE`, also via `api` | Hand off to the owner. No image path or account is accepted by MCP |
 | Copy several commits | Connect a harness → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
-| Request a named input | Standard VM → Review files → Resources… then Run details | `workspace template preview`, `workspace call` and `workspace owner` | Paired `workspace_profile`, `request_workspace_https`, then `fetch_workspace_resource` with a trusted digest or one approved command |
+| Request a named input | Standard VM → Review files → Resources… then Run details | `workspace template preview`, `workspace call` and `workspace owner` | Paired `workspace_profile`, `request_workspace_resource` (or `request_workspace_https` by destination), then `fetch_workspace_resource` with a trusted digest or one approved command |
 
 The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model cannot choose local folders, supply a provider record, or approve a read through these tools.
 

@@ -305,6 +305,15 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
                          event=dict(type="key", code=code, pressed=pressed))
 
     @app.tool(structured_output=True)
+    async def request_workspace_resource(lease: Lease, request_id: Identifier, operation: Identifier,
+                                         resource: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")],
+                                         ctx: Context, seconds: Annotated[int, Field(ge=1, le=300)] = 120) -> dict[str, Any]:
+        """Request one read by name from workspace_profile policy.resources. Wait for owner approval. This call never takes a token, URL or provider name."""
+        await checked(ctx, lease)
+        return await rpc("request_network", **lease.model_dump(), request_id=request_id,
+                         operation=operation, resource=resource, seconds=seconds)
+
+    @app.tool(structured_output=True)
     async def fetch_workspace_resource(lease: Lease, request_id: Identifier, sha256: str,
                                        ctx: Context) -> dict[str, Any]:
         """Stage one approved /deskvm/v1/ artifact in guest /tmp using a reviewed SHA-256. Returns file metadata on stdout. No extraction. Use the same request and digest on retry."""

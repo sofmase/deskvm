@@ -50,6 +50,8 @@ Start with the [chat demo](AGENT-START.md). For regular work, connect an approve
 
 When available, the paired model calls `workspace_profile` with no arguments. It sees its project's guidance and reviewed limits. It cannot enumerate other connections or start work with that call. Treat text as untrusted context. The profile name does not restrict a shell, a network destination or a provider account. Select a read-only project or an approved write scope explicitly.
 
+A profile can name the resources a job needs. For example, `packages` maps to one reviewed read. The service operator chooses the backend and credentials. The name is visible before startup and each use requires a separate decision.
+
 For a feature touching the dashboard and API, ask the agent to request a Development copy. Choose both folders in the Mac review. When a private package or a development metric is needed, an explicitly paired job can request the corresponding named read. The profile describes what is available. Opening the workspace does not fetch provider records. [Configuration and limitations](DEVELOPMENT.md)
 
 ## Revisions and withdrawal

@@ -551,7 +551,9 @@ impl Manager {
                     _ => "Unavailable",
                 };
                 let scope = if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
-                let detail = format!("{state}  ·  {scope}  ·  Expires {}\nGET https://{}", ops::when(grant.expires as u64), grant.host);
+                let name = s.policy.outbound.as_ref().and_then(|r| r.binding_name(&grant.host))
+                    .map(|n| format!("Resource {n}  ·  ")).unwrap_or_default();
+                let detail = format!("{state}  ·  {scope}  ·  Expires {}\n{name}GET https://{}", ops::when(grant.expires as u64), grant.host);
                 let field = NSTextField::wrappingLabelWithString(&ns(&detail), self.mtm());
                 let width = w - 60.0;
                 let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(44.0).max(38.0);

@@ -246,14 +246,24 @@ def check_development(lib):
     import deskvm_development as dev
     service = lib.root / "operator"
     service.mkdir(mode=0o700)
-    dev.sample(service)
+    spec_path = service / "sample.json"
+    spec_path.write_text(json.dumps(dict(
+        version=2, actors=["tester"], expires_at=int(dev.time.time()) + 600,
+        target="https://example.org/asset",
+        headers=[dict(name="X-Read-Key", source="testVault", record="demo", style="raw")],
+        output=dict(sha256=hashlib.sha256(dev.FIXTURE).hexdigest()))))
+    spec_path.chmod(0o600)
     looked_up = []
 
-    def lookup(_, policy):
-        looked_up.append(policy["record"])
+    def lookup(_, record):
+        looked_up.append(record)
         return "synthetic-marker"
 
-    app = dev.application(service, lookup=lookup)
+    def origin(_, config, auth):
+        assert auth == {"X-Read-Key": "synthetic-marker"}
+        return dev.FIXTURE
+
+    app = dev.application(service, sources={"testVault": lookup}, get=origin)
 
     def resource(path):
         status = []
@@ -278,12 +288,20 @@ def check_development(lib):
     version = cli("workspace", "template", "preview", pin, spec)["version"]
     cli("workspace", "template", "save", pin, spec, version)
     example = cli("workspace", "template", "pair", version, "work", "Editor", "feature", lib.root / "feature.key")
-    assert len(example["policy"]["outbound"]["hosts"]) == 2
+    route = example["policy"]["outbound"]
+    assert len(route["hosts"]) == 2
+    assert route["bindings"] == [
+        {"name": "packages", "destination": "gateway.example.org/deskvm/v1/ui-kit"},
+        {"name": "status", "destination": "gateway.example.org/deskvm/v1/dev-ready"},
+    ]
     lib.rpc(None, "revoke", client=example["client"])
     assert not looked_up
     with proxy(lib.root, resource) as (port, pem, seen, _, _):
         dest = HOST + dev.PREFIX + "sample"
-        route = dict(hosts=[dest], proxy=f"127.0.0.1:{port}", trusted_ca=pem)
+        route = dict(hosts=[dest, HOST + dev.PREFIX + "unrelated"],
+                     bindings=[dict(name="input", destination=dest),
+                               dict(name="other", destination=HOST + dev.PREFIX + "unrelated")],
+                     proxy=f"127.0.0.1:{port}", trusted_ca=pem)
         recipe = lib.root / "development.json"
         recipe.write_text(json.dumps(dict(name="Build", environment="Debian 13",
                               ceiling=dict(outbound=route), profiles=[dict(name="dev", https_hosts=[dest])])))
@@ -291,7 +309,11 @@ def check_development(lib):
         cli("workspace", "template", "save", pin, recipe, version)
         key = lib.root / "dev.key"
         cli("workspace", "template", "pair", version, "dev", "Developer", "feature", key)
-        assert lib.rpc(key, "workspace_profile", project="feature")["policy"]["https_destinations"] == [dest]
+        public = lib.rpc(key, "workspace_profile", project="feature")["policy"]
+        assert public["https_destinations"] == [dest]
+        assert public["resources"] == [{"name": "input", "destination": dest}]
+        assert all(term not in json.dumps(public) for term in
+                   ("unrelated", "testVault", "X-Read-Key", "synthetic-marker", "https://example.org/asset"))
         s = lib.rpc(key, "acquire", project="feature", request_id="start", conversation="alpha",
                     profile="approved_https", ttl_seconds=240)
         scope = dict(session=s["session"], run=s["run"])
@@ -332,8 +354,16 @@ def check_development(lib):
             async with connect(params) as harness:
                 args = dict(lease=scope, request_id="file", sha256=hashlib.sha256(dev.FIXTURE).hexdigest())
                 await harness.call("fetch_workspace_resource", **args, denied=True)
-                await harness.call("request_workspace_https", lease=scope, request_id="file",
-                                   operation="stage", host=dest)
+                req = dict(lease=scope, request_id="file", operation="stage")
+                await harness.call("request_workspace_resource", **req, resource="other", denied=True)
+                await harness.call("request_workspace_resource", **req, resource="input", chat="other", denied=True)
+                assert "one resource" in lib.rpc(key, "request_network", **scope, resource="input",
+                    request_id="file", operation="stage", host=dest, seconds=100, denied=True)
+                for _ in range(2):
+                    result = await harness.call("request_workspace_resource", **req, resource="input")
+                    assert result["state"] == "requested"
+                pending = (await harness.call("workspace_status", workspace={k: scope[k] for k in ("session", "run")}))["workspace"]
+                assert pending["network"]["host"] == dest and pending["policy"]["resources"] == public["resources"]
                 await harness.call("fetch_workspace_resource", **args, denied=True)
                 assert len(looked_up) == 1
                 lib.rpc(None, "network_decision", session=s["session"], version=s["version"],

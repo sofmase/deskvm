@@ -76,6 +76,11 @@ fn public_policy<S: serde::Serializer>(
 // the stored policy here: it includes the owner's proxy and trust material.
 fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
     let mut policy = json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)});
+    if let Some(route) = &p.outbound
+        && !route.bindings.is_empty()
+    {
+        policy["resources"] = json!(route.bindings);
+    }
     if p.lightweight { policy["lightweight"] = json!(true); }
     if let Some(guidance) = &p.guidance {
         policy["guidance"] = json!(guidance);

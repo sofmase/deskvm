@@ -235,6 +235,11 @@ class DeskVMSandbox(BaseSandbox):
         return client.acquire(request_id, ttl_seconds,
                               from_baseline_of=dict(self._scope, version=self._version),profile=self.profile)
 
+    def request_resource(self, request_id, operation, resource, seconds=120):
+        """Ask for one reviewed resource by its name in this workspace."""
+        return self.client.call("request_network", **self._scope, version=self._version,
+                                request_id=request_id, operation=operation, resource=resource, seconds=seconds)
+
     def request_https(self, request_id, operation, host, seconds=120):
         """Request one guest HTTPS GET within the paired project policy."""
         return self.client.call("request_network", **self._scope, version=self._version,
@@ -296,7 +301,13 @@ class DeskVMSandbox(BaseSandbox):
             argv = resource_command(grant, request_id, sha256)
             return self.run_approved(request_id, grant["operation"], argv)
 
-        return [request_https_access, fetch_approved_text, fetch_workspace_resource]
+        @tool(return_direct=True)
+        def request_workspace_resource(resource: str) -> dict:
+            """Request one read by workspace resource name. Wait for the owner before continuing."""
+            request_id = operation_id()
+            return self.request_resource(request_id, operation_id(), resource)
+
+        return [request_https_access, fetch_approved_text, fetch_workspace_resource, request_workspace_resource]
 
     def browser_tools(self):
         """Expose only this workspace's managed Firefox window to the harness."""

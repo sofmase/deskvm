@@ -128,7 +128,7 @@ def check(lib):
     modal("Review resources")
     answer("Cancel")
     assert "Offline" in "\n".join(modal("Grant access")["text"])
-    for names, expected in [(("gw.example.org", "package,repo", "8642"), True),
+    for names, expected in [(("gw.example.org", "deps=package,repo", "8642"), True),
                             (("", "", ""), False)]:
         answer("Resources…")
         entry = modal("Review resources")
@@ -136,7 +136,7 @@ def check(lib):
             ui("field", window=entry["window"], tag=tag, value=val)
         answer("Review resources")
         text = "\n".join(modal("Grant access")["text"])
-        for term in ("https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
+        for term in ("Resource deps", "Resource repo", "https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
                      "127.0.0.1:8642"):
             assert (term in text) == expected, text
     answer("Cancel")

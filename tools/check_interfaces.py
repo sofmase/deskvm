@@ -66,6 +66,7 @@ def check():
     for name in ("vault", "check", "handoff", "projects"):
         expect(authority.get(name) == "human", f"Preserve the human decision for {name}")
     expect(authority.get("development") == "human", "Keep the Mac file review in development")
+    expect(authority.get("workspace-resources") == "paired", "Keep named resource requests paired")
     expect(authority.get("development-reads") == "paired", "Keep resource reads off the offline starter")
     for name in ("connections", "results", "recovery", "folders", "certificates", "network", "debian-image"):
         expect(authority.get(name) == "owner", f"Preserve owner control for {name}")
@@ -92,7 +93,7 @@ def check():
                  "cancel_workspace_resume", "release_workspace"}
     expect(permitted == tools, f"Review changes to agent permissions {sorted(permitted ^ tools)}")
     expect(read(skill) == read(plugin + skill), "Sync both skill copies")
-    for token in ("development", "fetch_workspace_resource", "/deskvm/v1/"):
+    for token in ("development", "request_workspace_resource", "fetch_workspace_resource", "/deskvm/v1/"):
         expect(token in read(skill), f"Skill needs development guidance for {token}")
     for filename in ("codex/hooks.json", "hooks/register.js"):
         expect("acquire_workspace" in read(plugin + filename), f"Missing development notice in {filename}")

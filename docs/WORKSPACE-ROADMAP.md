@@ -45,7 +45,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 3 · Shared access
 
-**Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. A Mac owner approves one exact read. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. A complete private dependency install, normal Git CLI authentication and production actions remain future work.
+**Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. A Mac owner approves one exact read. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
 
 **Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 

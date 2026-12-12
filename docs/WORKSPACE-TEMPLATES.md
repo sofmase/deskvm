@@ -89,6 +89,10 @@ Use the full 64-character `version` from the template preview after reviewing th
 
 The optional `guidance` object belongs to an individual profile. Omit it to preserve an existing unguided template. Changing even one line produces a different version. A new version requires fresh review and pairing. Previously issued connections keep their original settings.
 
+## Bind resources to the profile
+
+Give a job a stable name for each read, such as `packages`. In `ceiling.outbound.bindings` each `name` maps to one exact `destination` already in `hosts`. A profile inherits a binding only when its `https_hosts` includes that destination. Offline profiles get none. Names and paths are reviewed with the template. They grant no access by themselves. See the [working example](DEVELOPMENT.md).
+
 ## Check the paired profile before starting a VM
 
 A paired harness can inspect its one project without creating a workspace, claiming a lease, opening Firefox or consuming an approval. These two commands make the same request. Run either from the directory containing your key and keep the key contents out of chat.

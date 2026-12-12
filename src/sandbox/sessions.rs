@@ -174,7 +174,8 @@ enum Request {
         version: i64,
         request_id: String,
         operation: String,
-        host: String,
+        host: Option<String>,
+        resource: Option<String>,
         seconds: u32,
     },
     Exec {
@@ -1082,12 +1083,19 @@ fn dispatch(shared: &Shared, token: &str, req: Request) -> Result<Value> {
             request_id,
             operation,
             host,
+            resource,
             seconds,
         } => {
             name(&request_id)?;
             name(&operation)?;
             let s = b.db.authorized(client, &session, &run)?;
-            b.db.request_network(&s, version, &request_id, &operation, &host, seconds)
+            let destination = match (host.as_deref(), resource.as_deref()) {
+                (Some(host), None) => host,
+                (None, Some(key)) => s.policy.outbound.as_ref()
+                    .ok_or("No resources in this profile.")?.resolve_resource(key)?,
+                _ => return Err("Choose one resource or one HTTPS destination.".into()),
+            };
+            b.db.request_network(&s, version, &request_id, &operation, destination, seconds)
         }
         Request::Exec {
             network_grant,

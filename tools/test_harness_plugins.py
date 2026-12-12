@@ -96,6 +96,8 @@ class Plugins(unittest.TestCase):
     def test_profile_is_only_a_notice(self):
         payload = {"project": "PRIVATE", "policy": {"read_only": True, "guidance": {"purpose": "PRIVATE"}}}
         self.assertIn("read-only", self.feedback("workspace_profile", {}, payload))
+        payload["policy"]["resources"] = [{"name": "PRIVATE", "destination": "PRIVATE"}]
+        self.assertIn("by name", self.feedback("workspace_profile", {}, payload))
         self.assertFalse(self.feedback("workspace_profile", {}, payload, error=True))
         self.assertFalse(self.feedback("workspace_profile", {}, {"project": "PRIVATE"}))
 

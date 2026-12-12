@@ -25,7 +25,7 @@ DeskVM checks for the supported CLIs in `~/.local/bin`, `/opt/homebrew/bin`, `/u
 | `web_project` | Same reviewed HEAD | On first view | Review files and select Share commit |
 | `development` | Latest committed files from 1–12 selected Git roots, each in a separate directory | No | Choose folders, inspect commits and select Share development copy |
 
-For a feature across projects, ask “Use DeskVM Development for the dashboard and API, run the tests and let me review the patch.” The [development guide](DEVELOPMENT.md) also covers paired resource requests. The starter cannot choose local paths, read a vault, or request network access.
+For a feature across projects, ask “Use DeskVM Development for the dashboard and API, run the tests and let me review the patch.” The [development guide](DEVELOPMENT.md) shows how a paired agent can request `packages` by name when a test needs a private file. The starter cannot choose local paths, read a vault, or request network access.
 
 The native adapter accepts no model-supplied Mac path or approval switch. Start `project` and `web_project` requests from a Git root. With `development` the owner selects the roots in the chooser. Check the repository, exact commit, included and omitted files. Only the reviewed copy is writable. The original stays on the Mac. The handoff demo never needs a Git folder. Each request creates an independent connection, visible and revocable in **Connections**. The approved snapshot and connection outlive the VM. The owner can revoke access. Use the paired adapter for reusable templates, per-project guidance where offered, copies, custom resources and eligible destinations. Each outbound read requires a fresh decision.
 

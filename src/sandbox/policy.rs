@@ -51,14 +51,17 @@ impl WorkspacePolicy {
         let port = port.parse::<u16>().ok().filter(|p| *p > 0)
             .ok_or("Enter the CONNECT proxy port on 127.0.0.1.")?;
         let mut hosts = Vec::new();
-        for alias in names.split(',').map(str::trim) {
+        let mut bindings = Vec::new();
+        for item in names.split(',').map(str::trim) {
+            let (name, alias) = item.split_once('=').map_or((item, item), |(n, a)| (n.trim(), a.trim()));
             let entry = format!("{host}/deskvm/v1/{alias}");
+            bindings.push(ResourceBinding { name: name.into(), destination: entry.clone() });
             if hosts.contains(&entry) || hosts.len() >= 32 {
                 return Err("Enter up to 32 distinct resource names.".into());
             }
             hosts.push(entry);
         }
-        let route = Outbound { hosts, proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
+        let route = Outbound { hosts, bindings, proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
         route.validate()?;
         self.outbound = Some(route);
         Ok(())
@@ -88,13 +91,39 @@ impl WorkspacePolicy {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ResourceBinding {
+    pub name: String,
+    pub destination: String,
+}
+
+fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Outbound {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<ResourceBinding>,
     pub hosts: Vec<String>,
     pub proxy: std::net::SocketAddr,
     #[serde(default)]
     pub trusted_ca: String,
 }
 impl Outbound {
+    pub(crate) fn binding_name(&self, destination: &str) -> Option<&str> {
+        self.bindings.iter().find(|b| b.destination == destination).map(|b| b.name.as_str())
+    }
+
+    pub(crate) fn resolve_resource(&self, name: &str) -> Result<&str, String> {
+        self.bindings.iter()
+            .find(|b| b.name == name && self.hosts.contains(&b.destination))
+            .map(|b| b.destination.as_str())
+            .ok_or_else(|| "This resource is outside the workspace profile.".into())
+    }
+
     /// Only a reviewed plain DNS grant covers more than one path.
     pub(crate) fn permits(&self, grant: &str, host: &str, path: &str) -> bool {
         self.hosts.iter().any(|entry| entry == grant)
@@ -118,14 +147,19 @@ impl Outbound {
                 };
                 !valid_host(host)
                     || self.hosts.iter().any(|other| other == host)
-                    || !path.strip_prefix("deskvm/v1/").is_some_and(|alias| {
-                        (1..=64).contains(&alias.len())
-                            && alias.as_bytes()[0].is_ascii_alphanumeric()
-                            && alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    })
+                    || !path.strip_prefix("deskvm/v1/").is_some_and(valid_name)
             })
         {
             return Err("Use up to 32 exact DNS names or HOST/deskvm/v1/NAME resources. Keep a resource host separate from whole-host access.".into());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        let mut targets = std::collections::BTreeSet::new();
+        for b in &self.bindings {
+            if !valid_name(&b.name) || !names.insert(&b.name) || !targets.insert(&b.destination)
+                || !b.destination.contains('/') || !self.hosts.contains(&b.destination)
+            {
+                return Err("Give each approved exact resource one distinct name (letters, numbers, hyphens and underscores, up to 64 characters).".into());
+            }
         }
         if !self.trusted_ca.is_empty()
             && (self.trusted_ca.len() > 16384
@@ -174,6 +208,7 @@ mod tests {
     fn exact_resource_is_bound_to_both_policy_and_grant() {
         let alias = "gw.example.org/deskvm/v1/packages";
         let mut r = Outbound {
+            bindings: vec![],
             hosts: vec![alias.into(), "gw.example.org/deskvm/v1/logs".into(), "example.net".into()],
             proxy: "127.0.0.1:8080".parse().unwrap(),
             trusted_ca: String::new(),

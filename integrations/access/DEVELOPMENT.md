@@ -1,6 +1,6 @@
 # Serve one development resource
 
-This optional open source reference service runs under the operator's account on a separate machine. A developer requests a fixed resource by name. The service checks the authenticated principal, resolves only the named record at request time and performs one configured HTTPS GET. The Mac receives the approved result. The service keeps provider authentication material. See the [workspace guide](../../docs/DEVELOPMENT.md) for the developer experience.
+This optional open source reference service runs under the operator's account on a separate machine. A developer requests a fixed resource by name. The service checks the authenticated principal, resolves only the configured records at request time and performs one configured HTTPS GET. The Mac receives the approved result. The service keeps provider authentication material. See the [workspace guide](../../docs/DEVELOPMENT.md) for the developer experience.
 
 ## Try a local fixture
 
@@ -13,7 +13,7 @@ The demo runs an in-process synthetic allowed read and a denied read, prints the
 
 ## Deploy a staging read
 
-1. Put `deskvm_access.py` and `deskvm_development.py` together in a trusted Python 3.11+ environment. Use a dedicated service account and a new absolute private root, mode `0700`. Keep this root separate from the independent health-check service and from the Mac. Provider files and alias definitions are regular service-owned files, mode `0600`. Configure a narrowly scoped staging record using the [Keeper or Bitwarden instructions](README.md#connect-an-approved-test-vault).
+1. Put `deskvm_access.py`, `deskvm_read_adapters.py` and `deskvm_development.py` together in a trusted Python 3.11+ environment. Use a dedicated service account and a new absolute private root, mode `0700`. Keep this root separate from the independent health-check service and from the Mac. Provider files and alias definitions are regular service-owned files, mode `0600`. Configure a narrowly scoped staging record using the [Keeper or Bitwarden instructions](README.md#connect-an-approved-test-vault).
 2. Create one JSON file per alias. For example, `ui-kit.json` below refers to an immutable package. Replace the illustrative digest with one obtained through an independent build or review process, choose a real staging endpoint, and replace `0` with an expiry in Unix seconds within the next 90 days. The example denies access as written.
 3. Run `python3 deskvm_development.py preflight /srv/deskvm-reads ui-kit alice` on the service. This checks the definition and required files without fetching a token. Use separate names for changed targets or digests and withdraw old definitions.
 4. Expose the WSGI callable only behind an independently authenticated HTTPS gateway. Example application module follows. Configure the server to populate `REMOTE_USER` from the authenticated principal, reject untrusted identity headers, prohibit shared caching and restrict access to the upstream process. Enforce request and response limits, concurrency, rate limits, hard timeouts and no request/response capture at that boundary.
@@ -22,13 +22,14 @@ The demo runs an in-process synthetic allowed read and a denied read, prints the
 
 ```json
 {
+  "version": 2,
   "actors": ["alice"],
   "expires_at": 0,
-  "provider": "keeper",
-  "record": "stagingRecord",
-  "kind": "jfrog",
-  "target": "https://packages.example.org/artifactory/ui/ui-kit-1.2.0.tgz",
-  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  "target": "https://packages.example.org/releases/ui-kit-1.2.0.tgz",
+  "headers": [
+    {"name": "Authorization", "style": "bearer", "source": "keeper", "record": "stagingRecord"}
+  ],
+  "output": {"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
 }
 ```
 
@@ -37,9 +38,30 @@ from deskvm_development import application
 app = application("/srv/deskvm-reads")
 ```
 
-## Read contracts
+## Change the source without changing the agent
 
-Every definition includes `actors`, `expires_at`, `provider`, `kind` and `target`. Choose an administrator-controlled, read-only endpoint with a literal HTTPS path. Use only non-sensitive static query parameters. Never embed a credential in a URL or policy. The client cannot choose the provider, record, headers, target, projection or HTTP method.
+In the workspace set `packages=ui-kit`. The agent asks for `packages`. The gateway alias `ui-kit` names the definition above. Its target, header format, record references and output stay on the service. For a metric, use a separate definition and replace `output` with `{"field":["status","readyReplicas"]}`.
+
+Use one to four distinct credential headers with `raw` or `bearer` values. Keep routing and transport headers out of the definition. Every source and record pair must be unique. By default the service registers `keeper` and `bitwarden`. Set `source` to `readonly` in the example to use this operator-supplied registry instead.
+
+```python
+from deskvm_development import application
+from deskvm_read_adapters import installed_sources
+
+adapters = installed_sources()
+sources = {"readonly": adapters["bitwarden"]}
+app = application("/srv/deskvm-reads", sources=sources)
+```
+
+To switch backends, register the replacement reader and check its record IDs. A reader is trusted service code with signature `reader(root, record) -> str`. Keep connector secrets on the service. Policy files contain no shell commands, imports or literal credentials. Supplying `sources` replaces the default registry. Register only trusted readers. The built-in CLI preflight covers default names. For a custom registry call `policy(Path("/srv/deskvm-reads"), "ui-kit", "alice", time.time(), sources)` from `deskvm_development` to validate the definition, then separately check connector configuration. Policy validation alone does not exercise the connector.
+
+## Upgrading from dev.33
+
+Deploy all three modules together. Keep existing unversioned definitions until their replacements are verified. The compatibility adapter translates the older forms below. For new reads use version 2 when the target accepts the header contract. Dedicated cluster trust settings remain available through the older cluster adapter.
+
+### Legacy read contracts
+
+Every unversioned definition includes `actors`, `expires_at`, `provider`, `kind` and `target`. Choose an administrator-controlled, read-only endpoint with a literal HTTPS path. Use only non-sensitive static query parameters. Never embed a credential in a URL or policy. The client cannot choose the provider, record, headers, target, projection or HTTP method.
 
 | Kind | Authentication on the service | Allowed output |
 | --- | --- | --- |

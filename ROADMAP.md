@@ -10,7 +10,7 @@ DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs
 
 The [local development flow](docs/DEVELOPMENT.md) covers one feature across several reviewed commits, approval of an exact HTTPS resource, and optional operator-run reads. Each new resource is requested at the step that needs it. Keep regular publishing in CI/CD.
 
-The next local milestone is a complete dependency install against a controlled test registry with per-package limits and audit evidence. Validate compatibility, interrupted requests, retention and cold setups before enabling a team pilot. Keep broad CLI authentication, production changes and organizational distribution outside this preview. [Organization design](docs/CLOUD-DESIGN.md)
+Profiles now give resources stable names. The next local milestone is to reproduce a team's environment from reviewed configuration, including tool versions, how tools authenticate and when access ends. Test the same feature across two registry setups with a complete dependency install, interrupted requests, cache inspection and revocation. Keep vendor choices in the environment and its adapters. Production changes and organizational distribution remain outside this preview. [Organization design](docs/CLOUD-DESIGN.md)
 
 ## What the others do, and what we take
 

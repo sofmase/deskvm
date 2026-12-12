@@ -1,6 +1,6 @@
 {
   "name": "deskvm",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "mcpServers": "./.mcp.json",
   "description": "Run Linux commands and follow workspace handoffs on an Apple silicon Mac.",
   "hooks": "./codex/hooks.json",

@@ -11,52 +11,69 @@ from pathlib import Path
 import re
 import ssl
 import stat
-import subprocess
 import tempfile
 import time
 from urllib.parse import urlsplit
 
-from deskvm_access import (PIN, check, decode, ident, private_file, provider_files,
-                           resolve, unique_pairs, valid_record)
+from deskvm_access import PIN, check, decode, ident, private_file, resolve, unique_pairs, valid_record
+from deskvm_read_adapters import check_source, compatibility_sources, installed_sources, legacy
 
 PREFIX = "/deskvm/v1/"
 LIMIT = 4 * 1024 * 1024
 FIXTURE = b"DeskVM development fixture\n"
 
 
-def policy(root, alias, actor, now):
+def validate_headers(items, sources, old):
+    check(isinstance(items, list) and 1 <= len(items) <= 4)
+    names = set()
+    refs = set()
+    for item in items:
+        check(isinstance(item, dict) and set(item) == {"name", "style", "source", "record"})
+        name = item["name"]
+        check(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,63}", name))
+        key = name.lower()
+        # Credential headers cannot change routing, request framing, proxy
+        # identity, cookies, response representation or HTTP methods.
+        check(key not in {"host", "content-length", "connection", "te", "transfer-encoding",
+                          "expect", "upgrade", "trailer", "cookie", "forwarded", "via", "range",
+                          "user-agent", "accept", "referer", "origin", "keep-alive", "authorization-info"})
+        check(not key.startswith(("proxy-", "content-", "accept-", "x-forwarded-", "x-http-",
+                                  "x-original-", "x-rewrite-", "sec-", "if-")))
+        check(key not in names and item["style"] in {"raw", "bearer"})
+        names.add(key)
+        source, record = item["source"], item["record"]
+        if old and source in ("_cluster", "fixture"):
+            continue
+        check(ident(source) and source in sources and callable(sources[source]))
+        check(valid_record(record) and (source, record) not in refs)
+        refs.add((source, record))
+
+
+def policy(root, alias, actor, now, sources=None):
     check(ident(alias) and ident(actor) and root.is_absolute())
     info = root.lstat()
     check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077)
-    p = decode(private_file(root / (alias + ".json")).read_bytes())
-    base = {"actors", "expires_at", "provider", "kind", "target"}
-    kind = p["kind"]
-    check(kind in {"gitlab", "jfrog", "bearer", "datadog", "eks", "fixture"})
-    if kind in ("gitlab", "jfrog", "fixture"):
-        base.add("sha256")
-        check(PIN.fullmatch(p["sha256"]))
+    raw = decode(private_file(root / (alias + ".json")).read_bytes())
+    check(isinstance(raw, dict))
+    old = "version" not in raw
+    p = legacy(raw) if old else raw
+    if not old:
+        check(type(p["version"]) is int and p["version"] == 2)
+        check(set(p) == {"version", "actors", "expires_at", "target", "headers", "output"})
+    validate_headers(p["headers"], installed_sources() if sources is None else sources, old)
+    output = p["output"]
+    check(isinstance(output, dict))
+    if set(output) == {"sha256"}:
+        check(PIN.fullmatch(output["sha256"]))
     else:
-        base.add("field")
-        check(isinstance(p["field"], list) and 1 <= len(p["field"]) <= 8 and
-              all(ident(part) or (type(part) is int and 0 <= part < 1024) for part in p["field"]))
-    if kind == "eks":
-        base.update(["cluster", "profile"])
-        check(p["provider"] == "aws" and ident(p["profile"]) and ident(p["cluster"]))
-    else:
-        base.add("record")
-        if kind == "datadog":
-            base.add("application_record")
-            check(p["application_record"] != p["record"])
-        for name in base & {"record", "application_record"}:
-            check(valid_record(p[name]) if p["provider"] == "keeper" else ident(p[name]))
-        check(p["provider"] in (("fixture",) if kind == "fixture" else ("bitwarden", "keeper")))
-    check(set(p) == base)
+        check(set(output) == {"field"})
+        parts = output["field"]
+        check(isinstance(parts, list) and 1 <= len(parts) <= 8 and
+              all(ident(part) or (type(part) is int and 0 <= part < 1024) for part in parts))
     check(type(p["expires_at"]) is int and now < p["expires_at"] <= now + 90 * 86400)
     check(isinstance(p["actors"], list) and 1 <= len(p["actors"]) <= 100 and
           all(ident(a) for a in p["actors"]) and actor in p["actors"])
-    if kind == "fixture":
-        check(p["target"] == "fixture://sample")
-    else:
+    if not (old and raw.get("provider") == "fixture"):
         # No userinfo, redirects, fragments or client-selected path/query parameters.
         check(re.fullmatch(r"https://[a-z0-9.-]{1,253}/[A-Za-z0-9_./-]{1,1024}"
                            r"(?:\?[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+(?:&[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+)*)?",
@@ -68,36 +85,23 @@ def policy(root, alias, actor, now):
     return p
 
 
-def headers(root, p, lookup):
-    def secret(key):
-        value = lookup(root, {"provider": p["provider"], "record": p[key]})
+def headers(root, p, sources):
+    result = {}
+    for binding in p["headers"]:
+        value = sources[binding["source"]](root, binding["record"])
         check(isinstance(value, str) and re.fullmatch(r"[!-~]{1,8192}", value))
-        return value
-
-    if p["kind"] == "eks":
-        raw = subprocess.run([str(private_file(root / "aws", executable=True)),
-                              "eks", "get-token", "--profile", p["profile"],
-                              "--cluster-name", p["cluster"], "--output", "json"],
-                             capture_output=True, check=True, timeout=10, stdin=subprocess.DEVNULL,
-                             env={"HOME": str(root), "AWS_PAGER": "", "AWS_CLI_AUTO_PROMPT": "off"}).stdout
-        token = decode(raw)["status"]["token"]
-        check(re.fullmatch(r"k8s-aws-v1\.[A-Za-z0-9_-]{1,8192}", token))
-        return {"Authorization": "Bearer " + token}
-    value = secret("record")
-    if p["kind"] == "gitlab":
-        return {"PRIVATE-TOKEN": value}
-    if p["kind"] == "datadog":
-        return {"DD-API-KEY": value, "DD-APPLICATION-KEY": secret("application_record")}
-    return {"Authorization": "Bearer " + value}
+        prefix = "Bearer " if binding["style"] == "bearer" else ""
+        result[binding["name"]] = prefix + value
+    return result
 
 
 def transfer(root, p, auth):
-    if p["kind"] == "fixture":
+    if p["target"] == "fixture://sample":
         return FIXTURE
     url = urlsplit(p["target"])
     context = ssl.create_default_context()
-    if p["kind"] == "eks":
-        context = ssl.create_default_context(cafile=str(private_file(root / (p["cluster"] + ".ca.pem"))))
+    if "ca" in p:
+        context = ssl.create_default_context(cafile=str(private_file(root / (p["ca"] + ".ca.pem"))))
     conn = http.client.HTTPSConnection(url.hostname, timeout=8, context=context)
     try:
         path = url.path + ("?" + url.query if url.query else "")
@@ -122,9 +126,13 @@ def project(p, data):
     return json.dumps({"value": value}, allow_nan=False).encode()
 
 
-def application(root, *, lookup=resolve, get=transfer, clock=time.time):
+def application(root, *, lookup=resolve, get=transfer, clock=time.time, sources=None):
     """No HTTP server or header-based authentication. Deny anonymous requests."""
     root = Path(root)
+    registry = installed_sources(lookup) if sources is None else dict(sources)
+    check("fixture" not in registry and all(ident(k) and callable(v) for k, v in registry.items()))
+    # Internal compatibility names are excluded from the v2 policy registry.
+    readers = {**registry, **compatibility_sources(lookup)}
 
     def serve(env, start_response):
         actor, alias, outcome = env.get("REMOTE_USER"), "", "denied"
@@ -133,11 +141,11 @@ def application(root, *, lookup=resolve, get=transfer, clock=time.time):
             check(path.startswith(PREFIX) and env["REQUEST_METHOD"] == "GET" and not env.get("QUERY_STRING"))
             check(env.get("CONTENT_LENGTH", "") in ("", "0") and not env.get("HTTP_TRANSFER_ENCODING"))
             alias = path[len(PREFIX):]
-            p = policy(root, alias, actor, clock())
-            auth = headers(root, p, lookup)
-            check(policy(root, alias, actor, clock()) == p)
-            result = project(p, get(root, p, auth))
-            check(policy(root, alias, actor, clock()) == p)
+            p = policy(root, alias, actor, clock(), registry)
+            auth = headers(root, p, readers)
+            check(policy(root, alias, actor, clock(), registry) == p)
+            result = project(p["output"], get(root, p, auth))
+            check(policy(root, alias, actor, clock(), registry) == p)
             outcome = "served"
         except Exception:
             # Do not include provider exceptions, upstream bodies, paths or request headers.
@@ -189,11 +197,8 @@ def main():
             print((root / "reads.jsonl").read_text().strip())
         return
     p = policy(args.root, args.resource, args.actor, time.time())
-    if p["kind"] == "eks":
-        private_file(args.root / "aws", executable=True)
-        private_file(args.root / (p["cluster"] + ".ca.pem"))
-    else:
-        provider_files(args.root, p["provider"])
+    for item in p["headers"]:
+        check_source(args.root, item["source"], item["record"])
     print("Policy and provider files checked. No lookup or upstream request made.")
 
 
