@@ -217,6 +217,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Gotchas (learned the hard way)
 
+- Schedule AppKit consent via a run loop selector. A modal alert inside the main dispatch queue can prevent control socket events during approval. A missing local activation must fail the individual invocation, since an error escaping begin_tool can terminate the worker. In registry fixtures, hash and serve the same archive bytes to avoid different gzip timestamps.
+
 - For Direct, test the explicit recipient header, an authenticated operator fixture and a real tool. A successful mediated read alone exercises none of the Direct delivery path. Keep placeholders and proxy substitution out of shipped claims until NET-02.
 - Workspace labels can come from user data. Inspect a fresh empty state and populated state separately. Never rename a saved profile to remove an example from product copy.
 
@@ -515,6 +517,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
+- `done (2026-12-12)` OPS-02, OPS-03, OPS-04, DIR-04, DIR-06, DIR-07 and MAINT-01. Local Direct for one lease and network module refresh. Physical, staging and live overlay verification remain open.
+
 - `done (2026-12-12)` OPS-01, DIR-05. Tested with synthetic inputs only. Run a paired multi-project workflow using separate on-demand resources. Make Direct setup usable without JSON.
 
 - `done (2026-12-12)` UX-05, UX-06, UX-07 and PM-02. Physical review remains with UX-02 and UX-04. One Workspaces surface, stale navigation guards, release evidence on the board and native checks at two sizes.
@@ -799,6 +803,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-12 · Codex · `6479a99` · MAINT-01. Rebuilt the macOS ARM64 helper with updated Go modules. Checked module selection, build and Go tests. No live overlay session. No interface change.
+- 2026-12-12 · Codex · `0b5e02e` on `4c0e31c` · OPS-02/03/04, DIR-04/06/07. Local Direct uses a dedicated vault guest and a single live controller. Added owner setup, command review, disconnect, optional guest references and paired status. Updated both skill copies, plugin guidance, interfaces and docs. Checked 119 Rust tests, native pairing, both plugin hosts, synthetic guest issuer and personal terminal, two Debian guests and paired MCP Yarn with an authenticated local registry fixture. No live provider, manual handback or production assurance. Release under standing owner authorization.
 
 - 2026-12-12 · Codex · `326118c` · DIR-05. The native Direct form supports a file path variable and guest executable digests without editing JSON. Final review shows workspace-wide executable pins, including those from Direct. Reuses the existing CLI, owner API, policy validation and MCP execution. Updated the interface catalog, docs, mirrored skills and the fixed notice shared by the Codex hook and Claude mod. Signed AppKit tests covered temporary file and variable modes, switching back, invalid path variable, bad digest, review and cancellation with no grant. Captured synthetic forms in an isolated copy. The real binary imports used CLI, not the physical Mac file picker. 117 Rust, Go, 32 service, 18 vault, 4 board and 10 plugin checks with hosts passed.
 - 2026-12-12 · Codex · `15aa462` on `ce53f75` · OPS-01. Added `tools/test_development_direct.py`, combining two Git roots, a frozen lockfile, real Yarn Classic and Node in Debian, edits through paired MCP, ordinary tests and a second API requiring a separate owner decision. Verified no second credential fetch on denial or replay, source files unchanged and session removal. Python 3.13 rejected the first synthetic certificate. Added issuer and key-usage extensions to the fixture and kept TLS verification enabled. No production identity, provider vault, paid inference, manual handoff or system installation. Local operator setup remains OPS-02.
