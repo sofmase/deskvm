@@ -1,14 +1,19 @@
 # DeskVM delivery board
 
-Source snapshot · 2026-12-12 · dev.41 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.40). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
+Source snapshot · 2026-12-12 · dev.42 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.41). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
 
 ## Requests
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| UX-08 | Checked | Mac | Start with a task, resume or answer a request | Distinguish a separate sign-in, a shell and a coding task. Return to one list with a clear next action. | fb37a52 · tools/test_library_navigation.py and tools/test_agent_library.py · native home, stale rows, scoped links, Quick Launch and VM controls. Isolated window checks covered the three task rows and keyboard. |
-| UX-09 | Checked | Mac | Guide project and secret access decisions | Explain agent setup, what the copy contains, what will see a credential, when approval applies and how to stop. | fb37a52 · tools/test_native_pairing.py · chat prompts, project review, advanced limits and tool access with synthetic credentials. Human comprehension and live providers remain open. |
-| REL-06 | Active | Release | Publish dev.41 | Verify main, tag and all four downloads. | Package the reviewed changes. |
+| UX-10 | Checked | Mac | Stable sidebar selection | Keep icon and title positions fixed across selection, focus and keyboard navigation. | ebd4c29 · src/library.rs · AppKit selection and keyboard checks at 920 × 560 and 1120 × 720. |
+| BOOT-01 | Checked | Core | Prepare clean disks once for fast new apps | Reuse verified, separate clean bases. Boot with fresh identity and independent writes. | 2dd7609 · tools/test_prepared_apps.py · concurrent starts, tamper refusal and unique disks. Isolated new Firefox, terminal and Quick Launch windows verified. |
+| NET-04 | Review | Product | Find outbound policy per workspace | Map discoverability and enforcement for each kind of workspace, then scope missing controls. | Follow UX-10 and BOOT-01. |
+| VAULT-02 | Review | Product | Simplify password manager sign-in | Check supported interactive alternatives and current client requirements for both providers. | Follow UX-10 and BOOT-01. |
+| REL-07 | Active | Release | Publish dev.42 | Check tag, main, application and plugin downloads. | Verify isolated builds. |
+| UX-08 | Released | Mac | Start with a task, resume or answer a request | Distinguish a separate sign-in, a shell and a coding task. Return to one list with a clear next action. | dev.41 · 7020a1f · fb37a52 · tools/test_library_navigation.py and tools/test_agent_library.py · native home, stale rows, scoped links, Quick Launch and VM controls. Isolated window checks covered the three task rows and keyboard. |
+| UX-09 | Released | Mac | Guide project and secret access decisions | Explain agent setup, what the copy contains, what will see a credential, when approval applies and how to stop. | dev.41 · 7020a1f · fb37a52 · tools/test_native_pairing.py · chat prompts, project review, advanced limits and tool access with synthetic credentials. Human comprehension and live providers remain open. |
+| REL-06 | Released | Release | Publish dev.41 | Verify main, tag and all four downloads. | dev.41 · 7020a1f · All four downloaded assets matched. |
 | PM-01 | Released | Core | Keep incoming requests visible | Each item has an owner, a check and a next step. Interrupted work stays visible. | dev.36 · tools/work_board.py validates IDs and status at build. AGENTS.md requires capture before switching. |
 | UX-01 | Released | Mac | Simplify Workspaces | Generic empty state, compact populated list, quick creation, explicit access decisions. | dev.36 · Native AppKit snapshots and control trees in a private test copy. src/library/personal_hub.rs. Physical review tracked by UX-02. |
 | UX-07 | Released | Mac | Make Workspaces a single product surface | One destination, creation flow and list for every workspace. Show activity, permissions and connections in context. Keep the setup and VM controls available. | dev.37 · ce53f75 · tools/test_agent_library.py and tools/test_library_navigation.py · single menu entry, neutral status filters, direct Activity and sidebar Connections. In an isolated AppKit copy, cancelling Agent project left no connection or run. |

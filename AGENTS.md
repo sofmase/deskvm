@@ -120,6 +120,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
 ### Owner decisions
+- **Startup and navigation** (2026-12-12). Prepare a clean base once for independent fast environments, including dedicated browsers. Keep sidebar labels in place on selection. Review outbound policy and interactive vault login after this work.
 - **Start with the person** (2026-12-12). “תחשוב על ה user journeys מעיניים של משתמש אנושי”. Explain what the person can do, what changes and where they resume across the product.
 - **Workspace UX and tracking** (2026-12-12). Keep the product generic. Move explanations out of default screens, preserve Quick Launch, advanced options and explicit security decisions. Track every change of scope with visible acceptance evidence.
 - **Secrets** (2026-12-12). Implement Direct now. Design the Brokered proxy separately. Environment setup selects the source, when and how to deliver, and whether to ask. Ordinary tool users should never select individual package files.
@@ -217,6 +218,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- The AppKit bordered state changes sidebar cell insets. Keep a stationary borderless button and place the highlight behind the selected row. Separate fresh disk creation time from the first observed window. The former can be below 100 ms while the latter still includes boot, desktop startup and application work.
 
 - Keep the project review alert's Cancel and Grant access responses distinct from inline controls. Use separate response codes from 1002 for auxiliary actions, and only route a sender belonging to the current modal. Exercise cancel, selection and changes to files before accepting an access UI change.
 
@@ -522,6 +525,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `done (2026-12-12)` BOOT-01 and UX-10. Reuse clean prepared disks and keep navigation fixed. Follow with NET-04 and VAULT-02.
 - `done (2026-12-12)` Task-first Library, access and agent journeys.
 - `done (2026-12-12)` Local Brokered reads, owner history, setup reuse and vault status checks (NET-02/03, AUD-01, SET-01 and OPS-05). No hosted service.
 
@@ -811,6 +815,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12 · dev.42 candidate · ebd4c29 and 2dd7609**. UX-10 and BOOT-01. Stable selection background, reusable clean desktop and offline Firefox preparation on APFS. Personal apps and Quick Launch share verified publication and clone primitives with Light while preserving separate disks, runtime, identity and authority. The internal worker selects a fixed recipe only. Public CLI, owner API, MCP, hook and mod actions are unchanged. Both host plugins use the updated skill.
+  - Verified isolated AppKit navigation at both sizes, both keyboard shortcuts, the two-tier offline cold build, overlapping cold requests, independent writes and refusal after corruption. A warm create including shortcut took 66 ms in one run. Two dedicated Firefox windows appeared about 8–10 s after opening on this Mac. A terminal and general Quick Launch Firefox opened too. 123 release Rust tests and interface validation passed. No production login, existing user VMs or physical walkthrough. Follow up on NET-04 and VAULT-02.
 
 - **2026-12-12 · dev.41 test follow-up on d3928b6**. The last paired-client check expected obsolete Activity copy in the external connection dialog. Match Agent projects in the assertion and navigation test report, then repeat the native flow including same-name revocation on the release candidate. Product and plugin sources are unchanged.
 
