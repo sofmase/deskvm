@@ -8,7 +8,7 @@ Give a browser or terminal its own Linux VM, Dock identity and local disk. Keep 
 
 1. In **Quick Launch**, choose **New Dedicated Browser…**.
 2. Choose a name. Enter the approved hostname without a scheme or path, or leave it blank to start on a blank page. Choose **Create & Open**.
-3. DeskVM creates a Debian VM and prepares Firefox. The first launch needs an image and package download. Drag the shortcut Finder reveals to the Dock if you want to keep it there.
+3. DeskVM prepares a [clean browser base](PREPARED-APPS.md) once with the desktop image and bundled Firefox packages. Each new browser boots its own copy. Drag the shortcut Finder reveals to the Dock if you want to keep it there.
 4. Sign in inside the VM. Use Command-Tab to switch to your everyday browser. Reopening the shortcut brings an existing window forward when possible.
 
 **Skip Open** lets setup finish without opening the browser. The VM survives closing the window. Use the website’s sign-out controls to end its session. The shortcut always refers to the original machine. The starting hostname is a convenience. It does not restrict navigation.

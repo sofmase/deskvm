@@ -227,6 +227,24 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
         return Ok(false);
     }
     let cfg = Config::load(vm)?;
+    // On a new verified app fork there is no restored window to replay
+    // and no package to install. Use the validated shortcut target, not
+    // the contents of the first-open marker, to select the command.
+    let first = cfg.dir.join(".first-app");
+    if cfg.personal.as_ref().is_some_and(|t| !t.is_vault() && t.id()==p.app.id)
+        && std::fs::read_to_string(&first).ok().as_deref()==Some(p.app.id.as_str())
+        && p.started.elapsed() < Duration::from_secs(20)
+    {
+        if !ready_for_quick_launch(vm) { return Ok(false); }
+        if !vm_apps_mode(vm) {set_mode_inner(vm,true,m.mtm(),false);}
+        let command = personal::launch_command(vm, &p.app.id, &p.app.command);
+        let result = super::super::launch(vm, &command);
+        if !result.starts_with("launched") { return Err(result); }
+        let _ = std::fs::remove_file(first);
+        status_panel::expect_window(vm, &p.app.title);
+        p.sent = Some(Instant::now());
+        return Ok(false);
+    }
     let quick = debian::App::parse(&p.app.id).filter(|a| a.command().is_some() && cfg.distro == "debian");
     if ready_for_quick_launch(vm) || (quick.is_none() && connected(vm)) {
         // After resume or switching modes KWin first replays already-open windows.

@@ -56,6 +56,8 @@ When the owner needs a result, keep the run available for review and export. Rel
 
 ## Find a workspace
 
+New dedicated apps fork a clean Debian disk on APFS. In a packaged build, the first dedicated Firefox setup prepares a reusable base offline after the desktop image is available. Allow the initial build to finish. A clean fork boots a fresh kernel and receives its own identity. Use the existing shortcut for the same sign-in. Never clone a signed-in disk to prepare another app. Quick Launch can reuse an existing general VM and is unsuitable for requesting a separate login.
+
 Start with the person’s task. For a personal app choose **Open a separate browser** or **Work in a Linux terminal**. For a first agent task choose **Work with a coding agent → Try a prompt…**. Installation is a separate owner decision. For recurring access use **Agent projects → Add project…**, review **Summary**, **Files** and **Full details**, and leave the grant to the owner. The regular chat plugin does not automatically acquire this project. Use **Connection settings…** for the paired MCP client. For a new vault-backed project the owner can start from **Vaults → In a new agent project**. For a running task use **Vaults → Existing tasks → Review task**. Never request raw credentials.
 
 The Mac owner can open **Workspaces** for one list of dedicated apps and agent runs. **Needs attention → Review** preserves ownership. **Agent activity** holds live work and history. **Agent projects** manages recurring access. For a handoff, give the exact returned activity link. Never substitute a name or navigate the owner's list to find a different run. Wait for the matching decision and fresh lease. A shared screen grants no additional access.

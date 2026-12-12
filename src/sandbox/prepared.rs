@@ -1,5 +1,6 @@
 //! Sealed offline command and browser images; no tenant state enters this cache.
 use super::*;
+pub(crate) mod desktop;
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
@@ -294,12 +295,23 @@ fn build(
         DISK_BYTES,
         image_sha,
     )?;
+    boot_and_seal(stage, recipe, policy, |mac, nonce| {
+        builder_seed(stage, mac, recipe, nonce, policy.browser)
+    })
+}
+
+fn boot_and_seal(
+    stage: &Path,
+    recipe: &str,
+    policy: &WorkspacePolicy,
+    seed: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
     create_platform_identity(stage)?;
     let mac = random_mac();
     let mut nonce = [0u8; 32];
     getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
     let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    builder_seed(stage, &mac, recipe, &nonce, policy.browser)?;
+    seed(&mac, &nonce)?;
     // The sealed base never sees project data or the separately verified browser pack.
     let mut builder = policy.clone();
     builder.browser = false;
@@ -347,7 +359,15 @@ fn build(
     open_regular(&stage.join("seal.log"), 16384)?
         .read_to_string(&mut receipt)
         .map_err(|e| e.to_string())?;
+    if let Some(phase) = receipt.lines().find_map(|s|s.strip_prefix("DESKVM-BUILD-FAILED "))
+        .filter(|s| matches!(*s, "media"|"install"|"clean")) {
+        return Err(format!("Offline app preparation failed during {phase}. No disk was published."));
+    }
     confirm_seal(&receipt, recipe, &nonce)?;
+    publish_receipt(stage, recipe)
+}
+
+fn publish_receipt(stage: &Path, recipe: &str) -> Result<(), String> {
     fs::set_permissions(stage.join("disk"), fs::Permissions::from_mode(0o400))
         .map_err(|e| e.to_string())?;
     let mut disk = open_regular(&stage.join("disk"), DISK_BYTES)?;
@@ -405,7 +425,22 @@ pub(super) fn create(
     } else {
         ".cache/prepared-command-v1"
     });
-    private_dir(&cache)?;
+    let recipe = recipe(image_sha, policy.browser);
+    with_cache(&cache, &recipe, |stage| build(stage, image, image_sha, &recipe, policy),
+        |current| clone_verified(current, &recipe, destination))?;
+    Ok(recipe)
+}
+
+// Called by short-lived workers. The lock spans construction, publication
+// and (for agent workers) cloning. A failed VZ transition keeps the lock
+// until the worker exits.
+fn with_cache(
+    cache: &Path,
+    recipe: &str,
+    build_once: impl FnOnce(&Path) -> Result<(), String>,
+    consume: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    private_dir(cache)?;
     sync_dir(cache.parent().ok_or("Missing cache parent")?)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -432,8 +467,7 @@ pub(super) fn create(
     // Any failure retains the cache exclusion until this CLI/worker exits. A
     // surviving VZ transition must not race a replacement builder's cleanup.
     let lock = std::mem::ManuallyDrop::new(lock);
-    let recipe = recipe(image_sha, policy.browser);
-    let current = cache.join(&recipe);
+    let current = cache.join(recipe);
     if !current.exists() {
         // No cache artifact is a live VM disk: all workspaces own independent clones.
         // The stable lock excludes both builders and cloning from old recipes.
@@ -468,7 +502,7 @@ pub(super) fn create(
             "build-{:016x}",
             getrandom::u64().map_err(|e| e.to_string())?
         ));
-        build(&stage, image, image_sha, &recipe, policy)?;
+        build_once(&stage)?;
         if INTERRUPTED.load(Ordering::Acquire) {
             return Err("Prepared OS publication canceled.".into());
         }
@@ -482,9 +516,9 @@ pub(super) fn create(
     if INTERRUPTED.load(Ordering::Acquire) {
         return Err("Prepared OS launch canceled.".into());
     }
-    clone_verified(&current, &recipe, destination)?;
+    consume(&current)?;
     drop(std::mem::ManuallyDrop::into_inner(lock));
-    Ok(recipe)
+    Ok(())
 }
 
 #[cfg(test)]

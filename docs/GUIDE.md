@@ -85,8 +85,7 @@ Use 4 CPUs and 6 GB of RAM when running Firefox with the full Plasma desktop.
 
 The desktop image includes SSH, deskvm-coherence, and Craterline's dependencies. DeskVM
 installs the current Craterline from its app bundle as soon as it reaches the guest over SSH.
-Firefox ESR and Dolphin come from Debian's
-package repositories. Google Chrome Stable comes from Google's signed ARM64 repository and is
+The packaged app prepares Firefox ESR offline for fresh browser VMs. Existing VMs and lean builds can install Firefox through Debian, as they do for Dolphin. Google Chrome Stable comes from Google's signed ARM64 repository and is
 installed on first selection. Chrome Quick Launch uses a persistent DeskVM profile and an
 automatically unlocked, encrypted keyring. Google's terms appear when that profile first opens.
 An existing Chrome profile is available from the guest's application launcher. The VM's Chrome
@@ -94,7 +93,7 @@ keyring key lives on the Mac outside the guest disk and accompanies VM clones an
 You can install additional Debian software with APT from the terminal.
 DeskVM caches `deskvm-debian13-desktop-v2-arm64.qcow2` in the VM root's `.cache`.
 Each VM gets its own cloud-init identity, user, and SSH keys.
-DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
+Dedicated apps and fresh Quick Launch VMs use [prepared app disks](PREPARED-APPS.md) on APFS. For ordinary Debian VM creation, DeskVM unpacks the Debian image into `.cache/template-disks-v1` on first use and clones that
 disk for each new VM. On APFS, the clones share blocks until the VM writes to them. Replacing
 the template refreshes the cache. Each existing VM keeps its own disk.
 

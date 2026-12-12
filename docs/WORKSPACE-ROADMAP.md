@@ -6,6 +6,8 @@
 
 **Current delivery**
 
+**Clean starts.** [Prepared app disks](PREPARED-APPS.md) separate the one-time setup from each new VM. Track time to create and time to a usable window independently.
+
 **One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Agent activity** for run history or **Agent projects** to review access. See [the Mac guide](GUIDE.md).
 
 See the [delivery board](../WORK.md) for scope and acceptance. The owner can [connect a local vault](LOCAL-VAULT.md) to one live run with a new choice or a confirmed saved selection. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered reads](BROKERED.md) let the vault authenticate each HTTPS GET to one trusted service. The command receives a placeholder. [Share and compare setups](PORTABLE-SETUPS.md) locally. Owners can review per-run access history. Managed assignment remains deferred.

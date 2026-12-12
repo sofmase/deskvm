@@ -792,10 +792,10 @@ fn guest_password_hash_uses_linux_compatible_salt() {
 }
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
-    create_with_template(name, cpus, memory_gib, disk_gib, desktop, distro, None)
+    create_with_template(name, cpus, memory_gib, disk_gib, desktop, distro, None, None)
 }
 
-fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str, template: Option<&personal::Template>) -> Result<(), String> {
+fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str, template: Option<&personal::Template>, quick: Option<debian::App>) -> Result<(), String> {
     let is_omarchy = distro.eq_ignore_ascii_case("omarchy");
     let distro = if is_omarchy {
         "omarchy"
@@ -835,14 +835,26 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
             omarchy::create(&disk, disk_gib, |message| set_progress(name, message))?;
         } else if distro == "debian" {
             let img = base_image(name, distro)?;
-            if let Some(t) = template {
-                set_progress(name, "verifying the workspace image");
-                t.verify_image(&img)?;
+            if quick.is_some() || template.is_some_and(|t| !t.is_vault()) {
+                let browser = template.is_some_and(personal::Template::is_browser)
+                    || matches!(quick, Some(debian::App::Firefox));
+                let firefox_ready = sandbox::prepared::desktop::fork(&img, &disk, disk_gib << 30, browser,
+                    |message| set_progress(name, message))?;
+                if let Some(t) = template && (!browser || firefox_ready) {
+                    std::fs::write(dir.join(".first-app"), t.id()).map_err(|e|e.to_string())?;
+                }
+            } else {
+                if let Some(t) = template {
+                    set_progress(name, "verifying the workspace image");
+                    t.verify_image(&img)?;
+                }
+                set_progress(name, "preparing the template disk");
+                let cache = vms_root().join(".cache/template-disks-v1");
+                template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
+            }
+            if template.is_some() {
                 std::fs::write(dir.join(".personal-v1"), b"1\n").map_err(|e| e.to_string())?;
             }
-            set_progress(name, "preparing the template disk");
-            let cache = vms_root().join(".cache/template-disks-v1");
-            template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
         } else {
             let img = base_image(name, distro)?;
             set_progress(name, "unpacking the disk image");
@@ -2431,6 +2443,13 @@ fn flag(args: &[String], name: &str, default: u64) -> u64 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [op, kind] = args.as_slice() && op == "__prepare-app-base" {
+        if let Err(error) = sandbox::prepared::desktop::worker(kind) {
+            eprintln!("{error}");
+            exit(1);
+        }
+        return;
+    }
     if apps::mac_apps::run_bundle(&args) {
         return;
     }

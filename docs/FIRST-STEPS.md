@@ -4,7 +4,7 @@ Open **Workspaces**. The first time, choose a task. When something is already th
 
 ## I need a second browser
 
-Choose **Open a separate browser**. Name it for the work you do there. Optionally enter a site such as `example.org`. Sign in inside that window. Drag its Mac shortcut to your Dock for next time.
+Choose **Open a separate browser**. Name it for the work you do there. Optionally enter a site such as `example.org`. First use prepares a [clean base](PREPARED-APPS.md). Each new browser boots its own copy. Sign in inside that window. Drag its Mac shortcut to your Dock for next time.
 
 The browser keeps its own cookies and downloads on a separate VM disk. Your website determines the account's privileges. Closing a window can leave you signed in. Sign out at the site to end that session. [How personal workspaces work](PERSONAL-WORKSPACES.md)
 

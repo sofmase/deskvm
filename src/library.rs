@@ -2914,7 +2914,7 @@ impl Manager {
             self.rebuild();
             let name = vm.clone();
             std::thread::spawn(move || {
-                let result = create_vm(&name, cpus, memory, disk, "kde", "debian");
+                let result = create_with_template(&name, cpus, memory, disk, "kde", "debian", None, Some(app));
                 DispatchQueue::main().exec_async(move || MANAGER.with(|m| {
                     if let Some(m) = m.get() {
                         m.rebuild();

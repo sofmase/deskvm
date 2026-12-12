@@ -5,7 +5,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 const PACK: &str = "deskvm-workspace-browser-v1.tar";
 const PACK_BYTES: u64 = 77_967_360;
 const LEGACY_SHA256: &str = "132be15a1e69f98add47e44a66726664219d3c89b87118e1ae055c97aa3cf6e7";
-const CURRENT_SHA256: &str = "4cdf14bea9d81bf6c0037675bd9d8adeabdb19b110f839b212909960479df4e8";
+pub(super) const CURRENT_SHA256: &str = "4cdf14bea9d81bf6c0037675bd9d8adeabdb19b110f839b212909960479df4e8";
 
 fn pack_path() -> PathBuf {
     vms_root().join(".cache").join(PACK)
@@ -21,7 +21,7 @@ fn inspect(path: &Path) -> Result<String, String> {
     template_disk::sha256(&mut src)
 }
 
-fn checked_copy(src: &Path, dst: &Path) -> Result<String, String> {
+pub(super) fn checked_copy(src: &Path, dst: &Path) -> Result<String, String> {
     let input = File::open(src).map_err(|_| "Install the matching Firefox runtime with deskvm workspace install-browser-runtime FILE.".to_string())?;
     let info = input.metadata().map_err(|e| e.to_string())?;
     if !info.is_file() || info.len() != PACK_BYTES {

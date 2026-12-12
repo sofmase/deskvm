@@ -102,6 +102,7 @@ impl Template {
             ..Self::browser(label, None)
         }
     }
+    pub(crate) fn is_browser(&self) -> bool { matches!(self.app, App::Browser) }
     pub(crate) fn is_vault(&self) -> bool {
         self.app == App::Vault
     }
@@ -391,6 +392,7 @@ fn create_app(name: &str, t: &Template) -> Result<PathBuf, String> {
         "kde",
         "debian",
         Some(t),
+        None,
     )?;
     shortcut(name, t)
 }

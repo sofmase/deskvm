@@ -5,7 +5,14 @@ desktop_user=${2:-}
 
 case "${1:-}" in
     desktop) packages= ;;
-    firefox) packages='firefox-esr fonts-noto-color-emoji' ;;
+    firefox)
+        packages=firefox-esr
+        # A prepared desktop already includes the browser. Supplemental
+        # fonts must not force a package download before the first window.
+        if [ ! -e /etc/deskvm-firefox-prepared ]; then
+            packages="$packages fonts-noto-color-emoji"
+        fi
+        ;;
     chrome) packages='google-chrome-stable gnome-keyring' ;;
     dolphin) packages='dolphin kf6-breeze-icon-theme' ;;
     craterline) packages='python3-pygame python3-numpy fonts-dejavu-core' ;;

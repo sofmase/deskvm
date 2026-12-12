@@ -41,6 +41,8 @@ Quick Launch also offers Linux apps such as Firefox. Open a full desktop when yo
 
 ## One Mac, two browsers
 
+The first setup prepares a [clean app disk](docs/PREPARED-APPS.md) on APFS. New browsers and terminals each boot a private copy. Reopen the same shortcut to keep your work.
+
 Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. A browser you use yourself and a project your agent is building appear in the same list. Choose **Needs attention** to find a pending decision. **Review** opens the request. Taking control is a separate action.
 
 Start with a task. With existing workspaces, choose **New Workspace…** to add another.

@@ -4,7 +4,7 @@ mod checkpoint;
 mod guest_io;
 use guest_io::{Admission, exchange};
 mod policy;
-mod prepared;
+pub(crate) mod prepared;
 pub(super) mod projects;
 mod startup;
 pub(crate) mod templates;
