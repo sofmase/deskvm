@@ -47,7 +47,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 **Pilot gate.** Have a second team import a setup without editing code. Record time to first usable window, support requests, stale versions and exceptions. If a shared file and existing endpoint tools solve the rollout problem, keep that workflow.
 
-**Develop a feature.** Ask an agent to update the API and dashboard. Review both committed folders once. Run local tests offline. For a paired job, configure a [Direct binding](DIRECT.md) once. Run the reviewed installation command normally. Fetch a development metric only when diagnostics require it. Review the patch before releasing the VM. [Development guide](DEVELOPMENT.md)
+**Develop a feature.** Ask an agent to update the API and dashboard. Review both committed folders once. Run local tests offline. For a paired job, configure a [Direct binding](DIRECT.md) once. Run the reviewed installation command normally. Fetch a development metric only when diagnostics require it. Review the patch before releasing the VM. The [two-project check](DIRECT.md#two-projects-and-two-independent-decisions) exercises this with synthetic records and a locked dependency. [Development guide](DEVELOPMENT.md)
 
 ## 3 · Shared access
 

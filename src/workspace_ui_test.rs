@@ -369,6 +369,9 @@ impl Manager {
                             return Err("Choice unavailable.".into());
                         }
                         field.selectItemAtIndex(index as isize);
+                        if tag == 2022 && field.action() == Some(sel!(directDelivery:)) {
+                            self.update_direct_fields(field);
+                        }
                     }
                     _ => return Err("Supply one field value or choice.".into()),
                 }

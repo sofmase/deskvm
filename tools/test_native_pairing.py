@@ -148,15 +148,59 @@ def check(lib):
         ui("field", window=entry["window"], tag=tag, value=val)
     answer("Add Direct…")
     entry = modal("Add rule")
+    # Hidden file options must never be applied to a variable delivery.
+    ui("field", window=entry["window"], tag=2022, choice=1)
+    ui("field", window=entry["window"], tag=2024, value="ignored={{secret}}")
+    ui("field", window=entry["window"], tag=2027, value="HIDDEN_PATH")
+    ui("field", window=entry["window"], tag=2022, choice=0)
     for tag, val in ((2021,"python3 test.py"),(2023,"TEST_TOKEN")):
         ui("field", window=entry["window"], tag=tag, value=val)
     answer("Add rule")
     modal("Review resources")
     answer("Review resources")
     text = "\n".join(modal("Grant access")["text"])
+    assert "HIDDEN_PATH" not in text and "ignored=" not in text, text
     assert "DIRECT · python3 test.py" in text and "environment TEST_TOKEN" in text and "Confirm each credential" in text, text
+    answer("Resources…")
+    answer("Add Direct…")
+    entry = modal("Add rule")
+    ui("field", window=entry["window"], tag=2022, choice=1)
+    for tag, val in ((2021, "build install"), (2023, ".configrc"),
+                     (2024, r"access={{secret}}\n"), (2027, "HOME"), (2025, "example.org")):
+        ui("field", window=entry["window"], tag=tag, value=val)
+    answer("Guest tools…")
+    modal("Add tool")
+    answer("Cancel")
+    assert "Guest tools…" in modal("Add rule")["buttons"]
+    answer("Guest tools…")
+    pin = modal("Add tool")
+    ui("field", window=pin["window"], tag=2040, value="build")
+    ui("field", window=pin["window"], tag=2041, value="bad-pin")
+    answer("Add tool")
+    assert "SHA-256" in "\n".join(modal("OK")["text"])
+    answer("OK")
+    pin = modal("Add tool")
+    digest = "b" * 64
+    ui("field", window=pin["window"], tag=2041, value=digest)
+    answer("Add tool")
+    assert "Guest tools (1)…" in modal("Add rule")["buttons"]
+    answer("Add rule")
+    assert "safe credential" in "\n".join(modal("OK")["text"])
+    answer("OK")
+    entry = modal("Add rule")
+    ui("field", window=entry["window"], tag=2027, value="TOOL_CONFIG")
+    answer("Add rule")
+    basic = modal("Review resources")
+    assert "Import executable…" in basic["buttons"] and "Advanced…" in basic["buttons"]
+    answer("Review resources")
+    text = "\n".join(modal("Grant access")["text"])
+    for term in ("DIRECT · python3 test.py", "environment TEST_TOKEN", "DIRECT · build install",
+                 "temporary ~/.configrc · path in TOOL_CONFIG", "CONNECT example.org:443",
+                 "Guest tool build · SHA-256 " + digest, "workspace-wide", "access={{secret}}"):
+        assert term in text, text
     answer("Cancel")
     no_grant()
+    print("PASS native Direct env and file, path variable and guest tool pin, invalid choices, owner review and cancellation", flush=True)
     fill()
     (nested / "page.txt").write_text("edited02")  # Same size, different reviewed bytes.
     answer("Grant access")

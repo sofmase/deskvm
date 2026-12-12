@@ -514,92 +514,264 @@ impl Manager {
         }
     }
 
+    fn update_direct_fields(&self, delivery: &NSPopUpButton) {
+        // AppKit owns the popup and its accessory view throughout this main-thread callback.
+        let Some(form) = (unsafe { delivery.superview() }) else {
+            return;
+        };
+        let file = delivery.indexOfSelectedItem() == 1;
+        for view in form.subviews().iter() {
+            let Some(field) = view.downcast_ref::<NSTextField>() else {
+                continue;
+            };
+            match field.tag() {
+                2024 | 2027 | 2034 | 2037 => field.setHidden(!file),
+                2033 => field.setStringValue(&ns(if file { "File name" } else { "Variable name" })),
+                _ => {}
+            }
+        }
+    }
+
+    // Stage only names and independent digests. Import still verifies the selected bytes.
+    fn direct_tool_pin(&self, pins: &mut std::collections::BTreeMap<String, String>) {
+        let dialog = NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns("Guest tools"));
+        dialog.setInformativeText(&ns("Use a trusted SHA-256 for each Linux ARM64 tool or script. Import matching files after adding the rule."));
+        let content = flipped(self.mtm(), rect(0., 0., 530., 109.));
+        let input = |title: &str, tag: isize, y: f64| {
+            let caption = label(title, 12., false, false, self.mtm());
+            caption.setFrame(rect(0., y + 3., 110., 22.));
+            content.addSubview(&caption);
+            let field = NSTextField::textFieldWithString(&ns(""), self.mtm());
+            field.setTag(tag);
+            field.setFrame(rect(115., y, 410., 24.));
+            content.addSubview(&field);
+            field
+        };
+        let name = input("Tool name", 2040, 0.);
+        let sha = input("SHA-256", 2041, 36.);
+        let names = pins.keys().cloned().collect::<Vec<_>>().join(", ");
+        let summary = label(
+            &format!(
+                "Pinned tools · {}",
+                if names.is_empty() { "None" } else { &names }
+            ),
+            12.,
+            false,
+            true,
+            self.mtm(),
+        );
+        summary.setToolTip(Some(&ns(&names)));
+        summary.setFrame(rect(0., 75., 524., 22.));
+        content.addSubview(&summary);
+        dialog.setAccessoryView(Some(&content));
+        dialog.window().setInitialFirstResponder(Some(&name));
+        dialog.addButtonWithTitle(&ns("Add tool"));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        if !pins.is_empty() {
+            dialog.addButtonWithTitle(&ns("Clear draft tools"));
+        }
+        loop {
+            match dialog.runModal() {
+                1000 => {}
+                1002 => {
+                    pins.clear();
+                    return;
+                }
+                _ => return,
+            }
+            let key = name.stringValue().to_string().trim().to_owned();
+            let digest = sha.stringValue().to_string().trim().to_owned();
+            if let Err(e) = crate::sandbox::tool::validate_pin(&key, &digest) {
+                self.alert("Check tool", &e);
+            } else if pins.contains_key(&key) || pins.len() >= 12 {
+                self.alert("Check tool", "Choose distinct names for up to 12 tools.");
+            } else {
+                pins.insert(key, digest);
+                return;
+            }
+        }
+    }
+
     fn direct_editor(&self, policy: &crate::sandbox::WorkspacePolicy) -> Option<String> {
         let Some(route) = &policy.outbound else {
-            self.alert("Add a resource first", "Enter a gateway, a resource name and the local proxy port.");
+            self.alert(
+                "Add a resource first",
+                "Enter a gateway, a resource name and the local proxy port.",
+            );
             return None;
         };
-        let names:Vec<_>=route.bindings.iter().map(|b| b.name.as_str()).collect();
-        if names.is_empty() {return None;}
+        let names: Vec<_> = route.bindings.iter().map(|b| b.name.as_str()).collect();
+        if names.is_empty() {
+            return None;
+        }
         let dialog = NSAlert::new(self.mtm());
         dialog.setMessageText(&ns("Direct access"));
-        dialog.setInformativeText(&ns("The command and its children can read and copy the actual secret."));
-        let content = flipped(self.mtm(), rect(0.,0.,580.,258.));
-            let heading = |title: &str, y: f64| {
-                let l = label(title, 12.0, false, false, self.mtm());
-                l.setFrame(rect(0.0, y + 3.0, 160.0, 22.0));
-                content.addSubview(&l);
-            };
-            let field = |title: &str, value: &str, tag: isize, y: f64| {
-                heading(title, y);
-                let f = NSTextField::textFieldWithString(&ns(value), self.mtm());
-                f.setTag(tag);
-                f.setFrame(rect(165.0, y, 410.0, 24.0));
-                content.addSubview(&f);
-                f
-            };
-            let choice = |title: &str, values: &[&str], selected: usize, tag: isize, y: f64| {
-                heading(title, y);
-                let p = NSPopUpButton::initWithFrame_pullsDown(
-                    NSPopUpButton::alloc(self.mtm()),
-                    rect(160.0, y - 2.0, 420.0, 28.0),
-                    false,
-                );
-                for value in values {
-                    p.addItemWithTitle(&ns(value));
-                }
-                p.selectItemAtIndex(selected as isize);
-                p.setTag(tag);
-                content.addSubview(&p);
-                p
-            };
+        dialog.setInformativeText(&ns(
+            "The command and its children can read and copy the actual secret.",
+        ));
+        let content = flipped(self.mtm(), rect(0., 0., 580., 290.));
+        let heading = |title: &str, tag: isize, y: f64| {
+            let l = label(title, 12.0, false, false, self.mtm());
+            l.setTag(tag + 10);
+            l.setFrame(rect(0.0, y + 3.0, 160.0, 22.0));
+            content.addSubview(&l);
+        };
+        let field = |title: &str, value: &str, tag: isize, y: f64| {
+            heading(title, tag, y);
+            let f = NSTextField::textFieldWithString(&ns(value), self.mtm());
+            f.setTag(tag);
+            f.setFrame(rect(165.0, y, 410.0, 24.0));
+            content.addSubview(&f);
+            f
+        };
+        let choice = |title: &str, values: &[&str], selected: usize, tag: isize, y: f64| {
+            heading(title, tag, y);
+            let p = NSPopUpButton::initWithFrame_pullsDown(
+                NSPopUpButton::alloc(self.mtm()),
+                rect(160.0, y - 2.0, 420.0, 28.0),
+                false,
+            );
+            for value in values {
+                p.addItemWithTitle(&ns(value));
+            }
+            p.selectItemAtIndex(selected as isize);
+            p.setTag(tag);
+            content.addSubview(&p);
+            p
+        };
         let resource = choice("Resource", &names, 0, 2020, 0.);
         let command = field("Exact command", "", 2021, 36.);
         command.setPlaceholderString(Some(&ns("Executable and arguments, separated by spaces")));
-        let delivery = choice("Deliver as", &["Environment variable","Temporary file in home"],0,2022,72.);
-        let target = field("Variable or file", "", 2023, 108.);
-        let template = field("File template", "", 2024, 144.);
-        template.setPlaceholderString(Some(&ns(r"Optional · {{secret}} for the value and \n for a new line")));
-        let connect = field("Destinations", "", 2025, 180.);
+        let delivery = choice(
+            "Deliver as",
+            &["Environment variable", "Temporary file in home"],
+            0,
+            2022,
+            72.,
+        );
+        let target = field("Variable name", "", 2023, 108.);
+        let template = field("File template", "", 2024, 216.);
+        template.setPlaceholderString(Some(&ns(
+            r"Optional · {{secret}} for the value and \n for a new line",
+        )));
+        let connect = field("Destinations", "", 2025, 144.);
         connect.setPlaceholderString(Some(&ns("Optional hostnames, separated by commas")));
-        let consent = choice("On each run", &["Ask me","Allow automatically"],0,2026,216.);
+        let consent = choice(
+            "On each run",
+            &["Ask me", "Allow automatically"],
+            0,
+            2026,
+            180.,
+        );
+        let path_var = field("File path variable", "", 2027, 252.);
+        path_var.setPlaceholderString(Some(&ns("Optional · give the tool the path to this file")));
+        unsafe {
+            delivery.setTarget(Some(self));
+            delivery.setAction(Some(sel!(directDelivery:)));
+        }
+        self.update_direct_fields(&delivery);
         dialog.setAccessoryView(Some(&content));
         dialog.window().setInitialFirstResponder(Some(&command));
         dialog.addButtonWithTitle(&ns("Add rule"));
         dialog.addButtonWithTitle(&ns("Cancel"));
+        let tools_button = dialog.addButtonWithTitle(&ns("Guest tools…"));
+        let mut pins = std::collections::BTreeMap::new();
         loop {
-            if dialog.runModal()!=1000 {return None;}
-            let mut rules=route.tools.clone();
-            let mut draft=policy.clone();
-            let r=draft.outbound.as_mut()?;
-            let file=delivery.indexOfSelectedItem()==1;
-            let name=target.stringValue().to_string().trim().to_owned();
-            let layout=template.stringValue().to_string();
-            if !file && !layout.is_empty() {
-                self.alert("Choose file delivery", "Templates apply only to temporary files.");
-                continue;
-            }
-            let hosts:Vec<String>=connect.stringValue().to_string().split(',').map(str::trim)
-                .filter(|v|!v.is_empty()).map(str::to_owned).collect();
-            for h in &hosts { if !r.hosts.contains(h){r.hosts.push(h.clone());} }
-            let argv:Vec<_>=command.stringValue().to_string().split_ascii_whitespace().map(str::to_owned).collect();
-            let selection=resource.indexOfSelectedItem() as usize;
-            use crate::sandbox::tool::{Direct,Tool,Approval};
-            let d=Direct{ resource:names.get(selection)?.to_string(), env:(!file).then_some(name.clone()),
-                file:file.then_some(name), path_env:None, template:(!layout.is_empty()).then(||layout.replace("\\n","\n")) };
-            let approval=if consent.indexOfSelectedItem()==0 { Approval::Ask }else{ Approval::Automatic };
-            if let Some(existing)=rules.iter_mut().find(|t| t.argv==argv) {
-                if existing.direct.is_empty() || existing.approval!=approval || existing.connect!=hosts {
-                    self.alert("This command already has a rule","Use the same destinations and approval, or edit the rule in Advanced.");
+            match dialog.runModal() {
+                1000 => {}
+                1002 => {
+                    self.direct_tool_pin(&mut pins);
+                    let title = if pins.is_empty() {
+                        "Guest tools…".to_string()
+                    } else {
+                        format!("Guest tools ({})…", pins.len())
+                    };
+                    tools_button.setTitle(&ns(&title));
                     continue;
                 }
+                _ => return None,
+            }
+            let mut rules = route.tools.clone();
+            let mut draft = policy.clone();
+            let r = draft.outbound.as_mut()?;
+            let file = delivery.indexOfSelectedItem() == 1;
+            let name = target.stringValue().to_string().trim().to_owned();
+            let layout = template.stringValue().to_string();
+            let path_name = path_var.stringValue().to_string().trim().to_owned();
+            let hosts: Vec<String> = connect
+                .stringValue()
+                .to_string()
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect();
+            for h in &hosts {
+                if !r.hosts.contains(h) {
+                    r.hosts.push(h.clone());
+                }
+            }
+            let argv: Vec<_> = command
+                .stringValue()
+                .to_string()
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let selection = resource.indexOfSelectedItem() as usize;
+            use crate::sandbox::tool::{Approval, Direct, Tool};
+            let d = Direct {
+                resource: names.get(selection)?.to_string(),
+                env: (!file).then_some(name.clone()),
+                file: file.then_some(name),
+                path_env: (file && !path_name.is_empty()).then_some(path_name),
+                template: (file && !layout.is_empty()).then(|| layout.replace("\\n", "\n")),
+            };
+            let approval = if consent.indexOfSelectedItem() == 0 {
+                Approval::Ask
+            } else {
+                Approval::Automatic
+            };
+            if let Some(existing) = rules.iter_mut().find(|t| t.argv == argv) {
+                if existing.direct.is_empty()
+                    || existing.approval != approval
+                    || existing.connect != hosts
+                {
+                    self.alert(
+                        "This command already has a rule",
+                        "Use the same destinations and approval, or edit the rule in Advanced.",
+                    );
+                    continue;
+                }
+                if pins
+                    .iter()
+                    .any(|(key, hash)| existing.binaries.get(key).is_some_and(|old| old != hash))
+                {
+                    self.alert(
+                        "Check tools",
+                        "A tool with that name already has a different SHA-256.",
+                    );
+                    continue;
+                }
+                existing.binaries.extend(pins.clone());
                 existing.direct.push(d);
             } else {
-                rules.push(Tool { argv, approval, connect: hosts, direct:vec![d], endpoints: Default::default(),
-                    routes: Default::default(), binaries:Default::default(), json_links:Default::default() });
+                rules.push(Tool {
+                    argv,
+                    approval,
+                    connect: hosts,
+                    direct: vec![d],
+                    endpoints: Default::default(),
+                    routes: Default::default(),
+                    binaries: pins.clone(),
+                    json_links: Default::default(),
+                });
             }
-            r.tools=rules.clone();
-            if let Err(e)=draft.validate(){self.alert("Check Direct access",&e); continue;}
+            r.tools = rules.clone();
+            if let Err(e) = draft.validate() {
+                self.alert("Check Direct access", &e);
+                continue;
+            }
             return serde_json::to_string(&rules).ok();
         }
     }
@@ -637,8 +809,11 @@ impl Manager {
                 content.addSubview(&field);
                 fields.push(field);
             }
-            let count=serde_json::from_str::<Vec<serde_json::Value>>(&values[3]).map(|r|r.len()).unwrap_or_default();
-            let help=if advanced {"Clear all four fields to return to offline mode.".to_owned()} else {format!("Tool rules · {count}    /    Advanced for editing and executable imports")};
+            let rules = serde_json::from_str::<Vec<crate::sandbox::tool::Tool>>(&values[3]).unwrap_or_default();
+            let has_pins = rules.iter().any(|r| !r.binaries.is_empty());
+            let help = if advanced { "Clear all four fields to return to offline mode.".to_owned() }
+                else if has_pins { "Import each pinned guest tool before first use.".to_owned() }
+                else { format!("Tool rules · {}", rules.len()) };
             let hint = label(&help, 12.0, false, true, self.mtm());
             hint.setFrame(rect(0.0, 142.0, 558.0, 22.0));
             content.addSubview(&hint);
@@ -648,7 +823,7 @@ impl Manager {
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Add Direct…"));
             dialog.addButtonWithTitle(&ns(if advanced {"Basic"} else {"Advanced…"}));
-            if advanced {dialog.addButtonWithTitle(&ns("Import executable…"));}
+            if advanced || has_pins {dialog.addButtonWithTitle(&ns("Import executable…"));}
             let action = dialog.runModal();
             if !matches!(action,1000|1002|1003|1004) {return false;}
             for (v, f) in values.iter_mut().zip(fields) {
@@ -674,7 +849,7 @@ impl Manager {
             if action==1004 {
                 let pins:std::collections::BTreeSet<_>=draft.outbound.iter().flat_map(|r|&r.tools)
                     .flat_map(|t| t.binaries.values()).collect();
-                if pins.is_empty(){self.alert("No pinned executables","Add a guest executable name and SHA-256 under binaries in Tool rules first.");continue;}
+                if pins.is_empty(){self.alert("No pinned executables","Choose Add Direct… → Guest tools… to pin a guest name and SHA-256 first.");continue;}
                 let panel=NSOpenPanel::openPanel(self.mtm());
                 panel.setCanChooseFiles(true);
                 panel.setCanChooseDirectories(false);
@@ -715,6 +890,9 @@ impl Manager {
         }
         if let Some(route) = &setup.policy.outbound {
             list.push_str("\nNetwork access · Explicit reads require approval.\n");
+            for (name, sha) in route.tools.iter().flat_map(|t| &t.binaries).collect::<std::collections::BTreeMap<_,_>>() {
+                list.push_str(&format!("Guest tool {name} · SHA-256 {sha} (workspace-wide)\n"));
+            }
             for t in &route.tools {
                 if !t.direct.is_empty() {
                     let decision=match t.approval {
@@ -725,7 +903,11 @@ impl Manager {
                     for d in &t.direct {
                         if let Some(key)=&d.env {list.push_str(&format!("{} → environment {key}\n",d.resource));}
                         if let Some(file)=&d.file {
-                            list.push_str(&format!("{} → temporary ~/{file}  {}\n",d.resource,d.path_env.as_deref().unwrap_or("")));
+                            list.push_str(&format!("{} → temporary ~/{file}", d.resource));
+                            if let Some(key) = &d.path_env {
+                                list.push_str(&format!(" · path in {key}"));
+                            }
+                            list.push('\n');
                             if let Some(text)=&d.template { list.push_str(&format!("Template: {text:?}\n")); }
                         }
                     }
@@ -742,9 +924,6 @@ impl Manager {
                 }
                 for (path, resource) in &t.routes {
                     list.push_str(&format!("GET {path} → {resource}\n"));
-                }
-                for (name, sha) in &t.binaries {
-                    list.push_str(&format!("{name} · SHA-256 {sha}\n"));
                 }
                 for (document, links) in &t.json_links {
                     for (url, path) in links {

@@ -243,6 +243,11 @@ define_class!(
             if let Some(tag)=tag_of(sender) { self.act_on_workspace(tag); }
         }
 
+        #[unsafe(method(directDelivery:))]
+        fn direct_delivery(&self, sender: &NSPopUpButton) {
+            self.update_direct_fields(sender);
+        }
+
         #[unsafe(method(pairingReply:))]
         fn pairing_reply_action(&self, value: &NSString) {
             self.receive_pairing_reply(value);

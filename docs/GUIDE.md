@@ -477,7 +477,7 @@ The Mac applies the CPU, memory, command and session limits. The guest mounts th
 
 ### Run a configured tool
 
-Choose **Resources… → Add Direct…** for [one command with a real credential](DIRECT.md). Use **Resources… → Advanced… → Tool rules** for mediated reads when pairing a standard workspace. A matching command receives local endpoint URLs for the selected inputs. Preauthorize exact reads or require approval on first use. [Setup and limits](TOOL-ACCESS.md)
+Choose **Resources… → Add Direct…** for [one command with a real credential](DIRECT.md). When using a temporary file, set **File path variable** if the tool needs its path. Choose **Guest tools…** for additional executables and import each matching file after adding the rule. Use **Resources… → Advanced… → Tool rules** for mediated reads when pairing a standard workspace. A matching command receives local endpoint URLs for the selected inputs. Preauthorize exact reads or require approval on first use. [Setup and limits](TOOL-ACCESS.md)
 
 ### Approve a guest HTTPS request from Activity
 

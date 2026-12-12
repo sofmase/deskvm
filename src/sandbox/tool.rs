@@ -152,6 +152,13 @@ fn validate_direct(t: &Tool, route: &Outbound) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_pin(name: &str, sha: &str) -> Result<(), String> {
+    if !simple(name) || !pin(sha) {
+        return Err("Use a simple tool name and a lowercase SHA-256 digest.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate(route: &Outbound) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut files = BTreeMap::new();
@@ -231,7 +238,8 @@ pub(super) fn validate(route: &Outbound) -> Result<(), String> {
                     "Use one verified digest per executable name across this profile.".into(),
                 );
             }
-            if !simple(name) || !pin(sha) || files.len() > 12 || t.binaries.len() > 12 {
+            validate_pin(name, sha)?;
+            if files.len() > 12 || t.binaries.len() > 12 {
                 return Err("Use simple executable names and up to 12 pinned guest files.".into());
             }
         }
@@ -340,6 +348,18 @@ mod tests {
     use super::*;
     use crate::sandbox::WorkspacePolicy;
     use serde_json::json;
+
+    #[test]
+    fn guest_tool_pin_uses_the_same_contract_for_dialog_and_template() {
+        let digest = "a".repeat(64);
+        assert!(validate_pin("runner-1.0", &digest).is_ok());
+        for name in ["", "bin/runner", ".hidden", "a b", "a=b"] {
+            assert!(validate_pin(name, &digest).is_err());
+        }
+        for invalid in ["A".repeat(64), "g".repeat(64), "1".repeat(63)] {
+            assert!(validate_pin("runner", &invalid).is_err());
+        }
+    }
 
     #[test]
     fn direct_requires_reviewed_sources_and_isolated_targets() {

@@ -103,6 +103,8 @@ class Plugins(unittest.TestCase):
         payload["policy"]["tools"][0]["mode"] = "direct"
         message = self.feedback("workspace_profile", {}, payload)
         self.assertIn("Direct exposes", message)
+        self.assertIn("including the project folder", message)
+        self.assertIn("diagnostics only when needed", message)
         self.assertNotIn("PRIVATE", message)
         self.assertFalse(self.feedback("workspace_profile", {}, payload, error=True))
         self.assertFalse(self.feedback("workspace_profile", {}, {"project": "PRIVATE"}))

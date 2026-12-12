@@ -8,22 +8,33 @@ An owner decides which command can receive a real credential. The tool runs norm
 
 1. Ask the operator to register a Direct alias with its own record, principal and expiry using the [service instructions](../integrations/access/DEVELOPMENT.md#enable-direct-delivery). Keep the provider login and record identifier on that service. The app needs a working authenticated gateway and a loopback CONNECT proxy. A personal vault pairing does not enroll an agent.
 2. In **Library → Connections**, review a standard project, then choose **Resources…**. Enter the gateway hostname, resource name (or `registry=team-read`) and local proxy port. Choose **Add Direct…** and select the resource. Enter the exact command, such as `yarn install`. Arguments are separated by spaces. No shell expansion.
-3. Choose **Environment variable** with a name such as `REGISTRY_TOKEN`, or **Temporary file in home** with a filename such as `.npmrc`. With no template the file holds the whole value. For a single-line token, enter the file template below. The UI converts literal `\n` into line breaks. The [npm configuration guide](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/) explains registry-scoped authentication.
-4. For network access, add the exact registry hostnames. Leave the list empty for local processing. Start with **Ask me**. **Allow automatically** authorizes a new delivery on every matching run. Add the rule. Use **Advanced…** to inspect, edit or remove rules and import reviewed Linux ARM64 executables. Review all settings, then grant the connection or save the template. Existing connections keep their previous review.
-5. On the paired agent, read `workspace_profile`, acquire `approved_https` and run the exact argument list via `execute_in_workspace`. With **Ask me**, use **Send secret once** in Run details for each requested credential. A refusal stops the command. Do not ask the agent to request individual resources or to set credential variables.
+3. Choose **Environment variable** with a name such as `REGISTRY_TOKEN`, or **Temporary file in home** with a filename such as `.npmrc`. With no template the file holds the whole value. For a tool that expects a path, set **File path variable** to its variable name, such as `npm_config_userconfig`. DeskVM supplies the temporary path. Leave it empty if the tool already checks its home directory. For a single-line token, enter the file template below. The UI converts literal `\n` into line breaks. The [npm configuration guide](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/) explains registry-scoped authentication.
+4. Add any required destination hostnames. Start with **Ask me**. **Allow automatically** authorizes a new delivery on every matching run. Leave destinations empty for local processing.
+5. If the guest needs extra tools, choose **Guest tools…**. Enter the executable name and its SHA-256 from a trusted build. Repeat for each tool, for example `node` and `yarn`. Select **Add rule**, then **Import executable…** once for each matching Linux ARM64 binary or script. Check the tool names and digests in the final review. These executables are available across the workspace. Imported files remain cached on the Mac even after cancellation. **Advanced…** still offers the complete rules editor.
+6. Review all settings, then grant the connection or save the template. Existing connections keep their previous review.
+7. On the paired agent, read `workspace_profile`, acquire `approved_https` and run the exact argument list via `execute_in_workspace`. With **Ask me**, use **Send secret once** in Run details for each requested credential. A refusal stops the command. Do not ask the agent to request individual resources or to set credential variables.
 
 ```text
 registry=https://registry.example.org/\n//registry.example.org/:_authToken={{secret}}\nalways-auth=true\n
 ```
 
+## Two projects and two independent decisions
+
+Review the committed `web` and `service` folders together. For a trusted project, configure `yarn --cwd web install --frozen-lockfile` with a temporary registry file. The folder and lock options are normal Yarn arguments. A single project can use `yarn install`. Neither rule lists individual packages.
+
+The test runner can execute `node web/test.js` without either credential. If diagnosis requires a development API, bind `python3 service/read.py` separately to a second resource, `DEV_ACCESS` and the API hostname. Use **Ask me** for this command. A refusal stops the check before the second retrieval. The earlier installation and completed tests remain available. A command already trusted with a value can keep a copy. Use separate VMs when projects require separate trust.
+
 ## Template and owner API
 
-The following example is the `outbound` object in a standard template ceiling. Include both entries of `hosts` in the selected profile's `https_hosts`. Replace illustrative hosts, port and pins before use. Import Node and Yarn Classic separately using `deskvm workspace template import-tool FILE SHA256`. Use [preview, save and pair](WORKSPACE-TEMPLATES.md) through the owner CLI or owner API with the reviewed version. A narrower profile drops a rule if it loses any required binding or destination.
+The following example is the `outbound` object in a standard template ceiling. Include all entries of `hosts` in the selected profile's `https_hosts`. Replace illustrative hosts, port and pins before use. Import Node and Yarn Classic separately using `deskvm workspace template import-tool FILE SHA256`. Use [preview, save and pair](WORKSPACE-TEMPLATES.md) through the owner CLI or owner API with the reviewed version. A narrower profile drops a rule if it loses any required binding or destination.
 
 ```json
 {
-  "hosts": ["gateway.example.org/deskvm/v1/team-read", "registry.example.org"],
-  "bindings": [{"name":"registry","destination":"gateway.example.org/deskvm/v1/team-read"}],
+  "hosts": ["gateway.example.org/deskvm/v1/team-read", "gateway.example.org/deskvm/v1/dev-read", "registry.example.org", "api.example.org"],
+  "bindings": [
+    {"name":"registry","destination":"gateway.example.org/deskvm/v1/team-read"},
+    {"name":"status","destination":"gateway.example.org/deskvm/v1/dev-read"}
+  ],
   "proxy":"127.0.0.1:8080",
   "tools":[
     {
@@ -39,7 +50,8 @@ The following example is the `outbound` object in a standard template ceiling. I
     {
       "argv":["python3","report.py"],
       "approval":"ask",
-      "direct":[{"resource":"registry","env":"REGISTRY_TOKEN"}]
+      "direct":[{"resource":"status","env":"DEV_ACCESS"}],
+      "connect":["api.example.org"]
     }
   ]
 }
@@ -57,3 +69,5 @@ Each rule must select one delivery mechanism per source, with distinct names, up
 ## Reproduce
 
 Run `tools/test_workspace_tools.py` with the [usual fixture inputs](TOOL-ACCESS.md) and `--direct`. The synthetic service encrypts a marker, tests denial before lookup, and serves a local TLS registry. Real Linux Node and Yarn Classic install an unlisted dependency in a disposable test copy. The test covers command completion, replay, literal output filtering and ordinary cleanup. It does not contact a live vault.
+
+Use `tools/test_development_direct.py` with the same `--binary`, `--template`, `--node` and `--yarn` inputs for the two-project case. It runs against a local TLS fixture with separate records, a frozen lockfile and a synthetic development API. The fixture checks changes to both guest copies via MCP, a denied and approved diagnostic, retries, cleanup and the original Mac files. Native owner configuration and cancellation are covered by `tools/test_native_pairing.py`.

@@ -15,6 +15,10 @@ Ask your agent to add a filter to a dashboard and the API that powers it. Choose
 
 The first two paths work locally without a DeskVM account. Named reads need the [self-hosted service](../integrations/access/DEVELOPMENT.md), authentication at the gateway and a loopback CONNECT proxy. The local demo uses synthetic data. Keep personal vault sign-ins separate.
 
+## Two projects in one workspace
+
+For the paired workflow select both Git roots in **Connections → Connect a harness… → Choose folder…**. Review their commits, then set up [independent command credentials](DIRECT.md#two-projects-and-two-independent-decisions). The agent can install locked dependencies, edit the two copies and run tests. Only the separate diagnostics command receives the optional development credential, subject to its own approval.
+
 ## Start from chat
 
 > Use DeskVM Development to add an overdue filter to the dashboard and API. I'll select the folders. Run local tests, show me the changes and stop before exporting.
