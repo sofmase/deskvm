@@ -34,8 +34,11 @@ export function profileNotice(reply) {
   const direct = Array.isArray(policy.tools) && policy.tools.some(t => t?.mode === 'direct')
     ? ' Direct exposes a credential to the command and its children. Keep the reviewed arguments, including the project folder. Run diagnostics only when needed. Never inspect or export the credential.'
     : ''
+  const local = policy.local_vault === true
+    ? ' Before a Direct command check local_vault_connected. If disconnected, ask the owner to choose Connect vault in Run details. Never select a record.'
+    : ''
   const resources = Array.isArray(policy.tools) && policy.tools.length > 0
-    ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.' + direct
+    ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.' + direct + local
     : Array.isArray(policy.resources) && policy.resources.length > 0
     ? ' Request a configured resource by name only when needed. Wait for owner approval. Never request a token.'
     : ''

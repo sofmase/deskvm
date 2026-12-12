@@ -369,6 +369,7 @@ impl Manager {
                             return Err("Choice unavailable.".into());
                         }
                         field.selectItemAtIndex(index as isize);
+                        if tag==2040 && field.action()==Some(sel!(vaultSource:)) { self.update_resource_fields(field); }
                         if tag == 2022 && field.action() == Some(sel!(directDelivery:)) {
                             self.update_direct_fields(field);
                         }

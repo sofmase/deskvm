@@ -76,3 +76,27 @@ func TestWorkspaceProxyFailureHasNoDirectFallback(t *testing.T) {
 		t.Fatalf("unexpected CA result: %v", err)
 	}
 }
+
+func TestLocalDirectTransport(t *testing.T) {
+	req := workspaceRequest{Host: "registry.example.org", Path: "/", Proxy: "builtin"}
+	calls := 0
+	lookup := func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		calls++
+		if name != "registry.example.org." {
+			t.Fatal("unexpected lookup")
+		}
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	if _, e := workspaceGET(context.Background(), req, lookup); e == nil || calls != 0 {
+		t.Fatal("GET must require the proxy")
+	}
+	if _, e := workspaceTransfer(context.Background(), req, lookup, true); e == nil || !strings.Contains(e.Error(), "local or reserved") || calls != 1 {
+		t.Fatal("unapproved route", e)
+	}
+	dest, err := workspaceAddress(context.Background(), req, func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+	})
+	if err != nil || dest != "1.1.1.1:443" {
+		t.Fatal(dest, err)
+	}
+}

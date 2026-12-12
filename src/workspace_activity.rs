@@ -166,6 +166,7 @@ impl Manager {
             .collect();
         let signature = serde_json::to_string(&(
             &warning_boundaries,
+            (crate::personal::vault::busy(),sessions.iter().map(crate::personal::vault::local::connected).collect::<Vec<_>>()),
             &sessions,
             &calls,
             &panel.page,
@@ -379,6 +380,10 @@ impl Manager {
                 y += height + 8.0;
             }
             let network = if s.profile != "approved_https" { "Offline" }
+                else if crate::personal::vault::local::eligible(&s) {
+                    if crate::personal::vault::local::connected(&s) { "Local vault connected" }
+                    else { "Local vault disconnected" }
+                }
                 else if s.policy.outbound.as_ref().is_some_and(|r| r.tools.iter().any(|t|t.approval==crate::sandbox::tool::Approval::Automatic)) {
                     "HTTPS · preapproved tool reads"
                 } else { "HTTPS by approval" };
@@ -545,7 +550,7 @@ impl Manager {
                 let state = match grant.state.as_str() {
                     "requested" => "Approval requested",
                     "approved" => "Approved for one request",
-                    "in_use" => "Downloading",
+                    "in_use" => "In use",
                     "revoking" => "Closing connection",
                     "revoked" => "Revoked",
                     "interrupted" => "Interrupted",
@@ -559,7 +564,14 @@ impl Manager {
                 } else if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
                 let name = s.policy.outbound.as_ref().and_then(|r| r.binding_name(&grant.host))
                     .map(|n| format!("Resource {n}  ·  ")).unwrap_or_default();
-                let detail = format!("{state}  ·  {scope}  ·  Expires {}\n{name}GET https://{}", ops::when(grant.expires as u64), grant.host);
+                let target = if s.policy.outbound.as_ref().is_some_and(|r|r.local_resource(&grant.host)) {
+                    format!("Local vault · {}",grant.host.rsplit('/').next().unwrap_or(""))
+                } else {format!("GET https://{}",grant.host)};
+                let mut detail = format!("{state}  ·  {scope}  ·  Expires {}\n{name}{target}", ops::when(grant.expires as u64));
+                if let Some(route)=&s.policy.outbound
+                    && let Some(review)=route.direct_summary(&grant.request,&grant.host) {
+                    detail.push_str(&format!("\n{review}"));
+                }
                 let field = NSTextField::wrappingLabelWithString(&ns(&detail), self.mtm());
                 let width = w - 60.0;
                 let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(44.0).max(38.0);
@@ -665,6 +677,13 @@ impl Manager {
                         }
                         "approved" | "in_use" => button("Revoke HTTPS", "revoke", 129.0, true),
                         _ => {}
+                    }
+                }
+                if global_view && crate::personal::vault::local::eligible(&s) {
+                    if crate::personal::vault::local::connected(&s) {
+                        button("Disconnect vault", "vault_off", 151.0, true);
+                    } else {
+                        button("Connect vault…", "vault_on", 143.0, !crate::personal::vault::busy());
                     }
                 }
                 if s.policy.browser {
@@ -962,6 +981,13 @@ impl Manager {
             return;
         };
         match action {
+            "vault_on" => {self.queue_local_vault(&session,version); return;}
+            "vault_off" => {
+                if sessions::library_session(&session).is_ok_and(|s|s.version==version && crate::personal::vault::local::connected(&s)) {
+                    crate::personal::vault::cancel();
+                }
+                return;
+            }
             "agent_setup" => { self.agent_setup(); return; }
             "feature_guide" => { self.agent_guide(); return; }
             "ack_review" => {

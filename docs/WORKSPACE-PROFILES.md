@@ -7,7 +7,8 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 | [Workspaces](PERSONAL-WORKSPACES.md) | A reviewed browser, terminal or service check setup | Sign-in, disk, SSH enrollment, vault record and current session |
 | [Project copies](AGENT-START.md) | A fresh offline environment or an approved copy of project files | The chat app, its credentials and its other tools remain on the Mac |
 | [Project templates](WORKSPACE-TEMPLATES.md) | A reviewed baseline and a bounded access profile for a paired project | An individual pairing and a lease for each run |
-| [Development](DEVELOPMENT.md) | A reviewed set of repositories and optional access to named build inputs or metrics | Each network read needs a new grant. Provider access lives on the operator service |
+| [Development](DEVELOPMENT.md) | A reviewed set of repositories and optional access to named build inputs or metrics | Each mediated network read needs a new grant. Provider access for these reads lives on the operator service |
+| [Local Direct](LOCAL-VAULT.md) | Select the alias and command in advance. Confirm login choices in the vault VM per run | The command can copy the credential. Changes of control require a new connection |
 | [Personal vault](PERSONAL-VAULTS.md) | A person can confirm delivery of one login in a dedicated VM | The destination can see or save the value. The Mac administers both VMs |
 | [Service check](../integrations/access/README.md) | An enrolled person or delegated agent can request one health result | The operator's service uses the key. Authorization and the record stay with that service |
 

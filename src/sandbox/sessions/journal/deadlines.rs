@@ -52,7 +52,11 @@ impl Session {
         if !self.deadlines.closed()
             || matches!(self.phase.as_str(), "ended" | "expired" | "finalized")
         {
-            return json!(self);
+            let mut state = json!(self);
+            if crate::personal::vault::local::eligible(self) {
+                state["local_vault_connected"] = json!(crate::personal::vault::local::connected(self));
+            }
+            return state;
         }
         json!({"session":self.session,"run":self.run,"conversation":self.conversation,
             "project":self.project,"phase":"retained","owner":"none",
@@ -285,7 +289,7 @@ mod tests {
             outbound: Some(crate::sandbox::policy::Outbound {
                 bindings: vec![], tools: vec![],
                 hosts: vec!["fixture.invalid".into()],
-                proxy: "127.0.0.1:9000".parse().unwrap(),
+                local_vault: false, proxy: Some("127.0.0.1:9000".parse().unwrap()),
                 trusted_ca: String::new(),
             }),
             ..Default::default()

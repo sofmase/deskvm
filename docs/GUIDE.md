@@ -479,6 +479,8 @@ The Mac applies the CPU, memory, command and session limits. The guest mounts th
 
 Choose **Resources… → Add Direct…** for [one command with a real credential](DIRECT.md). When using a temporary file, set **File path variable** if the tool needs its path. Choose **Guest tools…** for additional executables and import each matching file after adding the rule. Use **Resources… → Advanced… → Tool rules** for mediated reads when pairing a standard workspace. A matching command receives local endpoint URLs for the selected inputs. Preauthorize exact reads or require approval on first use. [Setup and limits](TOOL-ACCESS.md)
 
+For a [local vault](LOCAL-VAULT.md) choose the source in **Resources…**. In each run open **Connect vault…** to select records and see which commands can use them. The main Library shows connection state. Command approval remains separate.
+
 ### Approve a guest HTTPS request from Activity
 
 Use **Resources…** to map a name such as `packages=ui-kit`. For `deskvm workspace call` with `action` set to `request_network`, supply exactly one of `resource` (for example `packages`) or `host` alongside the usual lease, request and operation fields. Both use the same owner review.

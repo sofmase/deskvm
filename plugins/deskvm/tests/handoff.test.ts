@@ -104,13 +104,14 @@ test('paired scope emits only a fixed notice and never persists guidance', async
   const messages: string[] = []
   on('ui.log', ($, e) => { messages.push(e.text); return { value: undefined } })
   on('tool.call', () => ({ result: JSON.stringify({
-    project: 'PRIVATE', policy: { read_only: true, tools: [{argv:['PRIVATE'],mode:'direct'}], resources: [{ name: 'PRIVATE' }], guidance: { stop_when: 'PRIVATE' } }
+    project: 'PRIVATE', policy: { read_only: true, local_vault:true, tools: [{argv:['PRIVATE'],mode:'direct'}], resources: [{ name: 'PRIVATE' }], guidance: { stop_when: 'PRIVATE' } }
   }) }))
   await $.tool.call({ tool: 'mcp__plugin_deskvm_deskvm__workspace_profile' })
   expect(messages.length).toBe(1)
   expect(messages[0]).toContain('read-only')
   expect(messages[0]).toContain('exact reviewed tool')
   expect(messages[0]).toContain('Direct exposes')
+  expect(messages[0]).toContain('local_vault_connected')
   expect(messages[0]).toContain('including the project folder')
   expect(messages[0]).toContain('diagnostics only when needed')
   expect(messages[0]).not.toContain('PRIVATE')

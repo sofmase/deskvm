@@ -13,7 +13,7 @@ Ask your agent to add a filter to a dashboard and the API that powers it. Choose
 | Get one private build input | **Resources…** on a standard connection | After approval, one digest-checked file in the guest |
 | Check a development deployment | A separate named read | One configured number, such as ready replicas |
 
-The first two paths work locally without a DeskVM account. Named reads need the [self-hosted service](../integrations/access/DEVELOPMENT.md), authentication at the gateway and a loopback CONNECT proxy. The local demo uses synthetic data. Keep personal vault sign-ins separate.
+A paired agent can also run [local Direct](LOCAL-VAULT.md) with a second vault VM, without operating a service. The first two paths work locally without a DeskVM account. Named reads need the [self-hosted service](../integrations/access/DEVELOPMENT.md), authentication at the gateway and a loopback CONNECT proxy. The local demo uses synthetic data. Keep personal vault sign-ins separate.
 
 ## Two projects in one workspace
 

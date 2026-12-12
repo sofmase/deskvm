@@ -52,6 +52,9 @@ impl Journal {
         host: &str,
         seconds: u32,
     ) -> Result<Value> {
+        if s.policy.outbound.as_ref().is_some_and(|r| r.local_vault) {
+            return Err("Local vault resources are available only through reviewed Direct commands.".into());
+        }
         if id.starts_with("owner-tool-") || id.starts_with("direct-") {
             return Err("Reserved tool request identifier.".into());
         }
@@ -200,8 +203,13 @@ impl Journal {
         host: &str,
         automatic: bool,
         direct: bool,
+        tool_index: usize,
     ) -> Result<Grant> {
         let s = self.get(session)?;
+        if s.policy.outbound.as_ref().is_some_and(|r| r.local_vault)
+            && (!direct || !crate::personal::vault::local::connected(&s)) {
+            return Err("Ask the owner to connect the local vault in Run details.".into());
+        }
         if s.profile != "approved_https"
             || !matches!(s.owner.as_str(), "agent" | "human")
             || s.active.as_deref() != Some(op)
@@ -212,7 +220,18 @@ impl Journal {
             return Err("Tool operation is no longer active.".into());
         }
         let mut request = super::super::unique()?;
-        if direct {request = format!("direct-{request}");}
+        // Only a worker-created Direct request can have this reserved prefix.
+        // Index the immutable reviewed rule so the owner can identify the
+        // exact command even when several rules use one alias.
+        if direct {
+            let r=s.policy.outbound.as_ref().ok_or("Missing policy.")?;
+            let t=r.tools.get(tool_index).ok_or("Missing reviewed tool.")?;
+            if !t.direct.iter().any(|d| r.resolve_resource(&d.resource).ok()==Some(host))
+                || automatic != (t.approval==crate::sandbox::tool::Approval::Automatic) {
+                return Err("Direct rule changed.".into());
+            }
+            request = format!("direct-{tool_index}-{request}");
+        }
         // Owner-originated reads stay bound to the active owner operation and its control version.
         if s.owner == "human" {
             request = format!("owner-tool-{request}");
@@ -232,13 +251,12 @@ impl Journal {
         if n != 1 {
             return Err("No available tool read for this run.".into());
         }
-        event(
-            &tx,
-            session,
-            "network_requested",
-            &json!({"request":request,"operation":op,"host":host,
-              "method":"GET","port":443,"expires":expires,"via":if direct {"direct"}else{"tool"},"automatic":automatic}),
-        )?;
+        let local=s.policy.outbound.as_ref().is_some_and(|r|r.local_vault);
+        let mut event_data=json!({"request":request,"operation":op,"host":host,
+            "method":if local {"LOCAL"} else {"GET"}, "expires":expires,
+            "via":if direct {"direct"}else{"tool"},"automatic":automatic});
+        if !local {event_data["port"]=json!(443);}
+        event(&tx,session,"network_requested",&event_data)?;
         if automatic {
             event(
                 &tx,
@@ -263,9 +281,13 @@ impl Journal {
         session: &str,
         g: &Grant,
         open: &std::sync::atomic::AtomicBool,
+        activation: Option<&str>,
     ) -> Result<()> {
         while open.load(std::sync::atomic::Ordering::Acquire) && g.expires > now() {
             let s = self.get(session)?;
+            if activation.is_some() && crate::personal::vault::local::activation(&s).as_deref()!=activation {
+                return Err("The local vault connection changed.".into());
+            }
             if s.active.as_ref() != Some(&g.operation)
                 || s.version != g.version
                 || s.owner

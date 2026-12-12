@@ -177,3 +177,46 @@ impl Manager {
         Ok(())
     }
 }
+
+impl Manager {
+    /// The owner CLI and Run details both open this chooser. A handoff cannot
+    /// select a provider or approve a delivery.
+    pub(in crate::library) fn queue_local_vault(&self, id:&str, version:i64)->bool {
+        use crate::sandbox::sessions;
+        let Ok(s)=sessions::library_session(id) else {return false};
+        if vault::busy() || s.version!=version || !vault::local::eligible(&s) {return false}
+        // Present from AppKit's run loop. A modal started inside a main-queue
+        // block prevents subsequent owner control-socket messages from running.
+        let target=ns(&format!("{id} {version}"));
+        unsafe{self.performSelector_withObject_afterDelay(sel!(localVaultReply:),Some(&target),0.0);}
+        true
+    }
+    pub(in crate::library) fn present_local_vault(&self,value:&NSString) {
+            let m=self;
+            let text=value.to_string();
+            let Some((id,v))=text.split_once(' ') else{return};
+            let Ok(s)=crate::sandbox::sessions::library_session(id) else{return};
+            if m.is_quitting() || vault::busy() || v.parse::<i64>()!=Ok(s.version) || !vault::local::eligible(&s) {return;}
+            let dialog=NSAlert::new(m.mtm());
+            dialog.setMessageText(&ns("Connect vault for this run"));
+            dialog.setInformativeText(&ns(&format!("{} · {} · {} control\nRun {}\n\nChoose records in the vault VM. The commands you authorize and their children can copy real values. Access ends within 15 minutes or when control changes. Use sample data assigns a test value to all configured resources.",s.label,s.project,s.owner,s.run)));
+            for item in ["Cancel","Bitwarden","Keeper","Use sample data"] {
+                dialog.addButtonWithTitle(&ns(item));
+            }
+            let provider=match dialog.runModal(){
+                1001=>Provider::Bitwarden,1002=>Provider::Keeper,1003=>Provider::Sample,_=>return
+            };
+            let Ok(ticket)=vault::Ticket::acquire() else {return};
+            std::thread::spawn(move||{
+                let result=vault::local::start(ticket,provider,s);
+                DispatchQueue::main().exec_async(move||MANAGER.with(|c| {
+                    if let Some(m)=c.get().filter(|m|!m.is_quitting()) {
+                        m.rebuild();
+                        if let Err(e)=result && !matches!(e.as_str(),"Vault request canceled."|"Vault request closed.") {
+                            m.alert("Local vault",&e);
+                        }
+                    }
+                }));
+            });
+    }
+}

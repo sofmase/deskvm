@@ -1,6 +1,6 @@
 {
   "name": "deskvm",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Start an offline Light VM or review one or more repositories on Apple silicon and follow human handoffs with /deskvm-status.",
   "author": { "name": "Udi Romano" },
   "repository": "https://github.com/sofmase/deskvm",

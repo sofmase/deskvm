@@ -514,6 +514,20 @@ impl Manager {
         }
     }
 
+    fn update_resource_fields(&self, source: &NSPopUpButton) {
+        let Some(form) = (unsafe { source.superview() }) else {return;};
+        let local = source.indexOfSelectedItem()==1;
+        for view in form.subviews().iter() {
+            let Some(field)=view.downcast_ref::<NSTextField>() else {continue;};
+            match field.tag() {
+                2015 | 2045 => field.setHidden(local),
+                2046 => field.setHidden(!local),
+                2017 => field.setPlaceholderString(Some(&ns(if local {"Optional · blank uses the Mac network"} else {"Local CONNECT proxy"}))),
+                _=>{}
+            }
+        }
+    }
+
     fn update_direct_fields(&self, delivery: &NSPopUpButton) {
         // AppKit owns the popup and its accessory view throughout this main-thread callback.
         let Some(form) = (unsafe { delivery.superview() }) else {
@@ -779,8 +793,10 @@ impl Manager {
     fn edit_resources(&self, setup: &mut PairingSetup) -> bool {
         let mut advanced = false;
         let mut values: [String; 4] = Default::default();
+        let mut local=false;
         if let Some(route) = &setup.policy.outbound {
-            values[0] = route.hosts[0].split('/').next().unwrap_or("").to_owned();
+            local=route.local_vault;
+            if !local { values[0]=route.bindings.first().and_then(|b|b.destination.split('/').next()).unwrap_or("").to_owned(); }
             values[1] = route.hosts.iter().filter(|h|h.contains('/')).map(|entry| {
                 let alias = entry.rsplit('/').next().unwrap_or("");
                 match route.binding_name(entry) {
@@ -788,18 +804,33 @@ impl Manager {
                     _ => alias.to_owned(),
                 }
             }).collect::<Vec<_>>().join(", ");
-            values[2] = route.proxy.port().to_string();
+            values[2] = route.proxy.map(|a|a.port().to_string()).unwrap_or_default();
             if !route.tools.is_empty() { values[3] = serde_json::to_string(&route.tools).unwrap_or_default(); }
         }
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Development resources"));
             dialog.setInformativeText(&ns("Use resource names only. Never paste credentials."));
-            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 176.0));
+            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 214.0));
+            let title=label("Source",13.0,true,false,self.mtm());
+            title.setFrame(rect(0.,3.,100.,22.));
+            content.addSubview(&title);
+            let source=NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm()),rect(100.,-2.,460.,28.),false);
+            source.addItemWithTitle(&ns("Access gateway"));
+            source.addItemWithTitle(&ns("Local vault"));
+            source.selectItemAtIndex(if local {1} else {0});
+            source.setTag(2040);
+            unsafe { source.setTarget(Some(self)); source.setAction(Some(sel!(vaultSource:))); }
+            content.addSubview(&source);
+            let note=label("Connect the vault in Run details. Each run starts disconnected.",12.0,false,true,self.mtm());
+            note.setTag(2046);
+            note.setFrame(rect(0.,38.,555.,22.));
+            content.addSubview(&note);
             let mut fields = Vec::new();
             for (i, (title, hint)) in [("Gateway", "Hostname"), ("Resources", "Names or name=alias, separated by commas"), ("Proxy port", "Local CONNECT proxy"), ("Tool rules", "JSON array")].iter().take(if advanced {4} else {3}).enumerate() {
-                let y = 35.0 * i as f64;
+                let y = 35.0 * (i+1) as f64;
                 let caption = label(title, 13.0, true, false, self.mtm());
+                if i==0 { caption.setTag(2045); }
                 caption.setFrame(rect(0.0, y + 3.0, 102.0, 22.0));
                 content.addSubview(&caption);
                 let field = NSTextField::textFieldWithString(&ns(&values[i]), self.mtm());
@@ -815,10 +846,11 @@ impl Manager {
                 else if has_pins { "Import each pinned guest tool before first use.".to_owned() }
                 else { format!("Tool rules · {}", rules.len()) };
             let hint = label(&help, 12.0, false, true, self.mtm());
-            hint.setFrame(rect(0.0, 142.0, 558.0, 22.0));
+            hint.setFrame(rect(0.0, if advanced {180.} else {148.}, 558.0, 22.0));
+            self.update_resource_fields(&source);
             content.addSubview(&hint);
             dialog.setAccessoryView(Some(&content));
-            dialog.window().setInitialFirstResponder(Some(&fields[0]));
+            dialog.window().setInitialFirstResponder(Some(&fields[usize::from(local)]));
             dialog.addButtonWithTitle(&ns("Review resources"));
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Add Direct…"));
@@ -829,9 +861,15 @@ impl Manager {
             for (v, f) in values.iter_mut().zip(fields) {
                 *v = f.stringValue().to_string().trim().to_owned();
             }
+            local=source.indexOfSelectedItem()==1;
             if action == 1003 {advanced = !advanced; continue;}
             let mut draft = setup.policy.clone();
-            let validated = draft.development_resources(&values[0], &values[1], &values[2]).and_then(|_| {
+            let host = if local && !values[1].is_empty() {crate::sandbox::LOCAL_VAULT}
+                else if local {""} else {&values[0]};
+            if !local && host == crate::sandbox::LOCAL_VAULT {
+                self.alert("Check the source","Select Local vault to use the vault VM."); continue;
+            }
+            let validated = draft.development_resources(host, &values[1], &values[2]).and_then(|_| {
                 if !values[3].is_empty() {
                     let route = draft.outbound.as_mut().ok_or("Tool rules need a gateway and resources.")?;
                     route.tools = serde_json::from_str(&values[3]).map_err(|_| "Check the tool rules JSON array.")?;
@@ -842,6 +880,10 @@ impl Manager {
                 draft.validate()
             });
             if let Err(e)=validated {self.alert("Check the development resources", &e);continue;}
+            if action==1000 && local && draft.outbound.as_ref().is_some_and(|r|r.tools.is_empty()) {
+                self.alert("Add a command","Choose Add Direct… to link a local vault resource to a command.");
+                continue;
+            }
             if action==1002 {
                 if let Some(data)=self.direct_editor(&draft){values[3]=data;}
                 continue;
@@ -889,7 +931,9 @@ impl Manager {
             ));
         }
         if let Some(route) = &setup.policy.outbound {
-            list.push_str("\nNetwork access · Explicit reads require approval.\n");
+            if route.local_vault {
+                list.push_str("\nLocal vault · Connect separately for each run. Direct commands only.\n");
+            } else {list.push_str("\nNetwork access · Explicit reads require approval.\n");}
             for (name, sha) in route.tools.iter().flat_map(|t| &t.binaries).collect::<std::collections::BTreeMap<_,_>>() {
                 list.push_str(&format!("Guest tool {name} · SHA-256 {sha} (workspace-wide)\n"));
             }
@@ -936,9 +980,17 @@ impl Manager {
                 if let Some(name) = route.binding_name(entry) {
                     list.push_str(&format!("Resource {name} · "));
                 }
-                list.push_str(&format!("{scope} · https://{entry}\n"));
+                if route.local_resource(entry) {
+                    list.push_str(&format!("Local vault · {}\n", entry.rsplit('/').next().unwrap_or("")));
+                } else {
+                    list.push_str(&format!("{scope} · https://{entry}\n"));
+                }
             }
-            list.push_str(&format!("CONNECT proxy: {}. No shared folders or clipboard.\n", route.proxy));
+            if let Some(proxy)=route.proxy {
+                list.push_str(&format!("CONNECT proxy: {proxy}. No shared folders or clipboard.\n"));
+            } else {
+                list.push_str("Built-in transport · Public destinations on port 443 through the Mac network. No external proxy.\n");
+            }
             if !route.trusted_ca.is_empty() {
                 list.push_str(&format!(
                     "Additional CA (PEM SHA-256): {}\n",

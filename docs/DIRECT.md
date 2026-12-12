@@ -4,6 +4,12 @@ An owner decides which command can receive a real credential. The tool runs norm
 
 **Choose Direct only for trusted code.** A package script, child process or modified project file can use, save or transmit the value. Approval covers credential delivery for a command. It cannot authorize every downstream operation. For sensitive tasks consider [reviewed reads](TOOL-ACCESS.md) or a dedicated external service. [Brokered substitution](BROKERED-DESIGN.md) remains a design.
 
+## Select the source
+
+**[Local vault](LOCAL-VAULT.md)** is the shortest path for a trusted test project on one Mac. Configure a Direct rule once. In each new run select **Connect vault…**, then choose sample data or sign in to Keeper or Bitwarden in the vault VM. A remembered selection still needs confirmation. Use the built-in transport or specify your required loopback proxy. Only credentialed commands use this route.
+
+**Access gateway** is the self-hosted option for an independently administered source. The instructions below describe this setup. Both options share the same exact commands, guest tool pins, delivery formats and per-use decisions.
+
 ## Configure once
 
 1. Ask the operator to register a Direct alias with its own record, principal and expiry using the [service instructions](../integrations/access/DEVELOPMENT.md#enable-direct-delivery). Keep the provider login and record identifier on that service. The app needs a working authenticated gateway and a loopback CONNECT proxy. A personal vault pairing does not enroll an agent.
@@ -61,9 +67,9 @@ Each rule must select one delivery mechanism per source, with distinct names, up
 
 ## Boundaries
 
-- **Service.** Each guest recipient generates a fresh X25519 key. The configured service encrypts the value for that key using the shared envelope format. The Mac relays ciphertext in the intended path. The service authenticates an actor. Possession of an ephemeral key does not prove an authentic workspace. A permitted actor can receive the raw credential. Do not grant a principal access to a value they cannot be trusted to hold.
+- **Service.** Each guest recipient generates a fresh X25519 key. The local vault VM or configured service encrypts the value for that key using the shared envelope format. The Mac relays ciphertext in the intended path. The service authenticates an actor. Possession of an ephemeral key does not prove an authentic workspace. A permitted actor can receive the raw credential. Do not grant a principal access to a value they cannot be trusted to hold.
 - **Runtime.** The command has its own temporary home and a private network namespace. The guest writes credential files with restricted permissions and removes the temporary home on return. The wrapper filters literal echoes from command output as a precaution. It cannot reliably filter transformations, derived results, malicious tool behavior, project files, logs or screenshots. The Mac administers the guest and its virtual disk. No secure-erasure or compromised-host guarantee applies.
-- **Network.** When configured, a loopback proxy inside the command namespace forwards CONNECT for approved hostnames on port 443 through the owner's existing proxy. The guest client must support HTTPS proxy settings and verify TLS. The host checks the resolved public address. A tunnel allows arbitrary traffic to that address, including shared-IP services. It cannot enforce URL paths, methods, TLS names or read-only rights. A listed whole host is also eligible for the separate owner-approved GET flow. Prefer dedicated staging endpoints and narrow upstream permissions.
+- **Network.** When configured, a loopback proxy inside the command namespace forwards CONNECT for approved hostnames on port 443 through the configured proxy or the explicitly selected local vault transport. The guest client must support HTTPS proxy settings and verify TLS. The host checks the resolved public address. A tunnel allows arbitrary traffic to that address, including shared-IP services. It cannot enforce URL paths, methods, TLS names or read-only rights. A listed whole host is also eligible for the separate owner-approved GET flow. Prefer dedicated staging endpoints and narrow upstream permissions.
 - **End of access.** Grants expire within 90 seconds and no later than the active lease. The route checks session, control, cancellation and connection status. A closed tunnel cannot recall a credential already delivered, a copied file or an upstream action. Rotate the credential at the provider when necessary.
 
 ## Reproduce

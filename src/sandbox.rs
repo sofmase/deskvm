@@ -9,7 +9,7 @@ pub(super) mod projects;
 mod startup;
 pub(crate) mod templates;
 pub(crate) mod tool;
-pub(crate) use policy::WorkspacePolicy;
+pub(crate) use policy::{WorkspacePolicy, LOCAL_VAULT};
 use sessions::disposable;
 pub(super) mod sessions;
 use super::*;

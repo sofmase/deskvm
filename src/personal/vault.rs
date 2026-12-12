@@ -9,10 +9,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod local;
+
 pub const NAME: &str = "deskvm-vault";
 pub const CONSOLE: &str = r#"foot -T "DeskVM Vault" sh -c 'umask 077
 cd "/run/user/$(id -u)" || exit 1
-echo "DeskVM Vault    /    Choose Vaults in Personal Workspaces to connect."
+echo "DeskVM Vault    /    Choose Vaults in Workspaces to connect."
 echo "Waiting for a request. First setup can take several minutes."
 for i in $(seq 1 600); do
     if mv deskvm-vault-start "deskvm-start-$$" 2>/dev/null; then
@@ -55,7 +57,8 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
 pub fn cancel() {
-    CANCEL.store(true, Ordering::Release)
+    CANCEL.store(true, Ordering::Release);
+    local::disconnect();
 }
 pub struct Ticket(());
 impl Ticket {
@@ -266,22 +269,7 @@ fn choose(
     Ok(target)
 }
 
-pub fn start(
-    _ticket: Ticket,
-    provider: Provider,
-    selected: Option<Target>,
-    create: impl FnOnce(bool) -> Result<Target, String>,
-    launch: impl FnOnce(&Target, &str) -> Result<(), String>,
-) -> Result<(), String> {
-    let fixed = selected.is_some();
-    let targets: Vec<_> = match selected {
-        Some(t) if t.current() => vec![t],
-        Some(_) => return Err("Workspace changed.".into()),
-        None => crate::list_vms()
-            .iter()
-            .filter_map(|n| Target::load(n).ok())
-            .collect(),
-    };
+fn launch_source(provider: Provider, config: String) -> Result<Guest, String> {
     if !crate::vm_path(NAME).exists() {
         let t = Template {
             app: App::Vault,
@@ -303,21 +291,46 @@ pub fn start(
         sid: sid.clone(),
     };
     source.open()?;
-    let config =
-        json!({"targets":targets,"workspace_first":fixed,"provider":provider.id()}).to_string();
     source.install(&[
         ("channel.py", CHANNEL),
         ("providers.py", PROVIDERS),
         ("picker.py", PICKER),
+        ("issuer.py", include_str!("../../guest/personal-vault/issuer.py")),
         ("setup.sh", SETUP),
         ("provider", provider.id()),
         ("config", &config),
         ("begin", BEGIN),
     ])?;
-    source.run(
+    if let Err(e) = source.run(
         "echo \"$sid\" > \"$d/pending\"\nmv \"$d/pending\" deskvm-vault-start",
         10,
-    )?;
+    ) {
+        source.finish();
+        return Err(e);
+    }
+    Ok(source)
+}
+
+pub fn start(
+    _ticket: Ticket,
+    provider: Provider,
+    selected: Option<Target>,
+    create: impl FnOnce(bool) -> Result<Target, String>,
+    launch: impl FnOnce(&Target, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let fixed = selected.is_some();
+    let targets: Vec<_> = match selected {
+        Some(t) if t.current() => vec![t],
+        Some(_) => return Err("Workspace changed.".into()),
+        None => crate::list_vms()
+            .iter()
+            .filter_map(|n| Target::load(n).ok())
+            .collect(),
+    };
+    let config =
+        json!({"targets":targets,"workspace_first":fixed,"provider":provider.id()}).to_string();
+    let source = launch_source(provider, config)?;
+    let sid = source.sid.clone();
     let mut destination = None;
     let result = (|| {
         let selection = source.wait("selection", 900)?;

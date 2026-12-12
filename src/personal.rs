@@ -15,7 +15,7 @@ const LIMIT: u64 = 8192;
 const USAGE: &str = "deskvm personal template browser LABEL [HOST] | template terminal LABEL
        deskvm personal template check LABEL SSH_ALIAS SHARE
        deskvm personal access NAME request | status ID | use ID | history [OFFSET]
-       deskvm personal vaults [--example] [NAME]
+       deskvm personal vaults [--example] [NAME] | vaults --run SESSION VERSION
        deskvm personal manage | list | revise NAME | compare NAME FILE
        deskvm personal review FILE
        deskvm personal create NAME FILE REVIEWED_SHA256
@@ -436,6 +436,16 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
     let pretty = |t: &Template| serde_json::to_string_pretty(t).expect("serializable template");
     let path = |p: PathBuf| p.display().to_string();
     match a.as_slice() {
+        ["vaults","--run",id,version] => {
+            if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()) {
+                return Err(USAGE.into());
+            }
+            let version=version.parse::<i64>().map_err(|_|USAGE)?;
+            match crate::send(&format!("vault-for-run {id} {version}")).as_deref().map(str::trim) {
+                Some("ok")=>Ok("Continue in the DeskVM owner window.".into()),
+                _=>Err("Open a ready local Direct workspace and check the current lease.".into())
+            }
+        }
         ["vaults", tail @ ..] => {
             let (op, vm) = match tail {
                 ["--example", rest @ ..] => ("personal-vault-example", rest),

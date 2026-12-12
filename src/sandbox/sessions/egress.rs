@@ -16,6 +16,8 @@ const LIMIT: usize = 4 * 1024 * 1024;
 enum Access {
     Explicit(Grant),
     Tool {
+        activation: Option<String>,
+        tool_index: usize,
         operation: String,
         automatic: bool,
         direct: bool,
@@ -93,6 +95,19 @@ impl Gate {
         let scope = self.acquire(&fetch.ticket, fetch.connect)?;
         let job = (|| {
             let mut db = Journal::open(&root())?;
+            let activation = match &scope.access {
+                Access::Tool{activation:Some(sid), ..} if self.route.local_vault=>Some(sid.as_str()),
+                _ if self.route.local_vault=>return Err("Connect the local vault before running this command.".into()),
+                _=>None
+            };
+            let verify_activation = || -> Result<()> {
+                if let Some(sid)=activation
+                    && crate::personal::vault::local::activation(&db.get(&self.session)?).as_deref()!=Some(sid) {
+                    return Err("The local vault connection changed.".into());
+                }
+                Ok(())
+            };
+            verify_activation()?;
             if fetch.connect {
                 let Access::Tool {
                     direct: true,
@@ -117,8 +132,9 @@ impl Gate {
                     stream,
                     started,
                     &fetch.host,
-                    &self.route.proxy.to_string(),
+                    &self.route.transport()?,
                     || {
+                        verify_activation()?;
                         for grant in &checks {
                             if !scope.open.load(Ordering::Acquire)
                                 || !db.direct_live(&self.session, grant)?
@@ -146,6 +162,7 @@ impl Gate {
                 Access::Explicit(g) => g.clone(),
                 Access::Tool {
                     operation,
+                    tool_index,
                     automatic,
                     routes,
                     used,
@@ -161,8 +178,8 @@ impl Gate {
                     fetch.host = host.to_owned();
                     fetch.path = format!("/{alias}");
                     let grant =
-                        db.tool_grant(&self.session, operation, dest, *automatic, direct)?;
-                    if let Err(e) = db.await_tool(&self.session, &grant, &scope.open) {
+                        db.tool_grant(&self.session, operation, dest, *automatic, direct, *tool_index)?;
+                    if let Err(e) = db.await_tool(&self.session, &grant, &scope.open, activation) {
                         db.close_tool(&self.session, &grant)?;
                         return Err(e);
                     }
@@ -203,13 +220,18 @@ impl Gate {
                 Ok(())
             };
             let response = (|| {
-                let body = download(
-                    &self.route,
-                    &fetch.host,
-                    &fetch.path,
-                    &fetch.recipient,
-                    &live,
-                )?;
+                let body = if self.route.local_vault {
+                    if !direct || !self.route.local_resource(&grant.host) {
+                        return Err("This route accepts only local Direct credentials.".into());
+                    }
+                    live()?;
+                    let session = db.get(&self.session)?;
+                    crate::personal::vault::local::deliver(
+                        &session, grant.version, grant.expires, &grant.host, &fetch.recipient, activation.ok_or("Missing vault lease.")?,
+                    )?
+                } else {
+                    download(&self.route, &fetch.host, &fetch.path, &fetch.recipient, &live)?
+                };
                 live()?;
                 *started = true;
                 send(stream, &json!({"ok":true,"bytes":body.len()}))?;
@@ -287,6 +309,9 @@ fn download(
     live: &impl Fn() -> Result<()>,
 ) -> Result<Vec<u8>> {
     live()?;
+    if route.local_vault {
+        return Err("No gateway in local vault mode.".into());
+    }
     let helper =
         crate::net_helper_path().ok_or("The bundled HTTPS proxy helper is unavailable.")?;
     let mut child = Command::new(helper)
@@ -310,7 +335,7 @@ fn download(
     let result: Result<std::process::ExitStatus> = (|| {
         send(
             &mut input,
-            &json!({"host":host,"path":path,"proxy":route.proxy.to_string(),"trusted_ca":route.trusted_ca,"recipient":recipient}),
+            &json!({"host":host,"path":path,"proxy":route.transport()?,"trusted_ca":route.trusted_ca,"recipient":recipient}),
         )?;
         loop {
             live()?;
@@ -437,7 +462,16 @@ impl Endpoint {
         operation: String,
         tool: &crate::sandbox::tool::Tool,
     ) -> Result<String> {
+        let activation = if self.gate.route.local_vault {
+            let session = Journal::open(&root())?.get(&self.gate.session)?;
+            // A disconnected command must fail inside its own invocation. An
+            // error from begin_tool would otherwise terminate the VM worker.
+            crate::personal::vault::local::activation(&session)
+        } else {None};
+        let tool_index=self.gate.route.tools.iter().position(|t| t.argv==tool.argv)
+            .ok_or("Reviewed tool is unavailable.")?;
         self.gate.begin(Access::Tool {
+            activation, tool_index,
             operation,
             automatic: tool.approval == crate::sandbox::tool::Approval::Automatic,
             direct: !tool.direct.is_empty(),

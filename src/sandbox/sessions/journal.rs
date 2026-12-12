@@ -79,6 +79,7 @@ fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
     if let Some(route) = &p.outbound
         && !route.bindings.is_empty()
     {
+        if route.local_vault { policy["local_vault"] = json!(true); }
         policy["resources"] = json!(route.bindings);
         if !route.tools.is_empty() {
             policy["tools"] = Value::Array(route.tools.iter().map(|t|

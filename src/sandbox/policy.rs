@@ -45,11 +45,17 @@ impl WorkspacePolicy {
             self.outbound = None;
             return Ok(());
         }
-        if self.lightweight || !valid_host(host) {
+        let local_vault = host == LOCAL_VAULT;
+        if self.lightweight || (!local_vault && !valid_host(host)) {
             return Err("Choose a standard workspace and the exact gateway DNS name without a scheme, port or path.".into());
         }
-        let port = port.parse::<u16>().ok().filter(|p| *p > 0)
-            .ok_or("Enter the CONNECT proxy port on 127.0.0.1.")?;
+        let proxy = if local_vault && port.is_empty() {
+            None
+        } else {
+            let port = port.parse::<u16>().ok().filter(|p| *p > 0)
+                .ok_or("Enter the CONNECT proxy port on 127.0.0.1.")?;
+            Some(([127,0,0,1],port).into())
+        };
         let mut hosts = Vec::new();
         let mut bindings = Vec::new();
         for item in names.split(',').map(str::trim) {
@@ -61,7 +67,7 @@ impl WorkspacePolicy {
             }
             hosts.push(entry);
         }
-        let route = Outbound { hosts, bindings, tools: vec![], proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
+        let route = Outbound { hosts, bindings, tools: vec![], local_vault, proxy, trusted_ca: String::new() };
         route.validate()?;
         self.outbound = Some(route);
         Ok(())
@@ -110,11 +116,38 @@ pub(crate) struct Outbound {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<super::tool::Tool>,
     pub hosts: Vec<String>,
-    pub proxy: std::net::SocketAddr,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_vault: bool,
+    pub proxy: Option<std::net::SocketAddr>,
     #[serde(default)]
     pub trusted_ca: String,
 }
+pub(crate) const LOCAL_VAULT: &str = "vault.deskvm.invalid";
 impl Outbound {
+    /// For display only. A request identifier is never proof of a grant.
+    pub(crate) fn direct_summary(&self, request:&str, host:&str) -> Option<String> {
+        let id = request.strip_prefix("owner-tool-").unwrap_or(request);
+        let (index,_) = id.strip_prefix("direct-")?.split_once('-')?;
+        let tool = self.tools.get(index.parse::<usize>().ok()?)?;
+        let d=tool.direct.iter().find(|d|self.resolve_resource(&d.resource).ok()==Some(host))?;
+        let output=if let Some(env)=&d.env {format!("Environment · {env}")}
+            else {format!("Temporary file · ~/{}",d.file.as_ref()?)};
+        let targets=if tool.connect.is_empty(){"No network destinations".to_string()}
+            else {format!("Destinations · {}",tool.connect.join(", "))};
+        Some(format!("Command · {}\n{output}  ·  {targets}",tool.argv.join(" ")))
+    }
+
+    pub(crate) fn transport(&self) -> Result<String, String> {
+        match self.proxy {
+            Some(addr) if addr.ip().is_loopback() && addr.port()!=0 => Ok(addr.to_string()),
+            None if self.local_vault => Ok("builtin".to_owned()),
+            _ => Err("Choose the intended Mac loopback CONNECT proxy and port.".into())
+        }
+    }
+    pub(crate) fn local_resource(&self, dest:&str) -> bool {
+        self.local_vault && dest.split_once('/').is_some_and(|(host,_)| host == LOCAL_VAULT)
+    }
+
     pub(crate) fn binding_name(&self, destination: &str) -> Option<&str> {
         self.bindings.iter().find(|b| b.destination == destination).map(|b| b.name.as_str())
     }
@@ -138,8 +171,9 @@ impl Outbound {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if !self.proxy.ip().is_loopback() || self.proxy.port() == 0 {
-            return Err("Choose the intended Mac loopback CONNECT proxy and port.".into());
+        self.transport()?;
+        if self.local_vault && self.tools.iter().any(|t| t.direct.is_empty()) {
+            return Err("Use Direct commands with the local vault.".into());
         }
         if self.hosts.is_empty()
             || self.hosts.len() > 32
@@ -147,7 +181,7 @@ impl Outbound {
                 let Some((host, path)) = entry.split_once('/') else {
                     return !valid_host(entry);
                 };
-                !valid_host(host)
+                (if self.local_vault { host != LOCAL_VAULT } else { !valid_host(host) })
                     || self.hosts.iter().any(|other| other == host)
                     || !path.strip_prefix("deskvm/v1/").is_some_and(valid_name)
             })
@@ -162,6 +196,10 @@ impl Outbound {
             {
                 return Err("Give each approved exact resource one distinct name (letters, numbers, hyphens and underscores, up to 64 characters).".into());
             }
+        }
+        if self.local_vault && (self.hosts.iter().any(|h| h.contains('/') && self.binding_name(h).is_none())
+            || self.bindings.iter().any(|b| !self.local_resource(&b.destination))) {
+            return Err("Name every local vault resource and keep gateway rules separate.".into());
         }
         super::tool::validate(self)?;
         if !self.trusted_ca.is_empty()
@@ -208,12 +246,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_vault_transport_is_explicit_and_separate() {
+        let mut p=WorkspacePolicy::default();
+        assert!(p.development_resources("example.com","demo","").is_err());
+        p.development_resources(LOCAL_VAULT,"demo=test","").unwrap();
+        let mut r=p.outbound.unwrap();
+        assert_eq!(r.transport().unwrap(),"builtin");
+        assert!(r.local_resource(r.resolve_resource("demo").unwrap()));
+        r.tools=serde_json::from_str(r#"[{"argv":["python3","test.py"],"approval":"ask","direct":[{"resource":"demo","env":"TEST_TOKEN"}]}]"#).unwrap();
+        r.validate().unwrap();
+        let host=&r.bindings[0].destination;
+        assert!(r.direct_summary("direct-0-nonce",host).unwrap().contains("python3 test.py"));
+        assert!(r.direct_summary("owner-tool-direct-0-nonce",host).unwrap().contains("TEST_TOKEN"));
+        assert!(r.direct_summary("direct-1-nonce",host).is_none());
+        assert!(r.direct_summary("direct-0-nonce","example.org").is_none());
+        r.proxy=Some("127.0.0.1:9876".parse().unwrap());
+        assert_eq!(r.transport().unwrap(),"127.0.0.1:9876");
+        r.local_vault=false;
+        assert!(r.validate().is_err());
+        r.local_vault=true;
+        r.hosts.push("example.org/deskvm/v1/test".into());
+        assert!(r.validate().is_err());
+        r.hosts.pop();
+        r.tools[0].direct.clear();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
     fn exact_resource_is_bound_to_both_policy_and_grant() {
         let alias = "gw.example.org/deskvm/v1/packages";
         let mut r = Outbound {
             bindings: vec![], tools: vec![],
             hosts: vec![alias.into(), "gw.example.org/deskvm/v1/logs".into(), "example.net".into()],
-            proxy: "127.0.0.1:8080".parse().unwrap(),
+            local_vault: false, proxy: Some("127.0.0.1:8080".parse().unwrap()),
             trusted_ca: String::new(),
         };
         r.validate().unwrap();

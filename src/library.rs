@@ -243,6 +243,16 @@ define_class!(
             if let Some(tag)=tag_of(sender) { self.act_on_workspace(tag); }
         }
 
+        #[unsafe(method(localVaultReply:))]
+        fn local_vault_reply(&self, value:&NSString) {
+            self.present_local_vault(value);
+        }
+
+        #[unsafe(method(vaultSource:))]
+        fn vault_source(&self,sender:&NSPopUpButton) {
+            self.update_resource_fields(sender);
+        }
+
         #[unsafe(method(directDelivery:))]
         fn direct_delivery(&self, sender: &NSPopUpButton) {
             self.update_direct_fields(sender);
@@ -3424,6 +3434,11 @@ impl Manager {
                     out += &format!("{n}\t{}\t{}\n", self.vm_state(&n), Self::summary(&n));
                 }
                 out
+            }
+            "vault-for-run" => {
+                let Some(v)=parts.next().and_then(|s|s.parse::<i64>().ok()) else {return "invalid\n".into()};
+                if parts.next().is_some() || !self.queue_local_vault(&name,v) {return "invalid\n".into()}
+                "ok\n".into()
             }
             "personal-vaults" | "personal-vault-example" => {
                 let selected = match (name.as_str(), parts.next(), parts.next()) {

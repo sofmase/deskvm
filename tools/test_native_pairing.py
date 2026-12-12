@@ -144,6 +144,25 @@ def check(lib):
             assert (term in text) == expected, text
     answer("Resources…")
     entry = modal("Add Direct…")
+    ui("field", window=entry["window"], tag=2040, choice=1)
+    ui("field", window=entry["window"], tag=2016, value="local")
+    answer("Add Direct…")
+    entry = modal("Add rule")
+    for tag, val in ((2021,"python3 tool.py"),(2023,"LOCAL_INPUT")):
+        ui("field", window=entry["window"], tag=tag, value=val)
+    answer("Add rule")
+    answer("Review resources")
+    local_text = "\n".join(modal("Grant access")["text"])
+    assert "Local vault" in local_text and "Built-in transport" in local_text and "LOCAL_INPUT" in local_text, local_text
+    assert "https://vault.deskvm" not in local_text
+    answer("Resources…")
+    entry = modal("Add Direct…")
+    ui("field", window=entry["window"], tag=2040, choice=0)
+    answer("Advanced…")
+    entry = modal("Review resources")
+    ui("field", window=entry["window"], tag=2018, value="")
+    answer("Basic")
+    entry = modal("Add Direct…")
     for tag, val in enumerate(("gw.example.org", "private", "8642"), 2015):
         ui("field", window=entry["window"], tag=tag, value=val)
     answer("Add Direct…")

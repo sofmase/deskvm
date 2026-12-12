@@ -148,7 +148,11 @@ def main():
     print("Ready for one request. Ctrl-C cancels. Session ends in 15 minutes.")
     client = PROVIDERS[config["provider"]]()
     try:
-        run(path, config, client)
+        if config.get("mode") == "direct":
+            import issuer
+            issuer.run(client, config)
+        else:
+            run(path, config, client)
     except Stop as e:
         print(e, flush=True)
     except (InterruptedError, KeyboardInterrupt, EOFError):

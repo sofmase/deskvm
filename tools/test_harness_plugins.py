@@ -103,6 +103,11 @@ class Plugins(unittest.TestCase):
         payload["policy"]["tools"][0]["mode"] = "direct"
         message = self.feedback("workspace_profile", {}, payload)
         self.assertIn("Direct exposes", message)
+        self.assertNotIn("Connect vault", message)
+        payload["policy"]["local_vault"] = True
+        local = self.feedback("workspace_profile", {}, payload)
+        self.assertIn("Connect vault", local)
+        self.assertNotIn("PRIVATE", local)
         self.assertIn("including the project folder", message)
         self.assertIn("diagnostics only when needed", message)
         self.assertNotIn("PRIVATE", message)

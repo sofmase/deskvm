@@ -6,6 +6,8 @@ A template gives several agents the same starting files, guest image and limits.
 
 For a feature that spans several repositories, follow [Develop a feature across repositories](DEVELOPMENT.md). The combined baseline includes each folder name and commit. The native picker supports several Git roots in one selection. A single folder retains the working-tree option.
 
+For [local Direct](LOCAL-VAULT.md) use the local vault flag and reserved resource names. A template carries the rules. A person connects the vault separately for each live lease.
+
 ## Decide whether a profile fits the job
 
 A **profile** describes a job and the limits on its copies. A **template** pins the starting files and environment for one version. The **access policy** determines who can use a profile and under what conditions. A **workspace** is one running or saved instance.

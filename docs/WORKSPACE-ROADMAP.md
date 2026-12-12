@@ -8,7 +8,7 @@ For first use with restricted downloads, follow [Install the Debian images](DEBI
 
 **One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Activity** for run history or **Connections** to review access. See [the Mac guide](GUIDE.md).
 
-See the [delivery board](../WORK.md) for scope and acceptance. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered substitution](BROKERED-DESIGN.md) is a design. Managed assignment remains deferred.
+See the [delivery board](../WORK.md) for scope and acceptance. The owner can [connect a local vault](LOCAL-VAULT.md) to one live run with a new choice or a confirmed saved selection. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered substitution](BROKERED-DESIGN.md) is a design. Managed assignment remains deferred.
 
 ## The delivery order
 
@@ -79,14 +79,14 @@ Potential extensions include group assignment through an identity provider such 
 | DevOps engineer | Linux terminal for approved CLI tools | Prefer short-lived read roles. The cloud provider sets their scope. |
 | Engineer serving several clients | One VM per client from a common definition | Independently verify routing and sign-in for each client. |
 | Developer reviewing dependencies | A disposable project with limited files and no unrelated credentials | Keep untrusted builds outside administration workspaces. |
-| Developer working with an agent | Reviewed repository copies and an ordinary install using configured dependencies | Keep provider tokens on an operator service. Review the patch before releasing the guest. |
+| Developer working with an agent | Reviewed repository copies and an ordinary install using configured dependencies | Choose local Direct for trusted commands or keep provider tokens on an operator service for mediated reads. Review the patch before releasing the guest. |
 | Owner of a vault record | One shared service check with a named approver | People can use direct or conditional access. Delegated checks require owner approval and can also require consent. |
 | On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
 | Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |
 
 ## Lightweight agent workspaces
 
-Start in a fresh chat after installing the native plugin. A [paired project](WORKSPACE-TEMPLATES.md) can describe its purpose and limits before any VM starts. Keep a coding agent on an approved project copy, review the result and discard the workspace. A new development profile should eventually support routine package reads through the company registry. Release automation stays in CI/CD.
+Start in a fresh chat after installing the native plugin. A [paired project](WORKSPACE-TEMPLATES.md) can describe its purpose and limits before any VM starts. Keep a coding agent on an approved project copy, review the result and discard the workspace. A reviewed Direct tool can use a temporary file for a normal install. Check registry and client compatibility before a pilot. Release automation stays in CI/CD.
 
 Choose [Light](GUIDE.md#light-workspaces) for an offline command or a project with an optional local preview. The harness keeps the conversation on the Mac. An agent can work in the VM, ask for a decision and let a person open Firefox there for the first time. Returning control keeps the live page. A fresh fork starts from the reviewed files with its own identity.
 

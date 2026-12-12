@@ -1,5 +1,5 @@
-// A workspace HTTPS request has one possible route: the owner's explicit CONNECT
-// proxy. Resolve once on the Mac and send the approved numeric address to the proxy.
+// Workspace gateway requests always use the configured proxy. Local Direct can
+// explicitly select the built-in TCP transport for a command-scoped tunnel.
 package main
 
 import (
@@ -63,9 +63,37 @@ func workspaceConnect(host, proxy string) error {
 	return err
 }
 
+// Resolve once, validate every answer and pin the numeric destination for this socket.
+func workspaceAddress(ctx context.Context, req workspaceRequest, lookup func(context.Context, string, string) ([]netip.Addr, error)) (string, error) {
+	locals, err := net.InterfaceAddrs()
+	if err != nil {
+		return "", errors.New("could not check Mac interface addresses")
+	}
+	var prefixes []netip.Prefix
+	for _, a := range locals {
+		p, e := netip.ParsePrefix(a.String())
+		if e != nil {
+			return "", errors.New("could not verify a Mac interface prefix")
+		}
+		prefixes = append(prefixes, p)
+	}
+	addrs, err := lookup(ctx, "ip", req.Host+".")
+	if err != nil || len(addrs) == 0 {
+		return "", errors.New("approved destination could not be resolved")
+	}
+	for _, addr := range addrs {
+		if !permittedAddress(addr, prefixes) {
+			return "", errors.New("destination resolves to a local or reserved address")
+		}
+	}
+	dest := netip.AddrPortFrom(addrs[0].Unmap(), 443).String()
+	return dest, nil
+}
+
 func workspaceTransfer(ctx context.Context, req workspaceRequest, lookup func(context.Context, string, string) ([]netip.Addr, error), tunnel bool) ([]byte, error) {
 	proxy, err := netip.ParseAddrPort(req.Proxy)
-	if err != nil || proxy.Port() == 0 || !proxy.Addr().IsLoopback() {
+	builtin := tunnel && req.Proxy == "builtin"
+	if !builtin && (err != nil || proxy.Port() == 0 || !proxy.Addr().IsLoopback()) {
 		return nil, errors.New("the workspace requires its configured loopback CONNECT proxy")
 	}
 	if len(req.Host) > 253 || !strings.Contains(req.Host, ".") || strings.HasSuffix(req.Host, ".") {
@@ -98,9 +126,22 @@ func workspaceTransfer(ctx context.Context, req workspaceRequest, lookup func(co
 		}
 		cfg.RootCAs = roots
 	}
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", proxy.String())
-	if err != nil {
-		return nil, fmt.Errorf("configured proxy unavailable: %w", err)
+	var raw net.Conn
+	var dest string
+	if builtin {
+		dest, err = workspaceAddress(ctx, req, lookup)
+		if err != nil {
+			return nil, err
+		}
+		raw, err = (&net.Dialer{}).DialContext(ctx, "tcp", dest)
+		if err != nil {
+			return nil, errors.New("approved destination unavailable")
+		}
+	} else {
+		raw, err = (&net.Dialer{}).DialContext(ctx, "tcp", proxy.String())
+		if err != nil {
+			return nil, fmt.Errorf("configured proxy unavailable: %w", err)
+		}
 	}
 	defer raw.Close()
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
@@ -108,36 +149,20 @@ func workspaceTransfer(ctx context.Context, req workspaceRequest, lookup func(co
 	if deadline, ok := ctx.Deadline(); ok {
 		raw.SetDeadline(deadline)
 	}
-	locals, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, errors.New("could not check Mac interface addresses")
-	}
-	var prefixes []netip.Prefix
-	for _, a := range locals {
-		p, e := netip.ParsePrefix(a.String())
-		if e != nil {
-			return nil, errors.New("could not verify a Mac interface prefix")
+	if !builtin {
+		dest, err = workspaceAddress(ctx, req, lookup)
+		if err != nil {
+			return nil, err
 		}
-		prefixes = append(prefixes, p)
-	}
-	addrs, err := lookup(ctx, "ip", req.Host+".")
-	if err != nil || len(addrs) == 0 {
-		return nil, errors.New("approved destination could not be resolved")
-	}
-	for _, addr := range addrs {
-		if !permittedAddress(addr, prefixes) {
-			return nil, errors.New("destination resolves to a local or reserved address")
+		connect := &http.Request{Method: "CONNECT", URL: &url.URL{Opaque: dest}, Host: dest}
+		if err = connect.Write(raw); err != nil {
+			return nil, err
 		}
-	}
-	dest := netip.AddrPortFrom(addrs[0].Unmap(), 443).String()
-	connect := &http.Request{Method: "CONNECT", URL: &url.URL{Opaque: dest}, Host: dest}
-	if err = connect.Write(raw); err != nil {
-		return nil, err
-	}
-	br := bufio.NewReader(io.LimitReader(raw, 32768))
-	resp, err := http.ReadResponse(br, connect)
-	if err != nil || resp.StatusCode != 200 || br.Buffered() != 0 {
-		return nil, errors.New("configured proxy refused the destination")
+		br := bufio.NewReader(io.LimitReader(raw, 32768))
+		resp, err := http.ReadResponse(br, connect)
+		if err != nil || resp.StatusCode != 200 || br.Buffered() != 0 {
+			return nil, errors.New("configured proxy refused the destination")
+		}
 	}
 	if tunnel {
 		// The guest handles TLS. This socket carries no operator-injected headers.
