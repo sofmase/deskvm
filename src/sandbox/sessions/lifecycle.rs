@@ -158,6 +158,9 @@ pub(super) fn request(
                 .get(&s.session)
                 .ok_or("Workspace VM unavailable.")?
                 .clone();
+            if worker.window.as_ref().is_some_and(|link| link.is_starting()) {
+                return Err("Wait for Firefox to finish opening before parking.".into());
+            }
             let runtime = b.db.runtime(&s.session)?;
             let live = live_path(&s.session, runtime.as_ref())?;
             let source = if runtime.as_ref().and_then(|r| r.attempt.as_ref()).is_some() {

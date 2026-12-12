@@ -7,7 +7,7 @@ import time
 from workspace_browser_fixture import button_visible
 
 
-def prepare_browser_project(lib, html=None):
+def prepare_browser_project(lib, html=None, *, lightweight=False, memory_gib=2):
     def cli(*args):
         result=lib.cli(*args)
         if result.returncode:
@@ -33,7 +33,10 @@ def prepare_browser_project(lib, html=None):
     cli("project","save",src,"HEAD",baseline)
     key=lib.root/"browser.key"
     policy=lib.root/"policy.json"
-    policy.write_text(json.dumps({"browser":True}))
+    config = {"browser": True, "memory_gib": memory_gib}
+    if lightweight:
+        config["lightweight"] = True
+    policy.write_text(json.dumps(config))
     cli("workspace","pair","Browser harness","web",key,baseline,policy)
     return key, prepare_seconds
 

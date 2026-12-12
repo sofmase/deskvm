@@ -72,7 +72,7 @@ pub(super) fn version() -> Result<String, String> {
     Ok(sha)
 }
 
-fn prepare_volume(dest: Option<&Path>, expected: Option<&str>) -> Result<(), String> {
+pub(super) fn prepare_volume(dest: Option<&Path>, expected: Option<&str>) -> Result<(), String> {
     let pack = pack_path();
     if !pack.is_file() {
         return Err("Install the matching Firefox runtime with deskvm workspace install-browser-runtime FILE.".into());
@@ -158,6 +158,11 @@ fn rebuild(
 
 pub(super) fn write_seed(seed: &Path, data: &mut String, expected: Option<&str>) -> Result<(), String> {
     prepare_volume(Some(&seed.parent().unwrap().join("browser-runtime.iso")), expected)?;
+    write_boot_files(data);
+    Ok(())
+}
+
+pub(super) fn write_boot_files(data: &mut String) {
     let greetd = "[terminal]\nvt = 7\n[default_session]\ncommand = \"/usr/sbin/agreety\"\nuser = \"_greetd\"\n[initial_session]\ncommand = \"/usr/local/lib/deskvm/browser-start\"\nuser = \"deskvm-screen\"\n";
     for (path, mode, body) in [
         (
@@ -192,5 +197,4 @@ pub(super) fn write_seed(seed: &Path, data: &mut String, expected: Option<&str>)
             crate::indent(body)
         ));
     }
-    Ok(())
 }

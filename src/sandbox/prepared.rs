@@ -1,4 +1,4 @@
-//! Opt-in prepared command OS experiment; no tenant state enters this cache.
+//! Sealed offline command and browser images; no tenant state enters this cache.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
@@ -50,10 +50,26 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 pub(super) fn enabled(policy: &WorkspacePolicy, outbound: bool) -> bool {
-    std::env::var("DESKVM_PREPARED_OS").as_deref() == Ok("1") && !policy.browser && !outbound
+    !outbound && (policy.lightweight
+        || (!policy.browser && std::env::var("DESKVM_PREPARED_OS").as_deref() == Ok("1")))
 }
 
-fn recipe(image_sha: &str) -> String {
+fn browser_files() -> String {
+    let mut data = String::new();
+    browser::write_boot_files(&mut data);
+    for (path, content) in [
+        ("deskvm-browser.socket", include_str!("../../guest/sandbox/deskvm-browser.socket")),
+        ("deskvm-browser@.service", include_str!("../../guest/sandbox/deskvm-browser@.service")),
+    ] {
+        data.push_str(&format!(
+            "  - path: /etc/systemd/system/{path}\n    permissions: '0644'\n    content: |\n{}",
+            crate::indent(content)
+        ));
+    }
+    data
+}
+
+fn recipe(image_sha: &str, graphical: bool) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"deskvm-prepared-command-v1\0");
@@ -65,6 +81,9 @@ fn recipe(image_sha: &str) -> String {
         hash.update([0]);
         hash.update(bytes.as_bytes());
         hash.update([0]);
+    }
+    if graphical {
+        hash.update(browser_files().as_bytes());
     }
     hash.finalize()
         .iter()
@@ -214,11 +233,15 @@ pub(super) fn launch_seed(
     iso(dir)
 }
 
-fn builder_seed(dir: &Path, mac: &str, recipe: &str, nonce: &str) -> Result<(), String> {
+fn builder_seed(dir: &Path, mac: &str, recipe: &str, nonce: &str, graphical: bool) -> Result<(), String> {
     let seed = dir.join("seed");
     private_dir(&seed)?;
     let mut data = String::from("#cloud-config\nusers:\n  - name: deskvm-runner\n    lock_passwd: true\n    shell: /bin/sh\nssh_pwauth: false\ndisable_root: true\nwrite_files:\n");
-    let service = format!("[Unit]\nDescription=Seal pristine DeskVM command image\nAfter=cloud-final.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/prepared_seal.py {recipe} {nonce}\nTimeoutStartSec=60\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/hvc0\n");
+    if graphical {
+        data = data.replace("ssh_pwauth:", "  - name: deskvm-screen\n    lock_passwd: true\n    shell: /bin/sh\nssh_pwauth:");
+        data.push_str(&browser_files());
+    }
+    let service = format!("[Unit]\nDescription=Seal pristine DeskVM workspace image\nAfter=cloud-final.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I /usr/local/lib/deskvm/prepared_seal.py {recipe} {nonce}\nTimeoutStartSec=60\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/hvc0\n");
     for (path, content) in FILES.iter().copied().chain([
         ("/usr/local/lib/deskvm/prepared-recipe", recipe),
         ("/etc/systemd/system/deskvm-prepared-seal.service", &service),
@@ -259,8 +282,11 @@ fn build(
     let mut nonce = [0u8; 32];
     getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
     let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    builder_seed(stage, &mac, recipe, &nonce)?;
-    let (config, peer) = configuration(stage, &mac, policy)?;
+    builder_seed(stage, &mac, recipe, &nonce, policy.browser)?;
+    // The sealed base never sees project data or the separately verified browser pack.
+    let mut builder = policy.clone();
+    builder.browser = false;
+    let (config, peer) = configuration(stage, &mac, &builder)?;
     unsafe {
         let serial = VZVirtioConsoleDeviceSerialPortConfiguration::new();
         let attachment = VZFileSerialPortAttachment::initWithURL_append_error(
@@ -363,7 +389,11 @@ pub(super) fn create(
     destination: &Path,
     policy: &WorkspacePolicy,
 ) -> Result<String, String> {
-    let cache = vms_root().join(".cache/prepared-command-v1");
+    let cache = vms_root().join(if policy.browser {
+        ".cache/prepared-browser-v1"
+    } else {
+        ".cache/prepared-command-v1"
+    });
     private_dir(&cache)?;
     sync_dir(cache.parent().ok_or("Missing cache parent")?)?;
     let lock = OpenOptions::new()
@@ -391,7 +421,7 @@ pub(super) fn create(
     // Any failure retains the cache exclusion until this CLI/worker exits. A
     // surviving VZ transition must not race a replacement builder's cleanup.
     let lock = std::mem::ManuallyDrop::new(lock);
-    let recipe = recipe(image_sha);
+    let recipe = recipe(image_sha, policy.browser);
     let current = cache.join(&recipe);
     if !current.exists() {
         // No cache artifact is a live VM disk: all workspaces own independent clones.
@@ -444,4 +474,20 @@ pub(super) fn create(
     clone_verified(&current, &recipe, destination)?;
     drop(std::mem::ManuallyDrop::into_inner(lock));
     Ok(recipe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_and_command_recipes_cannot_alias() {
+        assert_ne!(recipe("image", false), recipe("image", true));
+        assert_ne!(recipe("other", true), recipe("image", true));
+        let mut policy = WorkspacePolicy { browser: true, ..Default::default() };
+        assert!(!enabled(&policy, false));
+        policy.lightweight = true;
+        assert!(enabled(&policy, false));
+        assert!(!enabled(&policy, true));
+    }
 }

@@ -39,6 +39,8 @@ deskvm sandbox run -- uname -sm
 
 This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
 
+For repeated offline tasks, try `deskvm sandbox run --light -- uname -sm`. The first run prepares a clean disk. Later runs start a fresh one-CPU, 1 GiB VM from it. For project work, [Light with Firefox on demand](docs/GUIDE.md#light-workspaces) starts the browser only when you or the agent first view the page.
+
 For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
 Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES.md) to give a reviewer read-only files and a builder a writable copy of the same version. Each gets its own VM and permissions.

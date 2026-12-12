@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 const PORT: u32 = 7101;
 const MAX_REQUEST: usize = 128 * 1024;
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
-const HELP: &str = "usage: deskvm sandbox run [--json] [--cancel-on-stdin-close] [--client-key FILE [--conversation ID] [--call-id ID]] [--timeout SECONDS] -- PROGRAM [ARG ...]";
+const HELP: &str = "usage: deskvm sandbox run [--light] [--json] [--cancel-on-stdin-close] [--client-key FILE [--conversation ID] [--call-id ID]] [--timeout SECONDS] -- PROGRAM [ARG ...]";
+// The isolated worker runs one VM. Its stdin reader can request activation
+// while the VZ thread is servicing a long-running command.
+static OPEN_BROWSER: AtomicBool = AtomicBool::new(false);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn interrupted(_: libc::c_int) {
@@ -397,6 +400,16 @@ impl Machine {
         self.execute_cancelable(request, timeout, output, None)
     }
 
+    fn poll_browser(&self) {
+        if OPEN_BROWSER.swap(false, Ordering::AcqRel) {
+            // The guest socket activates a fixed service on accept. No guest
+            // command or user data crosses this channel. Only the graphical
+            // handshake and an acknowledged fence confirm success.
+            let wake = RcBlock::new(|_: *mut VZVirtioSocketConnection, _: *mut NSError| {});
+            unsafe { self.device.connectToPort_completionHandler(7112, &wake) };
+        }
+    }
+
     fn execute_cancelable(
         &self,
         request: Vec<u8>,
@@ -472,6 +485,7 @@ impl Machine {
             });
             let mut cancel_deadline = None;
             let result = loop {
+                self.poll_browser();
                 match rx.try_recv() {
                     Ok(r) => break r,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -550,6 +564,7 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
     while let Some(option) = options.next() {
         match option.as_str() {
             "--json" => capture = true,
+            "--light" => context.light = true,
             "--cancel-on-stdin-close" => cancel_on_close = true,
             "--client-key" | "--conversation" | "--call-id" => {
                 let value = options.next().ok_or(HELP)?.as_str();
@@ -699,6 +714,12 @@ fn prepare_traced(
     let mac = random_mac();
     mark("identity_created");
     if let Some(recipe) = prepared_recipe {
+        if policy.browser {
+            browser::prepare_volume(
+                Some(&dir.join("browser-runtime.iso")),
+                policy.template.as_ref().and_then(|t| t.browser_sha256.as_deref()),
+            )?;
+        }
         prepared::launch_seed(dir, baseline, policy.read_only, &recipe)?;
     } else {
         seed(dir, &mac, baseline, policy, outbound)?;

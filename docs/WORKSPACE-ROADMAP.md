@@ -70,6 +70,12 @@ Potential extensions include group assignment through an identity provider such 
 | On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
 | Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |
 
+## Lightweight agent workspaces
+
+Choose [Light](GUIDE.md#light-workspaces) for an offline command or a project with an optional local preview. The harness keeps the conversation on the Mac. An agent can work in the VM, ask for a decision and let a person open Firefox there for the first time. Returning control keeps the live page. A fresh fork starts from the reviewed files with its own identity.
+
+Measure time to the first command separately from time to a successful browser click. The current browser path still needs the Debian desktop image. The next comparison should trim its dependencies and measure cold download, memory and compatibility before changing the default.
+
 ## Release checks
 
 Run `python3 tools/test-personal-vault.py` with Python cryptography 40 or later, `cargo test --release --locked`, `go test ./...` in `net`, and `python3 -m unittest discover -s integrations/access`. Build with `./build.sh`. Run `python3 tools/test-personal-workspaces.py target/release/deskvm.app/Contents/MacOS/deskvm` and supply `--image PATH` for the stopped-VM checks. Use a fresh isolated root and free ports for every live trial. Verify a visible browser window, clipboard settings, absence of the Mac folder device, reuse of the correct shortcut and a complete synthetic approval cycle. Never use company credentials for a demo.

@@ -8,12 +8,14 @@ license: MIT
 
 Use DeskVM on the Apple silicon Mac running the harness or its configured VM tools. Honor an explicitly named VM or workspace first. If this chat already has a retained workspace, reconnect with its saved session and run. If that target is unavailable, report the problem before choosing another VM. For a new task, choose based on what must survive the next tool call.
 
-- **One command.** Use the configured `run_in_vm` tool, or run `deskvm sandbox run --json -- uname -sm` from the Mac. The default disposable guest is offline. Its disk goes away when the command finishes.
+- **One command.** Use the configured `run_in_vm` tool, or run `deskvm sandbox run --json -- uname -sm` from the Mac. The default disposable guest is offline. Its disk goes away when the command finishes. On builds that list `--light`, `deskvm sandbox run --light --json -- uname -sm` uses one CPU and 1 GiB. The first run prepares a reusable clean disk.
 - **A project, browser, or human decision.** Acquire a retained workspace on the paired connection before starting. Use the approved project baseline. Save the session and run from `acquire_workspace`. Poll `workspace_status` through startup. When the phase is `ready` and the owner is `agent`, save the current version. Use that lease for file, command, and browser tools. Reuse the same operation ID and arguments when recovering a lost response.
 - **A dedicated personal app or an enrolled check.** Use the dedicated personal commands below. Do not connect over SSH or assume agent control.
 - **An ordinary personal VM.** Exclude dedicated apps and the vault VM. If the person requested their own general-purpose VM, use `deskvm list` to identify it. Check `deskvm status NAME` before working there. Use `deskvm ssh NAME uname -sm` to verify the guest. Ask which VM they mean if the name is ambiguous.
 
 If a person needs time to review the result, set `run_seconds` shorter than `ttl_seconds` when supported. Give them the returned deletion time. Use `help_seconds` only when a missed answer should stop the whole run. If status is `retained`, the decision is `kept`, `help_expired` or `run_expired`, or Deep Agents raises `RunStopped`, tell the person why the run ended. Stop using that workspace. Never retry for a lease, launch a substitute or release the person's copy.
+
+For a Light workspace, check the approved policy. If `lightweight` and `browser` are both true, `ready` means commands can run. The first `observe_workspace_window` (Deep Agents `observe_window`) or **Open Firefox** starts the local project preview in this VM. Avoid polling the window for status. A person may open it first. After handback, observe again with the new lease before sending input. Never add a browser, network access or a personal login to a command-only task.
 
 For long commands, if the harness offers `workspace_command_output`, call `execute_in_workspace` with `stream=true`. Save the lease and operation. Read both output channels, then save `next_cursor` for the next page. Continue through `done=true` and check the exit status. Reconnect with the same lease after an interruption. Stop reading when ownership changes.
 

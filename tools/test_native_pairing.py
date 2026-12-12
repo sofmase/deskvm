@@ -56,13 +56,16 @@ def check(lib):
         view = modal(button)
         ui("answer", window=view["window"], button=button)
 
-    def fill(source=0, browser=False, short=0):
+    def fill(source=0, browser=False, short=0, light=False):
         press("connect")
         view = modal("Review files")
         for tag, value in ((2001, "Identical harness"), (2002, "native-project"), (2003, str(nested))):
             ui("field", window=view["window"], tag=tag, value=value)
         # Firefox is not offered until the pinned runtime is installed.
-        ui("field", window=view["window"], tag=2006, choice=1, denied=not browser)
+        if not browser:
+            ui("field", window=view["window"], tag=2006, choice=2, denied=True)
+        if browser or light:
+            ui("field", window=view["window"], tag=2006, choice=3 if browser and light else 1)
         for tag, choice in ((2004, source), (2005, 1), (2007, 0), (2009, short), (2010, short)):
             ui("field", window=view["window"], tag=tag, choice=choice)
         answer("Review files")
@@ -70,7 +73,10 @@ def check(lib):
         text = "\n".join(review["text"])
         assert f"Repository: {repo.resolve()}\n" in text and "sibling.txt" in text and "web/page.txt" in text, text
         assert "private ignored" not in text and "untracked.txt" not in text and "ignored.txt  (" not in text
-        assert "Read-only files; 1 CPUs; 2 GiB RAM" in text
+        assert f"Read-only files; 1 CPUs; {1 if light else 2} GiB RAM" in text
+        if light:
+            assert "Light · commands and files" in text
+            assert ("Firefox on first view" if browser else "no browser") in text
         assert f"Command limit: {[10,30][short]} seconds. VM lifetime ceiling: {[300,900][short]} seconds." in text
         assert "Skipped paths:\nlink" in text
         assert ("saved tracked files" if source == 0 else "latest commit (HEAD)") in text
@@ -100,6 +106,9 @@ def check(lib):
     lib.cli("activity").check_returncode()
     press("connect")
     modal("Review files")
+    answer("Cancel")
+    no_grant()
+    fill(light=True)
     answer("Cancel")
     no_grant()
     fill(source=1)
@@ -251,6 +260,9 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
             lib.root / ".cache/deskvm-debian13-desktop-v2-arm64.qcow2"], check=True)
         lib.cli("workspace", "install-browser-runtime", lib.args.browser_pack).check_returncode()
         before = set(key.parent.glob("*.key"))
+        fill(browser=True, light=True)
+        answer("Cancel")
+        assert set(key.parent.glob("*.key")) == before
         fill(browser=True, short=1)
         installed = lib.root / ".cache/deskvm-workspace-browser-v1.tar"
         parked = lib.root / "parked-runtime.tar"
@@ -285,6 +297,10 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
                 state = await harness.ready(await harness.call("acquire_workspace", request_id="browser-default"))
                 assert 0 < state["expires"] - time.time() <= 900
                 assert state["policy"].get("template") == browser_config["policy"].get("template")
+                if browser_config["policy"].get("lightweight"):
+                    assert state["policy"]["lightweight"] and state["policy"]["memory_gib"] == 1
+                    cold = await harness.command(state, "cold", ["test", "!", "-e", "/run/deskvm-browser-ready"])
+                    assert cold["exit_code"] == 0, cold
                 observed = await harness.client.call_tool("observe_workspace_window", dict(lease=lease(state)))
                 assert not observed.isError and any(c.type == "image" for c in observed.content), observed
                 assert (await harness.call("run_in_vm", argv=["uname", "-s"]))["stdout"].strip() == "Linux"
@@ -298,6 +314,13 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
         assert direct["policy"]["max_ttl_seconds"] == 900
         asyncio.run(browser_first_call(direct))
         print("PASS: missing Firefox runtime prevents a new grant; installed runtime supports the native 900/30-second profile through displayed MCP settings", flush=True)
+
+        fill(browser=True, light=True, short=1)
+        answer("Grant access")
+        light = connection_settings()
+        assert light["policy"]["lightweight"] and light["policy"]["memory_gib"] == 1
+        asyncio.run(browser_first_call(light))
+        print("PASS: native 1 GiB Light pairing, MCP command before first Firefox view, then guest pixels", flush=True)
 
     # Same-name connections stay distinct, and revocation targets only one grant.
     other_key, other_id = lib.pair("Identical harness")

@@ -66,6 +66,7 @@ fn public_policy<S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     let mut policy = json!({"cpus":p.cpus,"memory_gib":p.memory_gib,"max_command_seconds":p.max_command_seconds,"max_ttl_seconds":p.max_ttl_seconds,"read_only":p.read_only,"browser":p.browser,"https_destinations":p.outbound.as_ref().map(|r|&r.hosts)});
+    if p.lightweight { policy["lightweight"] = json!(true); }
     if let Some(template) = &p.template {
         policy["template"] = json!(template);
     }

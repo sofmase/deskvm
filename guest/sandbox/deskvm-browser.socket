@@ -1,0 +1,12 @@
+[Unit]
+Description=Start this workspace's Firefox preview on first use
+Requires=deskvm-workspace-prepare.service
+After=deskvm-workspace-prepare.service
+
+[Socket]
+ListenStream=vsock::7112
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

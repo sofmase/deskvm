@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare Firefox in the running workspace
+Requires=deskvm-workspace-prepare.service dev-vdc.device
+After=deskvm-workspace-prepare.service dev-vdc.device
+ConditionPathExists=/run/deskvm-prepare-ready
+ConditionPathExists=!/run/deskvm-browser-ready
+
+[Service]
+Type=oneshot
+StandardInput=socket
+StandardOutput=journal
+ExecStart=/usr/local/lib/deskvm/browser-provision
+TimeoutStartSec=30

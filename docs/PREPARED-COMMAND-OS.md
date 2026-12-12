@@ -2,8 +2,27 @@
 
 `DESKVM_PREPARED_OS=1` opts an isolated library into a prepared OS disk for **offline,
 command-only** workspaces and disposable commands. The ordinary path remains the
-default. Graphical and approved-HTTPS workspaces continue to use their existing path.
-This experiment does not prewarm a running VM or fork saved memory.
+default. The environment switch leaves graphical and approved-HTTPS workspaces on their existing paths.
+
+[Light workspaces](GUIDE.md#light-workspaces) use explicit offline policies or `sandbox run --light` without this environment switch. The command variant shares this command cache. The browser variant uses a separate `.cache/prepared-browser-v1` recipe, including the preview scripts and activation units. The builder receives no project, runtime pack or browser session. A fresh VM attaches the verified pack read-only before boot. The worker requests activation over vsock port 7112 after an authorized observation. The runner cannot open vsock connections. The Library waits for the full frame and an acknowledged control fence before delivering input.
+
+Each clone boots a new kernel. A fork starts from the approved files and does not copy running processes or browser state.
+
+## Firefox on first view
+
+A development build on one Apple M5 Mac with 24 GiB ran the same small project page, Firefox pack, two virtual CPUs and 2 GiB per VM. All 20 cached singles and 20 cached pairs per path completed. The click measurement starts at acquisition and ends when the visible page changes. Both members of a pair must respond. Other work ran on the Mac during these trials.
+
+| Cached request | Ordinary median | Light median | Ordinary p95 | Light p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Single VM ready | 6.30 s | 2.51 s | 7.12 s | 3.97 s |
+| Single confirmed click | 6.84 s | 4.80 s | 7.87 s | 7.31 s |
+| Both clicks confirmed | 7.49 s | 5.57 s | 10.28 s | 8.01 s |
+
+The ordinary path waits for a window before declaring readiness. Light exposes the command service first. The first click without an existing raw disk cache took 14.06 s on the ordinary path and 18.40 s on Light, including its one-time sealing step. Download and pack installation were outside the timer. These are development measurements on a synthetic page. They do not estimate total Mac memory consumption or predict performance on a large app.
+
+Run `tools/benchmark-browser-workspaces.py` once with defaults and once with `--light` using the same local template, desktop template and browser pack. Choose a different output file each time. Use `--light --memory-gib 1` for the smaller configuration. `tools/test_light_workspaces.py` covers real 1 GiB forks, command concurrency, parking and return of control.
+
+## Earlier command trials
 
 Retained workers inherit this setting from their library process. For disposable MCP
 calls, set `DESKVM_PREPARED_OS=1` explicitly in the MCP server's environment as well;

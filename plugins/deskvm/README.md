@@ -33,6 +33,10 @@ codex plugin add deskvm@deskvm-tools
 
 Restart the session. In `/hooks` or **Settings → Hooks**, review the command for `deskvm@deskvm-tools` before trusting it. Codex can load the skill while the hook awaits review. A changed hook may need review again. Codex uses the documented compatibility manifest because CLI 0.163.0 loaded the skill but omitted the hook in our portable-manifest test.
 
+## Light workspaces
+
+For a project that may need a visual check, choose **Light · Firefox on demand** when pairing. Both hosts can work with files and commands immediately after readiness. The first window observation or **Open Firefox** starts a local preview inside that VM. If the person opens it first, wait for their decision, then use the new lease to view the same page. A Light command-only connection stays headless. The plugin never grants browser or network access.
+
 ## Connect one chat
 
 Already using the DeskVM adapter? Keep the server name `deskvm`, verify the chat binding and skip the launcher. Otherwise use [chat.py](chat.py) from this folder. The launcher passes a session-specific server configuration to the CLI. It uses the adapter and binary from the same DeskVM app, without writing a global MCP configuration. It does not disable other tools. Use a trusted host configuration and a fresh terminal for each chat.

@@ -12,6 +12,13 @@ for path in /usr/lib/firefox-esr /usr/share/firefox-esr /etc/firefox-esr; do
 done
 install -m 0644 "$runtime/usr/share/applications/firefox-esr.desktop" /usr/share/applications/
 install -m 0755 "$runtime/deskvm-coherence" /usr/local/bin/deskvm-coherence
+if [ -f /run/deskvm-prepare-ready ]; then
+    # The sealed image already has its units, session link and service masks.
+    systemctl start deskvm-preview.service
+    touch /run/deskvm-browser-ready
+    systemctl --no-block start greetd
+    exit 0
+fi
 systemctl mask --now ssh.socket ssh.service
 systemctl --global mask deskvm-coherence.service
 systemctl daemon-reload

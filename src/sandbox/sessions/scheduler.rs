@@ -82,14 +82,11 @@ pub(super) fn admit(shared: &Shared, b: &mut Broker) -> Result<()> {
                 if reply["ready"] == true
                     && let Some(link) = &worker.window
                 {
-                    link.start(
-                        s.version,
-                        if matches!(s.owner.as_str(), "agent" | "human") {
-                            &s.owner
-                        } else {
-                            "nobody"
-                        },
-                    )?;
+                    if reply["deferred"] == true && s.policy.lightweight {
+                        link.defer();
+                    } else {
+                        link.start(s.version, window_owner(&s))?;
+                    }
                 }
                 Ok(reply)
             });

@@ -128,6 +128,17 @@ impl Manager {
     fn pairing_form(&self) -> Option<PairingSetup> {
         let mut draft = PairingSetup::default();
         let browser_installed = sessions::browser_installed();
+        let mut memory_choice = 0;
+        let mut tool_choice = 0;
+        let mut tools = vec![("Commands and files", false, false)];
+        if browser_installed {
+            tools.push(("Commands, files and Firefox", false, true));
+        }
+        tools.push(("Light · Commands", true, false));
+        if browser_installed {
+            tools.push(("Light · Firefox on demand", true, true));
+        }
+        let titles: Vec<_> = tools.iter().map(|entry| entry.0).collect();
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Connect a local harness"));
@@ -187,17 +198,7 @@ impl Manager {
                 2005,
                 128.0,
             );
-            let browser = choice(
-                "Tools",
-                if browser_installed {
-                    &["Commands and files", "Commands, files and Firefox"]
-                } else {
-                    &["Commands and files"]
-                },
-                usize::from(draft.policy.browser),
-                2006,
-                160.0,
-            );
+            let browser = choice("Tools", &titles, tool_choice, 2006, 160.0);
             let cpus = choice(
                 "CPUs per VM",
                 &["1", "2", "3", "4"],
@@ -207,8 +208,8 @@ impl Manager {
             );
             let memory = choice(
                 "RAM per VM",
-                &["2 GiB", "3 GiB", "4 GiB"],
-                (draft.policy.memory_gib - 2) as usize,
+                &["Automatic · 1 GiB for Light, 2 GiB otherwise", "2 GiB", "3 GiB", "4 GiB"],
+                memory_choice,
                 2008,
                 224.0,
             );
@@ -267,6 +268,14 @@ impl Manager {
             if answer == 1001 {
                 return None;
             }
+            tool_choice = browser.indexOfSelectedItem() as usize;
+            memory_choice = memory.indexOfSelectedItem() as usize;
+            let &(_, lightweight, firefox) = tools.get(tool_choice)?;
+            let memory_gib = match memory_choice {
+                0 if lightweight => 1,
+                0 => 2,
+                n => n as u64 + 1,
+            };
             draft = PairingSetup {
                 label: client.stringValue().to_string().trim().into(),
                 project: project.stringValue().to_string().trim().into(),
@@ -280,9 +289,10 @@ impl Manager {
                 .into(),
                 policy: crate::sandbox::WorkspacePolicy {
                     cpus: cpus.indexOfSelectedItem() as usize + 1,
-                    memory_gib: memory.indexOfSelectedItem() as u64 + 2,
+                    memory_gib,
                     read_only: access.indexOfSelectedItem() == 1,
-                    browser: browser.indexOfSelectedItem() == 1,
+                    browser: firefox,
+                    lightweight,
                     max_command_seconds: command_values[command.indexOfSelectedItem() as usize],
                     max_ttl_seconds: ttl_values[ttl.indexOfSelectedItem() as usize],
                     outbound: None,
@@ -458,7 +468,11 @@ impl Manager {
             setup.policy.memory_gib,
             setup.policy.max_command_seconds,
             setup.policy.max_ttl_seconds,
-            if setup.policy.browser {
+            if setup.policy.lightweight && setup.policy.browser {
+                "Light · commands and files, Firefox on first view"
+            } else if setup.policy.lightweight {
+                "Light · commands and files, no browser"
+            } else if setup.policy.browser {
                 "commands, files and Firefox"
             } else {
                 "commands and files"

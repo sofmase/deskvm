@@ -121,7 +121,7 @@ fn occupancy(root: &Path) -> Result<Occupancy, String> {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                 .and_then(|v| v["memory_gib"].as_u64())
-                .filter(|v| (2..=4).contains(v))
+                .filter(|v| (1..=4).contains(v))
                 .unwrap_or(4);
             result.count += 1;
             result.memory += memory;
@@ -214,7 +214,7 @@ impl Slot {
             return Ok(None);
         };
         let limits = Limits::read(root)?;
-        if !(2..=4).contains(&memory) || memory > limits.memory_gib {
+        if !(1..=4).contains(&memory) || memory > limits.memory_gib {
             return Err(format!(
                 "This VM requires {memory} GiB; the library's agent RAM budget is {} GiB.",
                 limits.memory_gib

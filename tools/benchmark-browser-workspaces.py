@@ -111,7 +111,11 @@ def main():
     for name in ("binary", "template", "desktop-template", "browser-pack", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=20)
+    parser.add_argument("--light", action="store_true", help="Use prepared Firefox on demand")
+    parser.add_argument("--memory-gib", type=int, choices=(1, 2, 3, 4), default=2)
     args = parser.parse_args()
+    if args.memory_gib == 1 and not args.light:
+        parser.error("1 GiB requires --light")
     if args.rounds < 1:
         parser.error("rounds must be positive")
     if args.output.exists():
@@ -124,7 +128,8 @@ def main():
         "memory_bytes": int(system("sysctl", "-n", "hw.memsize")),
         "macos": system("sw_vers", "-productVersion"),
         "vcpu_per_vm": 2,
-        "gib_per_vm": 2,
+        "gib_per_vm": args.memory_gib,
+        "lightweight": args.light,
         "fixture": "One committed index.html. Each VM uses a fresh copy of the approved "
                    "project. The test checks the button pixel before clicking.",
         "single": [],
@@ -144,7 +149,7 @@ def main():
         lib = Library(args, Path(directory))
         try:
             lib.start()
-            key, installation = prepare_browser_project(lib)
+            key, installation = prepare_browser_project(lib, lightweight=args.light, memory_gib=args.memory_gib)
             report["install_seconds"] = round(installation, 3)
             report["project_bytes"] = (lib.root / "web-project/index.html").stat().st_size
             report["first_without_raw_disk_cache"] = measure(lib, key, 1)

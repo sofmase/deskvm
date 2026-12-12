@@ -25,6 +25,8 @@ struct Picture {
 }
 #[derive(Default)]
 struct State {
+    deferred: bool,
+    requested: Option<std::time::Instant>,
     picture: Picture,
     hello: bool,
     error: Option<String>,
@@ -100,6 +102,8 @@ impl Picture {
         Ok(())
     }
 }
+const FIRST_VIEW_TIMEOUT: Duration = Duration::from_secs(20);
+
 impl Link {
     pub(super) fn new(stream: UnixStream) -> Result<Arc<Self>> {
         let mut read = stream.try_clone().map_err(|e| e.to_string())?;
@@ -197,10 +201,45 @@ impl Link {
             self.changed.notify_all();
         }
     }
+    pub(super) fn defer(&self) {
+        self.state.lock().unwrap().deferred = true;
+    }
+    pub(super) fn request_start(&self, trigger: impl FnOnce() -> Result<()>) -> Result<bool> {
+        let mut s = self.state.lock().unwrap();
+        if !s.deferred {
+            return Ok(false);
+        }
+        if s.picture.closed {
+            return Err("Guest window unavailable.".into());
+        }
+        if !s.picture.seen_full && s.requested.is_none_or(|t| t.elapsed() >= FIRST_VIEW_TIMEOUT) {
+            trigger()?;
+            s.requested = Some(std::time::Instant::now());
+        }
+        Ok(true)
+    }
+    pub(super) fn is_starting(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        // A failed wake must not block parking a command-capable VM forever.
+        s.deferred && s.requested.is_some_and(|t| t.elapsed() < FIRST_VIEW_TIMEOUT)
+    }
+    pub(super) fn activate(&self, version: i64, owner: &str) -> Result<()> {
+        if self.state.lock().unwrap().deferred {
+            self.submit(version, owner, None, None)?;
+            self.state.lock().unwrap().deferred = false;
+        }
+        Ok(())
+    }
     pub(super) fn start(&self, version: i64, owner: &str) -> Result<()> {
+        self.wait_picture()?;
+        self.fence(version, owner)
+    }
+    pub(super) fn wait_picture(&self) -> Result<()> {
+        let state = self.state.lock().unwrap();
+        let timeout = if state.deferred { FIRST_VIEW_TIMEOUT } else { Duration::from_secs(70) };
         let (s, _) = self
             .changed
-            .wait_timeout_while(self.state.lock().unwrap(), Duration::from_secs(70), |s| {
+            .wait_timeout_while(state, timeout, |s| {
                 !s.picture.seen_full && !s.picture.closed
             })
             .unwrap();
@@ -213,13 +252,12 @@ impl Link {
                 s.error.as_deref().unwrap_or("timed out")
             ));
         }
-        drop(s);
-        self.fence(version, owner)
+        Ok(())
     }
     pub(super) fn observe(&self, after: Option<u64>, image: bool) -> Result<Value> {
         let s = self.state.lock().unwrap();
         let p = &s.picture;
-        if p.closed || !p.seen_full {
+        if s.deferred || p.closed || !p.seen_full {
             return Err("Guest window unavailable.".into());
         }
         let mut value = json!({"window":p.window,"title":p.title,"width":p.logical.0,"height":p.logical.1,"sequence":p.sequence});
@@ -233,7 +271,7 @@ impl Link {
     pub(super) fn validate(&self, window: u32, input: &Input) -> Result<()> {
         let s = self.state.lock().unwrap();
         let p = &s.picture;
-        if p.closed || p.window != window || window == 0 {
+        if s.deferred || p.closed || p.window != window || window == 0 {
             return Err("Window closed or changed.".into());
         }
         let valid = match *input {
@@ -248,6 +286,10 @@ impl Link {
         Ok(())
     }
     pub(super) fn fence(&self, version: i64, owner: &str) -> Result<()> {
+        if self.state.lock().unwrap().deferred {
+            // No input is possible until activate acknowledges its initial fence.
+            return Ok(());
+        }
         self.submit(version, owner, None, None).map(|_| ())
     }
     pub(super) fn input(
@@ -271,7 +313,7 @@ impl Link {
         let (request, id) = {
             let mut s = self.state.lock().unwrap();
             let id = s.picture.window;
-            if s.picture.closed || id == 0 || window.is_some_and(|w| w != id) {
+            if (s.deferred && input.is_some()) || s.picture.closed || id == 0 || window.is_some_and(|w| w != id) {
                 return Err("Window closed or the target changed.".into());
             }
             s.next += 1;
@@ -347,4 +389,36 @@ fn png(w: usize, h: usize, bgra: &[u8]) -> Result<Vec<u8>> {
     );
     chunk(&mut out, b"IEND", &[]);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_observers_share_activation_but_input_requires_a_fence() {
+        let (host, _peer) = UnixStream::pair().unwrap();
+        let link = Link::new(host).unwrap();
+        link.defer();
+        assert!(!link.is_starting());
+        link.fence(1, "human").unwrap();
+        assert!(link.request_start(|| Err("disconnected".into())).is_err());
+        assert!(!link.is_starting());
+        assert!(link.request_start(|| Ok(())).unwrap());
+        assert!(link.request_start(|| panic!("duplicate activation")).unwrap());
+        assert!(link.is_starting());
+        link.state.lock().unwrap().requested = Some(std::time::Instant::now() - FIRST_VIEW_TIMEOUT);
+        assert!(!link.is_starting());
+        assert!(link.request_start(|| Ok(())).unwrap());
+        {
+            let mut s = link.state.lock().unwrap();
+            s.picture.seen_full = true;
+            s.picture.window = 7;
+        }
+        link.wait_picture().unwrap();
+        let key = Input::Key { code: 35, pressed: true };
+        assert!(link.validate(7, &key).is_err());
+        assert!(link.input(2, "human", 7, &key).is_err());
+        assert!(link.observe(None, false).is_err());
+    }
 }

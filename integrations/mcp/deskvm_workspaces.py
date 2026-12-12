@@ -273,7 +273,7 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
 
     @app.tool(structured_output=False)
     async def observe_workspace_window(lease: Lease, ctx: Context) -> types.CallToolResult:
-        """Observe this workspace's managed Firefox window. Input coordinates use its logical dimensions. Observation pauses during human control."""
+        """View the approved Firefox preview. The first view starts Firefox on Light workspaces. Use logical dimensions for input. Observation pauses during human control."""
         await checked(ctx, lease)
         result = await rpc("window_observe", **lease.model_dump(), image=True)
         pixels = result.pop("png")

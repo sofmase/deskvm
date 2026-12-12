@@ -291,7 +291,7 @@ class DeskVMSandbox(BaseSandbox):
 
         @tool
         def observe_window() -> list:
-            """See the current Firefox window. Use its window ID and logical dimensions for input."""
+            """View Firefox. The first view starts it in a Light browser workspace. Use its window ID and logical dimensions for input."""
             view = self.client.call("window_observe", **self._scope, version=self._version,
                                     image=True)
             pixels = view.pop("png")

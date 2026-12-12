@@ -381,6 +381,7 @@ fn validate_job(job: &Job) -> Result<()> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum WorkerRequest {
+    StartBrowser,
     Park { generation: String, version: i64 },
     Execute {
         operation: String,
@@ -470,6 +471,7 @@ fn worker(id: &str) -> Result<()> {
     // Acquire the same machine budget as disposable commands.
     let _slot = std::mem::ManuallyDrop::new(Slot::inherited(&vms_root().join(".sandboxes"))?);
     let session = Journal::open(&root())?.get(id)?;
+    let lazy = session.policy.lightweight && session.policy.browser;
     let channel = window::transport::inherited(session.policy.browser)?;
     enum Work {
         Execute(Job, Arc<super::AtomicBool>, Option<journal::Grant>),
@@ -481,6 +483,10 @@ fn worker(id: &str) -> Result<()> {
         let mut active: Option<(String, Arc<super::AtomicBool>)> = None;
         while let Ok(bytes) = frame(&mut input, REQUEST_LIMIT) {
             match serde_json::from_slice::<WorkerRequest>(&bytes) {
+                Ok(WorkerRequest::StartBrowser) if lazy => {
+                    super::OPEN_BROWSER.store(true, Ordering::Release);
+                }
+                Ok(WorkerRequest::StartBrowser) => break,
                 Ok(WorkerRequest::Execute {
                     operation,
                     job,
@@ -562,8 +568,15 @@ fn worker(id: &str) -> Result<()> {
     let mut output = io::stdout();
     timing.mark("guest_command_ready");
     timing.finish(&dir);
-    send(&mut output, &json!({"ready":true,"park_error":machine.park_error}))?;
+    // Only an already active restored page needs the initial bridge handshake.
+    let deferred = lazy && (!restoring || machine.execute(
+        b"/usr/bin/test\0-f\0/run/deskvm-browser-ready".to_vec(),
+        Duration::from_secs(5),
+        true,
+    )?.code != 0);
+    send(&mut output, &json!({"ready":true,"park_error":machine.park_error,"deferred":deferred}))?;
     loop {
+        machine.poll_browser();
         match rx.try_recv() {
             Ok(Work::Park(generation, version)) => {
                 match lifecycle::save(&machine, &dir, &mac, id, &generation, version) {
@@ -1167,6 +1180,14 @@ fn graphical(b: &Broker, id: &str) -> Result<Arc<window::Link>> {
         .and_then(|w| w.window.clone())
         .ok_or_else(|| "This workspace has no managed window.".into())
 }
+fn window_owner(s: &Session) -> &'static str {
+    match s.owner.as_str() {
+        "human" | "taking" => "human",
+        "agent" => "agent",
+        _ => "nobody",
+    }
+}
+
 fn fence_changed(b: &mut Broker, s: &Session) -> Result<()> {
     let current = b.db.get(&s.session)?;
     if current.version == s.version {
@@ -1178,11 +1199,7 @@ fn fence_changed(b: &mut Broker, s: &Session) -> Result<()> {
     if !s.policy.browser {
         return Ok(());
     }
-    let owner = match current.owner.as_str() {
-        "human" | "taking" => "human",
-        "agent" => "agent",
-        _ => "nobody",
-    };
+    let owner = window_owner(&current);
     if let Err(e) = graphical(b, &s.session)?.fence(current.version, owner) {
         lost(b, &s.session, &e)?;
         return Err(e);
@@ -1208,7 +1225,27 @@ fn observe_window(
         return Err("Control changed or workspace is unavailable.".into());
     }
     let link = graphical(&b, &s.session)?;
+    let starting = link.request_start(|| {
+        b.workers.get(&s.session).ok_or("Workspace VM unavailable.")?
+            .issue(&WorkerRequest::StartBrowser)
+    })?;
     drop(b);
+    if starting {
+        // Cold startup must not hold the Library lock. Ownership may change
+        // while we wait, so fence the live endpoint for its current owner.
+        link.wait_picture()?;
+        let b = shared.lock().unwrap();
+        let current = b.db.get(&s.session)?;
+        if current.phase != "ready" || current.expires <= now()
+            || !Arc::ptr_eq(&link, &graphical(&b, &s.session)?)
+        {
+            return Err("Workspace changed during browser startup.".into());
+        }
+        link.activate(current.version, window_owner(&current))?;
+        if !allowed(&current) {
+            return Err("Control changed during browser startup.".into());
+        }
+    }
     let result = link.observe(after, image)?;
     if !allowed(&shared.lock().unwrap().db.get(&s.session)?) {
         return Err("Control changed during observation.".into());

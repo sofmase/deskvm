@@ -358,7 +358,12 @@ impl Manager {
             }
             let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };
             let files = if s.policy.read_only { "Read-only files" } else { "Writable copy" };
-            text(&format!("{network}  ·  {files}"), 12.0, false, true, 29.0, y, w-58.0);
+            let runtime = if s.policy.lightweight {
+                format!("Light · {} GiB  ·  ", s.policy.memory_gib)
+            } else {
+                String::new()
+            };
+            text(&format!("{runtime}{network}  ·  {files}"), 12.0, false, true, 29.0, y, w-58.0);
             y += 25.0;
             if !workspace_finished(&s) {
                 let warning = if s.expires <= now + 60 {

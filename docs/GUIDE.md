@@ -181,7 +181,7 @@ gh release create v0.1.1 --verify-tag --prerelease --title 'DeskVM v0.1.1' \
 deskvm [gui]                      open the library window
 deskvm create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]
 deskvm quick-app firefox|chrome|terminal|dolphin|craterline  open a Debian app on the Mac
-deskvm sandbox run [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]
+deskvm sandbox run [--light] [--json] [--timeout SECONDS] -- PROGRAM [ARG ...]
 deskvm list | start | stop | kill | status | ip | ssh NAME
 deskvm grow NAME GB               grow the disk (shuts down and restarts a running VM)
 deskvm snapshot NAME [label] | snapshots NAME | restore NAME ID
@@ -204,7 +204,7 @@ VMs live in `~/vms/<name>/` (`vm.conf`, `disk`, `efi-vars`, logs, snapshots).
 ### Run a command in a disposable workspace
 
 A harness on the Mac can call `deskvm sandbox run -- uname -s` and receive `Linux`.
-Each call boots a fresh Debian disk with 2 CPUs and 2 GiB of memory. The command runs
+By default each call boots a fresh Debian disk with 2 CPUs and 2 GiB of memory. The command runs
 as an unprivileged user in `/workspace`. DeskVM returns stdout, stderr, and the guest
 exit code over vsock. The VM has no external network path, Mac folders, or clipboard.
 Model credentials stay with the calling harness. Use an explicit shell argument for
@@ -223,6 +223,30 @@ with an optional limit of 1–600 seconds and up to 16 MiB of output. DeskVM acc
 two concurrent sandbox VMs per VM root. On completion it removes the disposable
 disk. A later call reclaims a slot left by an interrupted process. Runtime errors and
 timeouts return 125. Choose a retained workspace whenever the command needs project files or a later tool call needs its changes. For example, `uname -sm` fits the disposable tool. Running a repository test once still needs an approved project baseline and the test dependencies.
+
+### Light workspaces
+
+For a short offline command, run `deskvm sandbox run --light -- uname -sm`. Each run gets one CPU, 1 GiB and an independent disk. A paired client keeps its file and time restrictions.
+
+For a project, open **Agent workspaces → Connections → Connect a harness…**. Under **Tools**, choose **Light · Commands** or **Light · Firefox on demand**. Automatic memory selects 1 GiB for Light and 2 GiB otherwise. Choose 2–4 GiB explicitly for a larger workload. Review the files and limits before granting access. An existing connection keeps its settings.
+
+| Choose | What happens when the VM is ready |
+| --- | --- |
+| Light · Commands | Commands and file tools work. The VM has no display or browser pack. |
+| Light · Firefox on demand | Commands and file tools work. The first **Open Firefox** or window observation starts Firefox inside the same VM. |
+| Commands, files and Firefox | The VM waits for the Firefox window before announcing readiness. |
+
+Install the [Firefox runtime](#share-a-local-firefox-preview-with-the-harness) before choosing either browser option. For CLI pairing, use an approved baseline with `index.html` and a policy file like this one.
+
+```json
+{"lightweight":true,"browser":true,"memory_gib":1,"cpus":2,"max_command_seconds":60,"max_ttl_seconds":3600}
+```
+
+An agent can edit the working copy and ask you to check the result. Choose **Take control**, then **Open Firefox**. Make your choice and return control. The agent needs a new lease and a fresh observation. Closing the viewer leaves the page in the guest. You can park before the first view or after Firefox has opened. A fork always starts from the reviewed project with a new identity and empty browser state.
+
+Light works offline. The preview serves the project on guest loopback. No personal profile, vault or external browsing is connected. Use a separate connection for an approved HTTPS route. For everyday desktop apps or persistent sign-ins, keep using your personal workspace.
+
+The first launch per image builds and verifies a clean Debian disk. Allow 10 GiB of free headroom for preparation in addition to the downloaded files. Command and browser caches are separate. The browser variant still downloads the pinned desktop base and attaches the verified read-only pack. Only the graphical session waits for the first view. Later launches clone the disk on APFS and still boot a fresh kernel. [How preparation works](PREPARED-COMMAND-OS.md)
 
 ### Use the disposable tool from an MCP harness
 
@@ -449,7 +473,7 @@ The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS 
 
 ### Share a local Firefox preview with the harness
 
-Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v2.tar`. DeskVM verifies the pack and the pinned Debian desktop image. It prepares the browser files once on the Mac. Each workspace attaches a read-only clone and starts a fresh profile. The prior v1 pack is also accepted. Installing v2 updates the window capture bridge for new graphical sessions. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Command-only and personal VMs use their usual startup paths.
+Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v2.tar`. DeskVM verifies the pack and the pinned Debian desktop image. It prepares the browser files once on the Mac. Each workspace attaches a read-only clone and starts a fresh profile. The prior v1 pack is also accepted. Installing v2 updates the window capture bridge for new graphical sessions. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Light browser workspaces start the preview on first view. Personal VMs keep their usual startup paths.
 
 Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Agent workspaces → Live**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in that workspace to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
 

@@ -10,10 +10,15 @@ pub(crate) struct WorkspacePolicy {
     pub max_ttl_seconds: u32,
     pub read_only: bool,
     pub browser: bool,
+    /// Use the sealed offline image. Start Firefox only on a window request.
+    #[serde(skip_serializing_if = "is_false")]
+    pub lightweight: bool,
     pub outbound: Option<Outbound>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<super::templates::Identity>,
 }
+fn is_false(value: &bool) -> bool { !*value }
+
 impl Default for WorkspacePolicy {
     fn default() -> Self {
         Self {
@@ -23,6 +28,7 @@ impl Default for WorkspacePolicy {
             max_ttl_seconds: 86400,
             read_only: false,
             browser: false,
+            lightweight: false,
             outbound: None,
             template: None,
         }
@@ -30,12 +36,16 @@ impl Default for WorkspacePolicy {
 }
 impl WorkspacePolicy {
     pub(super) fn validate(&self) -> Result<(), String> {
+        if self.lightweight && self.outbound.is_some() {
+            return Err("Lightweight workspaces require an offline policy.".into());
+        }
+        let minimum = if self.lightweight { 1 } else { 2 };
         if !(1..=4).contains(&self.cpus)
-            || !(2..=4).contains(&self.memory_gib)
+            || !(minimum..=4).contains(&self.memory_gib)
             || !(1..=600).contains(&self.max_command_seconds)
             || !(10..=86400).contains(&self.max_ttl_seconds)
         {
-            return Err("Choose 1–4 CPUs, 2–4 GiB RAM, a 1–600 second command limit and a 10–86400 second session limit.".into());
+            return Err(format!("Choose 1–4 CPUs, {minimum}–4 GiB RAM, a 1–600 second command limit and a 10–86400 second session limit."));
         }
         if let Some(config) = &self.outbound {
             config.validate()?;
@@ -100,4 +110,32 @@ fn valid_host(host: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_is_explicit_offline_and_backward_compatible() {
+        let mut policy: WorkspacePolicy = serde_json::from_str("{}").unwrap();
+        assert!(!policy.lightweight);
+        assert!(serde_json::to_value(&policy).unwrap().get("lightweight").is_none());
+        policy.memory_gib = 1;
+        assert!(policy.validate().is_err());
+        policy.lightweight = true;
+        policy.validate().unwrap();
+        assert!(!policy.browser);
+        policy.browser = true;
+        policy.validate().unwrap();
+        policy.outbound = Some(serde_json::from_str(
+            r#"{"hosts":["example.com"],"proxy":"127.0.0.1:8080"}"#,
+        ).unwrap());
+        assert!(policy.validate().unwrap_err().contains("offline"));
+        policy.outbound = None;
+        for invalid in [0, 5] {
+            policy.memory_gib = invalid;
+            assert!(policy.validate().is_err());
+        }
+    }
 }

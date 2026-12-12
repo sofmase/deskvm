@@ -30,7 +30,7 @@ for unit in ('systemd-random-seed.service', 'systemd-machine-id-commit.service')
 cloud_units = {p.name for pattern in ('cloud-*.service', 'cloud-init*.socket')
                for p in Path('/usr/lib/systemd/system').glob(pattern)}
 # systemd generates separate vsock/local SSH sockets even when ssh.service and
-# ssh.socket are masked. This offline command image exposes only its managed runner.
+# ssh.socket are masked. Suppress these on both offline image types.
 generators = Path('/etc/systemd/system-generators')
 generators.mkdir(exist_ok=True)
 (generators / 'systemd-ssh-generator').symlink_to('/dev/null')
@@ -65,6 +65,11 @@ Path('/etc/systemd/system/deskvm-run@.service.d').mkdir(exist_ok=True)
 Path('/etc/systemd/system/deskvm-run@.service.d/prepared.conf').write_text(
     '[Unit]\nRequires=deskvm-workspace-prepare.service\nAfter=deskvm-workspace-prepare.service\n'
     '[Service]\nExecStartPre=/usr/bin/test -f /run/deskvm-prepare-ready\n')
+if Path('/etc/systemd/system/deskvm-browser.socket').is_file():
+    run('systemctl', 'disable', '--now', 'greetd.service')
+    run('systemctl', '--global', 'mask', 'deskvm-coherence.service')
+    Path('/usr/local/lib/deskvm/browser-session').symlink_to('browser-start')
+    run('systemctl', 'enable', 'deskvm-browser.socket')
 run('systemctl', 'enable', 'deskvm-run.socket')
 remove('/usr/local/lib/deskvm/prepared_seal.py')
 remove('/etc/systemd/system/deskvm-prepared-seal.service')

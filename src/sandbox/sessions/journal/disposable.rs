@@ -22,6 +22,7 @@ pub(crate) struct Call {
 pub(in crate::sandbox) struct Context<'a> {
     pub key_file: Option<&'a str>,
     pub conversation: Option<&'a str>,
+    pub light: bool,
     pub call_id: Option<&'a str>,
 }
 
@@ -88,6 +89,12 @@ impl<'a> Recording<'a> {
         } else {
             None
         };
+        if context.light {
+            policy.cpus = 1;
+            policy.memory_gib = 1;
+            policy.lightweight = true;
+        }
+        policy.validate()?;
         let slot = Slot::acquire(&vms_root().join(".sandboxes"), policy.memory_gib)?;
         tx.execute("UPDATE disposable_calls SET state='interrupted',finished=? WHERE slot=? AND finished IS NULL",
             params![now(), slot.index]).msg()?;

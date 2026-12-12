@@ -268,6 +268,7 @@ impl BrowserView {
 struct BrowserPanel {
     window: Retained<NSWindow>,
     view: Retained<BrowserView>,
+    placeholder: Retained<NSTextField>,
     sequence: Option<u64>,
     loading: bool,
     instance: u64,
@@ -364,6 +365,15 @@ impl Manager {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&ns("Connecting to Firefox"));
+        let placeholder = label("Opening Firefox in this workspace…", 15.0, false, true, mtm);
+        placeholder.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        placeholder.setFrame(rect(16.0, 276.0, 736.0, 24.0));
+        placeholder.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewMinYMargin
+                | NSAutoresizingMaskOptions::ViewMaxYMargin,
+        );
+        view.addSubview(&placeholder);
         window.setContentView(Some(&view));
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         window.makeFirstResponder(Some(&view));
@@ -374,6 +384,7 @@ impl Manager {
             BrowserPanel {
                 window,
                 view,
+                placeholder,
                 sequence: None,
                 loading: false,
                 instance,
@@ -428,6 +439,7 @@ impl Manager {
                         }
                         let update = result.and_then(|(s, frame)| {
                             p.view.install(&s, &frame)?;
+                            p.placeholder.setHidden(true);
                             p.sequence = frame["sequence"].as_u64();
                             Ok(())
                         });
@@ -436,6 +448,12 @@ impl Manager {
                             p.view.release_keys();
                             p.view.ivars().human.set(false);
                             p.view.setImage(None);
+                            p.placeholder.setStringValue(&ns(if terminal {
+                                "This workspace is unavailable."
+                            } else {
+                                "Waiting for the workspace window…"
+                            }));
+                            p.placeholder.setHidden(false);
                             p.view.show_input_error(&e);
                         }
                     })
