@@ -1,0 +1,21 @@
+{
+  "name": "deskvm",
+  "version": "0.1.0",
+  "description": "Run Linux commands and follow workspace handoffs on an Apple silicon Mac.",
+  "hooks": "./codex/hooks.json",
+  "interface": {
+    "displayName": "DeskVM",
+    "shortDescription": "Linux guests and human handoff on Apple silicon",
+    "longDescription": "Run one command offline or use a paired project across turns. See when the Mac owner needs to take control and check their decision before continuing.",
+    "developerName": "Udi Romano",
+    "category": "Productivity",
+    "websiteURL": "https://github.com/sofmase/deskvm",
+    "defaultPrompt": [
+      "Run uname -sm in a disposable DeskVM guest and report the result.",
+      "Use my paired DeskVM workspace, ask me to review it and wait for my decision."
+    ],
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  },
+  "skills": "./skills/"
+}

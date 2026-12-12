@@ -1,0 +1,8 @@
+{
+  "name": "deskvm",
+  "version": "0.1.0",
+  "description": "Use DeskVM Linux guests on Apple silicon and follow human handoffs with /deskvm-status.",
+  "author": { "name": "Udi Romano" },
+  "repository": "https://github.com/sofmase/deskvm",
+  "license": "MIT"
+}

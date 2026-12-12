@@ -1,0 +1,12 @@
+{
+  "name": "deskvm-tools",
+  "owner": { "name": "Udi Romano" },
+  "description": "DeskVM tools for local Linux guests and human handoff.",
+  "plugins": [
+    {
+      "name": "deskvm",
+      "source": "./plugins/deskvm",
+      "description": "Run Linux commands and follow workspace handoffs on an Apple silicon Mac."
+    }
+  ]
+}

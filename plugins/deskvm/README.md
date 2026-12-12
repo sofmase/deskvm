@@ -1,0 +1,98 @@
+# DeskVM for Claude Code and Codex
+
+Run one command in a clean Linux guest, or keep a project open while a person takes over and returns it. Both plugins include the same DeskVM skill. Install only the plugin for the host you use. You can skip the separate skill installer.
+
+| Host | What you see |
+| --- | --- |
+| Claude Code | The mod shows the number of reviews waiting above the prompt. Run `/deskvm-status` to see the last disposable exit and up to 16 recent handoffs, with a link for each outstanding request. |
+| Codex | A `PostToolUse` hook shows the DeskVM review link or decision and reminds the agent what to check next. Open `/hooks` to review and trust it before use. |
+
+These are observations of calls in the chat. Check DeskVM for current ownership and deadlines. Neither extension polls in the background, opens a link, grants access, answers for a person or runs a guest on installation. The plugins monitor the MCP server named `deskvm`. They ignore other servers and ordinary terminal commands.
+
+## Install from a checkout or the extracted package
+
+Use a local Apple silicon Mac with DeskVM and a recent CLI. Tested with Claude Code 2.1.346 and Codex CLI 0.163.0. The Codex hook uses Node.js on PATH. Read the mod and hook code before trusting them. They run on the Mac under your account.
+
+In Terminal, change to the directory containing `plugins/deskvm` and the two marketplace catalogs. Register that folder and install for your account. Keep it available for updates.
+
+**Claude Code**
+
+```sh
+claude plugin marketplace add "$PWD"
+claude plugin install deskvm@deskvm-tools
+```
+
+Start a new session and type `/deskvm-status`. You can also try the plugin for one session with `claude --plugin-dir "$PWD/plugins/deskvm"`. Managed settings can restrict mods. Claude Code skips installed mod hooks in `--bare` mode.
+
+**Codex**
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add deskvm@deskvm-tools
+```
+
+Restart the session. In `/hooks` or **Settings → Hooks**, review the command for `deskvm@deskvm-tools` before trusting it. Codex can load the skill while the hook awaits review. A changed hook may need review again. Codex uses the documented compatibility manifest because CLI 0.163.0 loaded the skill but omitted the hook in our portable-manifest test.
+
+## Connect one chat
+
+Already using the DeskVM adapter? Keep the server name `deskvm`, verify the chat binding and skip the launcher. Otherwise use [chat.py](chat.py) from this folder. The launcher passes a session-specific server configuration to the CLI. It uses the adapter and binary from the same DeskVM app, without writing a global MCP configuration. It does not disable other tools. Use a trusted host configuration and a fresh terminal for each chat.
+
+From the same marketplace root, set up a Python 3.11+ environment once. Choose a fresh path outside the project you want to share.
+
+```sh
+python3 -m venv "$HOME/.venvs/deskvm-mcp"
+"$HOME/.venvs/deskvm-mcp/bin/python" -m pip install 'mcp==1.30.0'
+```
+
+Choose one of the following commands. Append `--app /path/to/deskvm.app` if DeskVM is outside `/Applications`. To work in another checkout, use the absolute path to `chat.py` from that directory.
+
+```sh
+"$HOME/.venvs/deskvm-mcp/bin/python" plugins/deskvm/chat.py claude
+"$HOME/.venvs/deskvm-mcp/bin/python" plugins/deskvm/chat.py codex
+```
+
+Check `/mcp`. You should see `run_in_vm`. Ask the agent to try this.
+
+> Use DeskVM's run_in_vm to run uname -sm. Report the output and guest exit code.
+
+Expect `Linux aarch64` and exit 0. Each unpaired call starts with an empty offline guest and discards its working disk when finished. A first run can require a Debian image download. Guest output goes to the harness and may reach its model provider.
+
+## Try a handoff
+
+1. In DeskVM, open **Agent workspaces → Connections → Connect a harness…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
+2. In the terminal, supply the project and absolute client key path from that connection. Replace the example chat reference with a unique opaque value. Use `codex` in place of `claude` for Codex.
+
+```sh
+"$HOME/.venvs/deskvm-mcp/bin/python" plugins/deskvm/chat.py claude \
+  --client-key "/absolute/path/to/paired.key" \
+  --project demo --conversation review-42
+```
+
+3. Confirm that `acquire_workspace`, `ask_workspace_human` and `workspace_decision` appear. Try this prompt.
+
+> Acquire one DeskVM workspace. When it is ready, ask me whether to use a compact or spacious layout. Show me the activity link and wait. After I return control, check my matching decision, report it and run pwd in that same guest if I agreed. Leave the workspace open for review.
+
+4. Follow the link or select the matching chat and run under **Agent workspaces**. Choose **Take control**, inspect the guest and **Return** with a note. Tell the agent to check the decision in the same chat. You can also decline. When finished, review and export any wanted changes before ending your test run.
+
+Use one connection configuration per conversation. The launcher passes the reference you choose. It cannot infer which other chats belong to you. To resume, repeat the original command with the same reference and append `--resume SESSION_UUID` using the original host session UUID. A new chat needs a different reference. Avoid sharing one static reference across several chats. Keep key files outside the repository. Never paste their contents into a prompt.
+
+The agent must save the session and run, then poll `workspace_status` until ready under agent control. Use the current version with those IDs as the lease. The `operation` on the question becomes the `request_id` for `workspace_decision`. Only a matching ready decision with a new lease can return control. A decline ends that action. Re-observe a managed window before input. A superseded answer gives no permission. A kept or expired run ends agent access. If the connection drops, inspect the original run before retrying. The [workspace guide](https://github.com/sofmase/deskvm/blob/main/docs/GUIDE.md#retained-workspaces-over-mcp) covers replay, lifetime and recovery.
+
+On versions offering Light with browser access, commands can run before Firefox starts. Observe the window only when you need the approved preview. A command-only grant cannot add browser access. Personal vault selection, sign-in and approval always stay with the person.
+
+## Remove or update
+
+Use `claude plugin uninstall deskvm@deskvm-tools` or `codex plugin remove deskvm@deskvm-tools`. To refresh a changed local copy, reinstall from the updated marketplace and restart the session. Uninstalling the plugin leaves DeskVM connections and workspaces intact. Revoke a grant separately in **Connections**.
+
+## Development
+
+From a DeskVM source checkout, edit `skills/deskvm/SKILL.md` first. Refresh the package copy because plugin caches cannot rely on files outside the plugin directory. Keep both manifest versions together and bump them when releasing an updated plugin.
+
+```sh
+cp skills/deskvm/SKILL.md plugins/deskvm/skills/deskvm/SKILL.md
+python3 tools/test_harness_plugins.py --hosts
+```
+
+The test needs Node.js and Python 3.11+. With both CLIs on PATH, `--hosts` also installs from a temporary marketplace in clean profiles, checks the actual Codex hook and skill inventory, validates Claude Code and runs its mod tests. Omit `--hosts` for offline checks without the CLIs. No test in this command starts a VM.
+
+References include [Claude Code mods](https://code.claude.com/docs/en/plugins/mods/create), [mod testing](https://code.claude.com/docs/en/plugins/mods/test), [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins) and [Codex hooks](https://learn.chatgpt.com/docs/hooks).

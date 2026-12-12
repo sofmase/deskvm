@@ -1,0 +1,4 @@
+{
+  "description": "Show handoff status for the DeskVM MCP server.",
+  "modules": ["./register.js"]
+}

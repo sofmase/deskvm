@@ -1,5 +1,7 @@
 # Use DeskVM from an agent harness
 
+The [Claude Code and Codex plugin guide](../plugins/deskvm/README.md) covers installation, a per-chat MCP connection and a handoff you can try. The plugin already includes the shared skill. The standalone installer below is also available.
+
 The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
 
 Install the DeskVM app and open **VMs → Install Terminal Command**. The command below installs the copy of the skill supplied by that app. In a regular Terminal the upstream installer offers supported harnesses, including Claude Code, Codex, Cursor and OpenCode. When it recognizes an agent environment, it may select that harness automatically. Its default scope is the current project.

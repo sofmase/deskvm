@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__deskvm__(ask_workspace_human|workspace_decision)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/codex/handoff.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,3 @@
+# Written by Claude Code when developing with --plugin-dir.
+/.claude-plugin/types/
+/tsconfig.json

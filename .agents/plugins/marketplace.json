@@ -1,0 +1,12 @@
+{
+  "name": "deskvm-tools",
+  "interface": { "displayName": "DeskVM" },
+  "plugins": [
+    {
+      "name": "deskvm",
+      "source": { "source": "local", "path": "./plugins/deskvm" },
+      "category": "Productivity",
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }
+    }
+  ]
+}

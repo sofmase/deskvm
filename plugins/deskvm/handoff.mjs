@@ -1,0 +1,78 @@
+// Only report known DeskVM fields. Never turn guest text or a person's note
+// into UI markup or additional instructions for the model.
+export function payload(reply) {
+  if (!reply || reply.deny || reply.isError) return
+  const value = reply.result ?? reply
+  if (value.isError) return
+  if (value.structuredContent) return value.structuredContent
+  const blocks = value.content ?? value
+  if (Array.isArray(blocks) && (blocks.length !== 1 || blocks[0]?.type !== 'text')) return
+  const body = Array.isArray(blocks) ? blocks[0].text : blocks
+  if (typeof body !== 'string') return body
+  try {
+    return JSON.parse(body)
+  } catch {
+    return undefined
+  }
+}
+
+function scope(ref) {
+  const id = s => typeof s === 'string' && /^[a-f0-9]{32}$/.test(s)
+  if (id(ref?.session) && id(ref.run)) return ref.session + '/' + ref.run
+}
+
+const version = v => Number.isSafeInteger(v) && v > 0
+
+export function handoff(tool, input, reply) {
+  const ask = tool === 'mcp__deskvm__ask_workspace_human'
+  if (!ask && tool !== 'mcp__deskvm__workspace_decision' && tool !== 'mcp__deskvm__workspace_status') return
+  const run = scope(ask ? input?.lease : input?.workspace)
+  const result = payload(reply)
+  if (!run || !result) return
+
+  if (ask) {
+    const url = 'deskvm://workspace/' + run
+    if (!version(input.lease.version) || result.version !== input.lease.version + 1 ||
+        !input.operation || result.request !== input.operation ||
+        result.owner !== 'waiting' || result.activity_url !== url) return
+    return {
+      run, version: result.version, waiting: true,
+      message: 'Review in DeskVM  ' + url,
+      hint: 'Show the activity link in this chat and yield this run. Check workspace_decision with the same workspace and request ID before continuing.'
+    }
+  }
+
+  if (result.outcome === 'ready' && tool === 'mcp__deskvm__workspace_decision') {
+    const { decision, lease } = result
+    if (!input.request_id || decision?.data?.request !== input.request_id ||
+        scope(lease) !== run || !version(lease.version) ||
+        decision.data.version !== lease.version) return
+    if (decision.kind === 'declined') {
+      return {
+        run, version: lease.version, message: 'DeskVM request declined',
+        hint: 'Stop the declined action, even though control returned.'
+      }
+    }
+    if (decision.kind === 'returned') {
+      return {
+        run, version: lease.version, message: 'DeskVM control returned',
+        hint: 'Read the matching decision and note. Respect its scope. Use only the fresh lease and observe the window again before input.'
+      }
+    }
+  }
+
+  const state = result.workspace
+  if (scope(state) !== run || !version(state.version)) return
+  if (['retained', 'ended', 'lost', 'expired', 'finalized'].includes(state.phase)) {
+    return {
+      run, version: state.version, message: 'DeskVM agent access ended',
+      hint: 'Report why this run stopped. Do not retry, release a human copy or create a replacement.'
+    }
+  }
+  if (result.outcome === 'superseded' && !state.pending) {
+    return {
+      run, version: state.version, message: 'DeskVM answer superseded',
+      hint: 'Do not act on this answer. Check the current request and ownership.'
+    }
+  }
+}

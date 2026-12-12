@@ -45,6 +45,8 @@ Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES
 
 ## Install the agent skill
 
+For Claude Code or Codex, [install the DeskVM plugin](plugins/deskvm/README.md) to get the shared skill and handoff notices. Claude Code also shows outstanding reviews above the prompt and adds `/deskvm-status`.
+
 Run `deskvm skill` to see the available installer options. Personal-only builds that list `install --dir` support the offline path below. For interactive harness selection, use a build that lists **agent skill installation** in its release notes or build this checkout with `./build.sh`.
 
 From your project directory, install the skill bundled with your DeskVM build. It uses Node.js 22.20+ and the Vercel `skills` CLI. In a recognized agent environment the installer can select that harness automatically.
