@@ -9,6 +9,7 @@ const INVALID: &str = "Unexpected access response. Check the service version and
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum View {
     Inbox,
+    Consent,
     History,
     Shares,
 }
@@ -16,6 +17,7 @@ impl View {
     fn key(self) -> &'static str {
         match self {
             Self::Inbox => "inbox",
+            Self::Consent => "consent",
             Self::History => "history",
             Self::Shares => "shares",
         }
@@ -36,6 +38,8 @@ pub(crate) enum Job {
     Refresh,
     Request,
     Use(String),
+    Consent(String),
+    Decline(String),
     Approve(String),
     Deny(String),
     Revoke(String, u32),
@@ -98,6 +102,21 @@ fn valid(item: &Item, view: View, scope: Option<(&str, &str)>) -> bool {
             return false;
         }
     } else {
+        if view == View::Consent {
+            return item.on_behalf_of.is_some()
+                && item.actor.is_some()
+                && item.actor != item.on_behalf_of
+                && item.request.as_deref().is_some_and(request_id)
+                && item.started_at.is_some_and(|v| v < item.expires_at)
+                && item.state == "consent_required"
+                && item.record.is_none() && item.provider.is_none()
+                && item.decided_by.is_none() && item.decided_at.is_none()
+                && item.target.as_deref().is_some_and(|target| {
+                    target == "fixture://health" || (target.starts_with("https://")
+                        && (9..=504).contains(&target.len())
+                        && target[8..].bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b)))
+                });
+        }
         let Some(record) = item.record.as_deref() else {
             return false;
         };
@@ -137,6 +156,7 @@ fn valid(item: &Item, view: View, scope: Option<(&str, &str)>) -> bool {
         && matches!(
             item.state.as_str(),
             "pending"
+                | "consent_required"
                 | "approved"
                 | "denied"
                 | "claimed"
@@ -184,6 +204,16 @@ pub(crate) fn mine(cfg: &Config, t: &Template, offset: u32) -> Result<String, St
         offset,
     )?;
     serde_json::to_string(&page).map_err(|_| INVALID.into())
+}
+fn decision_message(view: View, job: &Job) -> Result<(Value, &'static str), String> {
+    match (view, job) {
+        (View::Consent, Job::Consent(id)) if request_id(id) =>
+            Ok((json!({"op":"consent","request":id}), "pending")),
+        (View::Consent, Job::Decline(id)) if request_id(id) =>
+            Ok((json!({"op":"decline","request":id}), "denied")),
+        (View::Inbox, Job::Approve(_) | Job::Deny(_)) | (View::Shares, Job::Revoke(_, _)) => owner_message(job),
+        _ => Err("Open the appropriate review inbox first.".into()),
+    }
 }
 fn owner_message(job: &Job) -> Result<(Value, &'static str), String> {
     match job {
@@ -254,7 +284,7 @@ impl Session {
         let mut result = String::new();
         let (alias, scope) = if let Some(alias) = &self.reviewer {
             if !matches!(job, Job::Refresh) {
-                let (msg, expected) = owner_message(&job)?;
+                let (msg, expected) = decision_message(self.view, &job)?;
                 let raw = exchange(&cfg, alias, &msg.to_string())?;
                 let reply: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
                 let mut receipt = msg;
@@ -301,6 +331,20 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delegated_consent_is_not_owner_approval() {
+        let id = "b".repeat(32);
+        let mut item:Item = serde_json::from_value(json!({"share":"test","version":1,"actor":"bot","on_behalf_of":"maya","state":"consent_required","operation":"health","template_sha256":"a".repeat(64),"request":id,"started_at":1,"expires_at":2,"target":"fixture://health"})).unwrap();
+        assert!(valid(&item,View::Consent,None));
+        assert!(!valid(&item,View::Inbox,None));
+        item.record = Some("example".into());
+        assert!(!valid(&item,View::Consent,None));
+        let request = Job::Consent(id.clone());
+        assert_eq!(decision_message(View::Consent,&request).unwrap().1,"pending");
+        assert!(decision_message(View::Inbox,&request).is_err());
+        assert!(decision_message(View::Consent,&Job::Approve(id)).is_err());
+    }
+
     #[test]
     fn explicit_review_is_separate() {
         let check = Template::terminal("Check", Some(("service", "staging")));

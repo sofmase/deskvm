@@ -48,6 +48,63 @@ class Case(unittest.TestCase):
     def owner(self, op, key=None):
         return self.call(op, key, "alex", "owner")
 
+    def delegated(self):
+        self.p["version"] += 1
+        self.p["grants"]["maya-agent"]["require_consent"] = True
+        self.b.publish(self.p)
+        r = self.call("request", actor="maya-agent")
+        self.assertEqual(r["state"], "consent_required")
+        return r["request"]
+
+    def test_employee_then_owner_then_agent(self):
+        key = self.delegated()
+        msg = {"op":"console", "view":"consent", "offset":0}
+        self.assertEqual(self.b.rpc("lee", "consent", msg)["items"], [])
+        entry, = self.b.rpc("maya", "consent", msg)["items"]
+        self.assertNotIn("record", entry)
+        self.assertNotIn("provider", entry)
+        self.assertEqual(entry["request"], key)
+        self.assertEqual(self.owner("pending"), [])
+        for actor, scope, op in [
+            ("alex", "owner", "approve"), ("maya-agent", "consent", "consent"),
+            ("alex", "consent", "consent"), ("maya", "owner", "approve"),
+            ("maya", "consent", "approve"), ("maya", "consent", "use"),
+        ]:
+            with self.assertRaises(access.Denied):
+                self.b.rpc(actor, scope, {"op":op, "request":key})
+        choice = {"op":"consent","request":key}
+        self.assertEqual(self.b.rpc("maya", "consent", choice)["state"], "pending")
+        self.assertEqual(self.b.rpc("maya", "consent", msg)["items"], [])
+        with self.assertRaises(access.Denied):
+            self.call("use", key, "maya-agent")
+        with self.assertRaises(access.Denied):
+            self.b.rpc("maya", "consent", choice)
+        self.owner("approve", key)
+        self.assertEqual(self.call("use", key, "maya-agent")["state"], "healthy")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(("maya","consented"), [(e["actor"],e["event"]) for e in self.b.audit()])
+
+    def test_consent_can_be_declined_expire_or_be_revoked(self):
+        key = self.delegated()
+        self.assertEqual(self.b.rpc("maya","consent",{"op":"decline","request":key})["state"],"denied")
+        with self.assertRaises(access.Denied):
+            self.owner("approve",key)
+        key = self.delegated()
+        self.b.revoke("staging")
+        with self.assertRaises(access.Denied):
+            self.b.rpc("maya","consent",{"op":"consent","request":key})
+        key = self.delegated()
+        self.now = self.p["expires_at"]
+        self.assertEqual(self.b.rpc("maya","consent",{"op":"consent","request":key})["state"], "expired")
+        self.assertEqual(self.sent, [])
+
+    def test_consent_scope_is_delegated_only(self):
+        for actor,value in [("maya",True),("maya-agent","true"),("maya-agent",0)]:
+            self.p["grants"][actor]["require_consent"] = value
+            with self.assertRaises(access.Denied):
+                access.validate(self.p,self.now)
+            del self.p["grants"][actor]["require_consent"]
+
     def test_direct_once(self):
         r = self.call("request")
         self.assertEqual(r["state"], "approved")

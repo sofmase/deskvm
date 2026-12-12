@@ -82,7 +82,10 @@ def validate(p, now):
     check(isinstance(grants, dict) and 1 <= len(grants) <= 100 and p["owner"] not in grants)
     for actor, grant in grants.items():
         check(ident(actor) and isinstance(grant, dict))
-        check(set(grant) == {"mode"} or set(grant) == {"mode", "on_behalf_of"})
+        check(set(grant) in ({"mode"}, {"mode", "on_behalf_of"},
+                             {"mode", "on_behalf_of", "require_consent"}))
+        if "require_consent" in grant:
+            check(type(grant["require_consent"]) is bool)
         check(grant["mode"] in ("direct", "approval"))
         if "on_behalf_of" in grant:
             person = grant["on_behalf_of"]
@@ -236,7 +239,7 @@ class Broker:
             return
         p = json.loads(row["policy"])
         pending = self.db.execute("""SELECT * FROM requests WHERE name=? AND id<>?
-                      AND state IN ('pending','approved','claimed')""", (name, exclude)).fetchall()
+                      AND state IN ('consent_required','pending','approved','claimed')""", (name, exclude)).fetchall()
         for item in pending:
             # A previous process may have sent a claimed read before losing the result.
             self.state(item, p, "unknown" if item["state"] == "claimed" else "revoked", actor)
@@ -280,6 +283,32 @@ class Broker:
                 if len(result) == 25:
                     break
         return result
+
+    def consent_queue(self, actor, msg):
+        # A dedicated employee key can see only that person's pending delegations.
+        check(set(msg) == {"op", "view", "offset"} and msg["view"] == "consent")
+        offset = msg["offset"]
+        check(type(offset) is int and 0 <= offset <= 1000000)
+        now = int(self.clock())
+        rows = self.db.execute("""SELECT r.*, b.policy FROM requests r JOIN bindings b
+             ON r.name=b.name AND r.version=b.version WHERE b.active=1 AND r.state='consent_required'
+             AND r.start<=? AND r.expiry>? ORDER BY r.start DESC, r.id DESC""", (now, now))
+        items = []
+        for row in rows:
+            p = json.loads(row["policy"])
+            grant = p["grants"][row["actor"]]
+            if grant.get("on_behalf_of") != actor or not grant.get("require_consent"):
+                continue
+            if offset:
+                offset -= 1
+                continue
+            if len(items) == 6:
+                return {"items": items, "can_request": False, "more": True}
+            item = self.describe(row, p)
+            item["started_at"] = row["start"]
+            # The record ID and provider are for the record owner only.
+            items.append(item)
+        return {"items": items, "can_request": False, "more": False}
 
     def console(self, actor, pin, msg):
         """Page through only this owner's or this requester's current policy revision."""
@@ -326,7 +355,7 @@ class Broker:
                             state="active" if now < p["expires_at"] else "expired")
             else:
                 item = self.describe(row, p)
-                if row["state"] in ("approved", "pending") and not row["start"] <= now < row["expiry"]:
+                if row["state"] in ("approved", "pending", "consent_required") and not row["start"] <= now < row["expiry"]:
                     item["state"] = "expired"
                 item["started_at"] = row["start"]
                 decision = self.db.execute("""SELECT actor, at FROM events WHERE request=?
@@ -348,7 +377,11 @@ class Broker:
         try:
             check(isinstance(msg, dict))
             op = msg["op"]
-            if pin == "owner":
+            if pin == "consent":
+                if op == "console":
+                    return self.consent_queue(actor, msg)
+                check(op in ("consent", "decline"))
+            elif pin == "owner":
                 if op == "console":
                     return self.console(actor, pin, msg)
                 if op == "revoke" and set(msg) == {"op", "share", "version"}:
@@ -384,6 +417,8 @@ class Broker:
             validate(p, now)
             check(p["template_sha256"] == pin and actor in p["grants"])
             state = "approved" if p["grants"][actor]["mode"] == "direct" else "pending"
+            if p["grants"][actor].get("require_consent"):
+                state = "consent_required"
             key = secrets.token_hex(16)
             expiry = min(p["expires_at"], now + p["ttl_seconds"])
             self.db.execute("INSERT INTO requests VALUES(?,?,?,?,?,?,?)",
@@ -398,7 +433,10 @@ class Broker:
         check(row is not None)
         p, tag = self.binding(row["name"])
         check(p["version"] == row["version"] and row["actor"] in p["grants"])
-        if pin == "owner":
+        if pin == "consent":
+            grant = p["grants"][row["actor"]]
+            check(grant.get("require_consent") and grant.get("on_behalf_of") == actor)
+        elif pin == "owner":
             check(actor == p["owner"])
         else:
             check(actor == row["actor"] and pin == p["template_sha256"])
@@ -408,9 +446,15 @@ class Broker:
         with self.transaction():
             row, p, _ = self.current(key, actor, pin)
             now = int(self.clock())
-            if row["state"] in ("pending", "approved") and not row["start"] <= now < row["expiry"]:
+            if row["state"] in ("pending", "approved", "consent_required") and not row["start"] <= now < row["expiry"]:
                 self.state(row, p, "expired", actor)
                 return {"state": "expired", "request": key}
+            if op in ("consent", "decline"):
+                check(pin == "consent" and row["state"] == "consent_required")
+                state = "pending" if op == "consent" else "denied"
+                self.event(actor, "consented" if op == "consent" else "declined", p, key, row["actor"])
+                self.state(row, p, state, actor)
+                return {"request": key, "state": state}
             if op == "status":
                 return {"request": key, "state": row["state"], "expires_at": row["expiry"]}
             if op in ("approve", "deny"):
@@ -496,7 +540,7 @@ def main():
     sub.add_parser("audit")
     serve = sub.add_parser("serve")
     serve.add_argument("actor")
-    serve.add_argument("scope", help="reviewed template SHA-256 or owner")
+    serve.add_argument("scope", help="reviewed template SHA-256, consent or owner")
     args = parser.parse_args()
     if args.op == "demo":
         demo()

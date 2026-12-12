@@ -233,7 +233,7 @@ impl Manager {
                 308.,
                 "Give an agent a project",
                 "Review the files, tools and time limit before the agent gets a working copy.",
-                "Agent Projects…",
+                "Agent Workspaces…",
                 Action::AgentProjects,
             );
             s.option(
@@ -576,10 +576,18 @@ impl Manager {
                 if !self.is_up(&vm) {
                     return Err("Open this workspace first. Wait until its terminal is ready and its SSH alias has been enrolled.".into());
                 }
+                let mut consent = false;
                 let reviewer = if t.binding().is_none() {
+                    match confirm(self, "Which requests do you want to review?",
+                        "Use the independent terminal enrolled for this role. The service checks your identity. You cannot approve your own request.",
+                        &["Record Owner", "My Agent"]) {
+                        Some(0) => (),
+                        Some(1) => consent = true,
+                        _ => return Ok(()),
+                    }
                     let Some(alias) = self.ask(
-                        "Open owner approvals",
-                        "Use a separate trusted review device. Enter the owner SSH alias enrolled inside this terminal. Never use an agent or requester’s workspace.",
+                        if consent { "Open my agent requests" } else { "Open owner approvals" },
+                        "Enter the SSH alias enrolled for this role on a separate trusted review device. Never use an agent or requester’s workspace.",
                         "Open Inbox",
                         "",
                     ) else { return Ok(()) };
@@ -587,7 +595,9 @@ impl Manager {
                 } else {
                     None
                 };
-                self.fetch(Session::new(&vm, &t, reviewer, identity)?, Job::Refresh);
+                let mut session = Session::new(&vm, &t, reviewer, identity)?;
+                if consent { session.view = View::Consent; }
+                self.fetch(session, Job::Refresh);
             }
             Action::Fetch(session, job) => {
                 if matches!(job, Job::Request) {
@@ -648,6 +658,7 @@ impl Manager {
         let title = match (session.view, owner) {
             (View::Shares, _) => "Shared records",
             (View::Inbox, _) => "Approval inbox",
+            (View::Consent, _) => "My agent requests",
             (View::History, true) => "Owner history",
             _ => "My requests",
         };
@@ -665,7 +676,9 @@ impl Manager {
         let mut s = Screen::new(self, title, &caption);
         s.button(655., 16., 153., "All Workspaces", Action::List(0));
         let go = |view, offset| Action::Fetch(session.at(view, offset), Job::Refresh);
-        if owner {
+        if session.view == View::Consent {
+            s.text(25., 90., 635., "Consent sends the request to the record owner for a separate decision.", 13., false, true);
+        } else if owner {
             for (i, (title, view)) in [
                 ("Inbox", View::Inbox),
                 ("History", View::History),
@@ -721,7 +734,7 @@ impl Manager {
                         175.,
                         754.,
                         match session.view {
-                            View::Inbox => "No pending requests",
+                            View::Inbox | View::Consent => "No pending requests",
                             View::History => "No requests on this page",
                             View::Shares => "No shared records on this page",
                         },
@@ -755,7 +768,7 @@ impl Manager {
                     };
                     s.text(24., y + 32., 630., &detail, 12., false, true);
                     let title = match session.view {
-                        View::Inbox => "Review…",
+                        View::Inbox | View::Consent => "Review…",
                         View::Shares => "Manage…",
                         _ if !owner && item.state == "approved" => "Run Check…",
                         _ => "Details…",
@@ -790,7 +803,9 @@ impl Manager {
             item.state,
             stamp(item.expires_at)
         );
-        if let Some(t) = &item.target {
+        if session.view == View::Consent {
+            details += &format!("\nDestination   {}", item.target.as_deref().unwrap_or_default());
+        } else if let Some(t) = &item.target {
             details += &format!(
                 "\nDestination   {t}\nProvider   {}\nRecord ID   {}",
                 item.provider.as_deref().unwrap_or_default(),
@@ -812,8 +827,16 @@ impl Manager {
         if let Some(id) = &item.request {
             details += &format!("\nRequest   {id}")
         }
-        details += &format!("\nTemplate SHA-256\n{}", item.template_sha256);
+        details += &format!("\nProfile SHA-256\n{}", item.template_sha256);
         let job = match (session.reviewer.is_some(), session.view, item.request) {
+            (true, View::Consent, Some(id)) if item.state == "consent_required" => {
+                details += "\n\nConsent lets this agent request one check on your behalf. The record owner must still approve it.";
+                match confirm(self, "Let my agent request this check?", &details, &["Consent Once", "Decline"]) {
+                    Some(0) => Job::Consent(id),
+                    Some(1) => Job::Decline(id),
+                    _ => return,
+                }
+            }
             (true, View::Inbox, Some(id)) if item.state == "pending" => {
                 details += "\n\nApproval allows one check by the named requester before expiry.";
                 match confirm(

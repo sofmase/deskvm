@@ -261,9 +261,18 @@ pub(super) fn draft(m: &Manager, vm: &str) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Check the clock.")?
         .as_secs();
-    let p = policy(&t, &values, now)?;
+    let mut p = policy(&t, &values, now)?;
+    if !values[5].is_empty() {
+        match confirm(m, "Who approves the agent’s request?",
+            "The record owner must always approve. You can also ask the person represented by this agent for separate consent first. The operator must enroll both reviewers.",
+            &["Person and Owner", "Owner Only"]) {
+            Some(0) => p["grants"][values[5].as_str()]["require_consent"] = Value::Bool(true),
+            Some(1) => (),
+            _ => return Ok(()),
+        }
+    }
     let detail = format!(
-        "One fixed health check. Each request lasts up to five minutes.\n\n{}\n\nSend this file only to the trusted operator. Share the workspace template separately.",
+        "One fixed health check. Each request lasts up to five minutes.\n\n{}\n\nSend this file only to the trusted operator. Share the workspace profile separately.",
         serde_json::to_string_pretty(&p).unwrap()
     );
     if confirm(m, "Review policy draft", &detail, &["Save Policy…"]).is_some() {

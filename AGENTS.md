@@ -751,6 +751,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- 2026-12-12 · Codex · `00d10f8` added personal profiles and guidance. `5d40f35` integrated native setup `6244e42` and the owner API. The combined build passed 108 release tests, the personal two-VM test, and the interface catalog check covering 40 tasks. No personal login or live provider was used.
+
 - 2026-12-12 · Codex · `898f71f` renders shortcut icons offscreen. After the previous CLI abort, the original stopped-VM check passed twice, including the affected sandbox. The release suite passed 102 tests with the local profile work. No real accounts used.
 
 - **2026-12-12, agent profiles and paired discovery** (Codex, implementation `0275adc` on `cc2b79f`). Added versioned Purpose, Use when and Stop when guidance to native review and run details. The CLI, paired MCP and Deep Agents can read the current project's limits before launch. Guidance cannot grant access. Verified 98 Rust tests, app build and signature, isolated template, native pairing, retained MCP and Light VM suites including 1 GiB Firefox, and the coordinated plugin notice in isolation. Human input was automated. The release owner coordinates the shared skill, its mirror, the plugin changes from the onboarding session and publication.

@@ -40,6 +40,7 @@ fn parse(raw: &str, action: &[&str]) -> Result<String, String> {
     if !matches!(
         response.state.as_str(),
         "pending"
+            | "consent_required"
             | "approved"
             | "denied"
             | "claimed"
@@ -57,7 +58,7 @@ fn parse(raw: &str, action: &[&str]) -> Result<String, String> {
     }
     let state = response.state.as_str();
     let valid = match action {
-        ["request"] => matches!(state, "pending" | "approved") && response.expires_at.is_some(),
+        ["request"] => matches!(state, "pending" | "consent_required" | "approved") && response.expires_at.is_some(),
         ["status", id] => response.request == *id,
         ["use", id] => {
             response.request == *id
