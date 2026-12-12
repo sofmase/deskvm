@@ -61,6 +61,11 @@ define_class!(
         /// Cancel while Quick Launch works; Show once its window opened behind another app.
         #[unsafe(method(cancelQuickLaunch:))]
         fn cancel_quick_launch(&self, _sender: Option<&AnyObject>) {
+            if mac_apps::preparing().is_some() {
+                mac_apps::skip_open();
+                self.hide_hud();
+                return;
+            }
             let locked = MANAGER.with(|m| m.get().and_then(|m| m.locked_quick_vm()));
             if let Some(vm) = locked {
                 show_desktop(&vm, self.mtm());
@@ -210,6 +215,19 @@ impl StatusItem {
 
     /// Each second: what Quick Launch is doing, with the time it has taken so far.
     fn update_hud(&self) {
+        if let Some((name, step)) = mac_apps::preparing() {
+            let hud = self.hud();
+            hud.spinner.setHidden(false);
+            hud.button.setTitle(&ns("Skip Open"));
+            hud.button.setKeyEquivalent(&ns(""));
+            hud.title.setStringValue(&ns(&format!("Creating {name}")));
+            hud.detail.setStringValue(&ns(&library::capitalize(&step)));
+            if !hud.panel.isVisible() {
+                self.place_hud(&hud.panel);
+                hud.panel.orderFrontRegardless();
+            }
+            return;
+        }
         let (vm, apps) = MANAGER.with(|m| m.get().map(|m| (m.quick_launch_vm(), m.quick_launch_apps())).unwrap_or_default());
         let locked = vm.as_deref().is_some_and(ops::guest_screen_locked);
         let detail = if let Some(vm) = vm {

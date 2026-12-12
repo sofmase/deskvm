@@ -153,7 +153,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            if self.live_vms().is_empty() {
+            if self.live_vms().is_empty() && !apps::mac_apps::creating() {
                 return NSApplicationTerminateReply::TerminateNow;
             }
             self.ivars().quitting.set(true);
@@ -375,6 +375,11 @@ define_class!(
                 .map(|b| b.state() == objc2_app_kit::NSControlStateValueOn)
                 .unwrap_or(true);
             if let Some(mut cfg) = self.sel_cfg() {
+                if on && cfg.personal.is_some() {
+                    self.build_pane();
+                    self.alert("Personal workspace", "Automatic port forwarding is off for this workspace.");
+                    return;
+                }
                 cfg.autoforward = on;
                 let _ = cfg.save();
             }
@@ -2113,6 +2118,10 @@ impl Manager {
 
     fn pane_sharing(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
         f.section("Mac folders in the VM");
+        if cfg.personal.is_some() {
+            f.note("This workspace keeps downloads in Linux. Mac folders and clipboard sync are off.");
+            return;
+        }
         if cfg.shares.is_empty() {
             f.note("No folders shared yet. Shared folders appear in the VM under /mnt/mac.");
         }
@@ -2179,6 +2188,11 @@ impl Manager {
     }
 
     fn pane_snapshots(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
+        if cfg.personal.is_some() {
+            f.section("Personal workspace");
+            f.note("Snapshots are disabled to avoid copying sign-ins. Export the setup with deskvm personal export.");
+            return;
+        }
         f.section("Snapshots");
         f.note(
             "A snapshot saves the whole VM (disk and settings) so you can go back to it later. \
@@ -2442,6 +2456,9 @@ impl Manager {
 
     /// Run `p` now if the VM is off, or shut it down and run it after (then start again).
     fn after_shutdown(&self, name: &str, p: Pending) -> Result<String, String> {
+        if matches!(p, Pending::Snapshot(_) | Pending::Restore(_)) && Config::load(name)?.personal.is_some() {
+            return Err("Snapshots are disabled for personal workspaces. Export the setup instead.".into());
+        }
         if self.is_up(name) {
             self.ivars().pending.borrow_mut().insert(name.to_string(), p);
             if let Some(w) = self.ivars().running.borrow().get(name) {
@@ -2534,6 +2551,10 @@ impl Manager {
     }
 
     /// The VM a Quick Launch request is waiting on, if one is.
+    pub(crate) fn is_quitting(&self) -> bool {
+        self.ivars().quitting.get()
+    }
+
     pub(crate) fn quick_launch_vm(&self) -> Option<String> {
         self.ivars().quick_launch.borrow().as_ref().map(|q| q.vm.clone())
     }
@@ -2708,9 +2729,20 @@ impl Manager {
         if self.ivars().quitting.get() {
             return Err("DeskVM is quitting.".into());
         }
-        let eligible = |c: &Config| c.distro == "debian" && (app != debian::App::Craterline || c.games);
-        let preferred = preferred.and_then(|vm| Config::load(vm).ok()).filter(eligible).map(|cfg| cfg.name);
+        // Unnamed launches must never borrow an authenticated personal workspace.
+        let eligible = |c: &Config| (preferred.is_some() || c.personal.is_none()) && c.distro == "debian" && (app != debian::App::Craterline || c.games);
+        let preferred = match preferred {
+            Some(vm) => {
+                let cfg = Config::load(vm)?;
+                if !eligible(&cfg) { return Err(format!("{} is unavailable in {vm}.", app.name())); }
+                Some(cfg.name)
+            }
+            None => None,
+        };
         if let Some(request) = self.ivars().quick_launch.borrow_mut().as_mut() {
+            if preferred.is_none() && Config::load(&request.vm).is_ok_and(|c| c.personal.is_some()) {
+                return Err("A dedicated workspace is starting. Try again when it opens.".into());
+            }
             if preferred.as_ref().is_some_and(|vm| vm != &request.vm) {
                 return Err(format!("Quick Launch is still opening an app in {}. Try again once it opens.", request.vm));
             }
@@ -3073,7 +3105,7 @@ impl Manager {
             if left == 0 {
                 live.iter().for_each(|w| w.force_stop());
             }
-            if live.is_empty() {
+            if live.is_empty() && !apps::mac_apps::creating() {
                 self.ivars().quitting.set(false);
                 NSApplication::sharedApplication(self.mtm()).replyToApplicationShouldTerminate(true);
             }
@@ -3084,6 +3116,10 @@ impl Manager {
 
     fn export_dialog(&self) {
         let Some(cfg) = self.sel_cfg() else { return };
+        if cfg.personal.is_some() {
+            apps::mac_apps::save_template_dialog(&cfg.name, self.mtm());
+            return;
+        }
         if self.is_up(&cfg.name) {
             self.alert("Shut the VM down first", "A VM is exported while it is shut down, so its disk is consistent.");
             return;

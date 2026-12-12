@@ -397,7 +397,7 @@ fn on_main(conn: u64, msg: Msg) {
                 if version >= 2 {
                     let on = vm_apps_mode(&c.vm);
                     let _ = c.tx.send(Out::new(SET_MODE).u32(on as u32).done());
-                    if let Some(text) = clipboard::current() {
+                    if personal::clipboard_allowed(&c.vm) && let Some(text) = clipboard::current() {
                         let _ = c.tx.send(Out::new(CLIPBOARD_TO_GUEST).str(&text).done());
                     }
                 }
@@ -433,10 +433,14 @@ fn on_main(conn: u64, msg: Msg) {
                     v.place((x, y));
                 }
             }
-            Msg::Clip(text) => clipboard::set_from_guest(&text),
+            Msg::Clip(text) => {
+                if personal::clipboard_allowed(&c.vm) {
+                    clipboard::set_from_guest(&text);
+                }
+            }
             Msg::Title { id, title } => {
                 if let Some(v) = c.windows.get(&id) {
-                    v.window().setTitle(&ns(&title));
+                    v.window().setTitle(&ns(&personal::title(&c.vm, &title)));
                 }
             }
             Msg::Image { id } => {
@@ -974,7 +978,7 @@ impl AppView {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         let label = if title.is_empty() { app_id } else { title };
-        window.setTitle(&ns(label));
+        window.setTitle(&ns(&personal::title(&self.ivars().vm, label)));
         window.setContentView(Some(self));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.setAcceptsMouseMovedEvents(true);
@@ -1026,7 +1030,9 @@ impl AppView {
         }
         window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(mtm).activate();
-        vm_log_name(&self.ivars().vm, &format!("app window {}: {label}", self.ivars().id));
+        if personal::clipboard_allowed(&self.ivars().vm) {
+            vm_log_name(&self.ivars().vm, &format!("app window {}: {label}", self.ivars().id));
+        }
     }
 
     /// Put a child window at (x, y) points from its parent's content top-left.
@@ -1503,6 +1509,9 @@ fn key_app_vm(mtm: MainThreadMarker) -> Option<String> {
 
 #[derive(Clone)]
 enum Action {
+    NewPersonal(bool),
+    OpenPersonal(String),
+    SaveTemplate(String),
     MacApp(String, String),
     IdleSuspend(String),
     Launch(String, String),
@@ -1586,16 +1595,19 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
         NSApplication::sharedApplication(mtm).activate();
     }
     match action {
+        Action::OpenPersonal(vm) => mac_apps::reopen(&vm, mtm),
+        Action::SaveTemplate(vm) => mac_apps::save_template_dialog(&vm, mtm),
+        Action::NewPersonal(import) => mac_apps::personal_dialog(import, mtm),
         Action::MacApp(vm, id) => mac_apps::add(&vm, &id),
         Action::IdleSuspend(vm) => mac_apps::idle_toggle(&vm),
         Action::Launch(vm, cmd) => {
-            if !mac_apps::focus_command(&vm, &cmd) { launch(&vm, &cmd); }
+            if !mac_apps::focus_command(&vm, &cmd) { launch(&vm, &mac_apps::menu_command(&vm, &cmd)); }
         }
         Action::OpenApp(vm, name, cmd) => {
             if mac_apps::focus_command(&vm, &cmd) { return; }
             recent::add(&vm, &name, &cmd);
             set_mode_inner(&vm, true, mtm, false);
-            launch(&vm, &cmd);
+            launch(&vm, &mac_apps::menu_command(&vm, &cmd));
             status_panel::expect_window(&vm, &name);
         }
         Action::Quick(app, vm) => MANAGER.with(|m| {
@@ -1875,6 +1887,16 @@ impl AppsMenu {
                 item.setEnabled(true);
             }
         }
+        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Personal Workspaces"), mtm));
+        for vm in list_vms() {
+            if let Some(t) = Config::load(&vm).ok().and_then(|c| c.personal) {
+                let item = self.item(menu, &mac_apps::personal_label(&vm, &t), Some(Action::OpenPersonal(vm.clone())));
+                item.setToolTip(Some(&ns(&format!("Open {} in {vm}", t.label))));
+                symbol(&item, if t.id() == "firefox" { "globe" } else { "terminal" });
+            }
+        }
+        symbol(&self.item(menu, "New Dedicated Browser…", Some(Action::NewPersonal(false))), "macwindow.badge.plus");
+        symbol(&self.item(menu, "Use Workspace Template…", Some(Action::NewPersonal(true))), "doc.badge.plus");
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Quick Launch"), mtm));
         if let Some(progress) = quick_progress() {
             let item = self.item(menu, &library::capitalize(&progress), None);
@@ -2131,7 +2153,7 @@ pub(crate) fn quick_launch(vm: &str, app: debian::App, mtm: MainThreadMarker) {
     if let Some(command) = app.command() {
         if mac_apps::front(vm, Some(app.id())) { hide_quick_progress(); return; }
         set_mode_inner(vm, true, mtm, false);
-        launch(vm, command);
+        launch(vm, &personal::launch_command(vm, app.id(), command));
         status_panel::expect_window(vm, app.name());
     } else if app == debian::App::Desktop {
         show_desktop(vm, mtm);
@@ -2271,9 +2293,15 @@ pub(crate) mod clipboard {
         if SEEN.with(|s| s.get()) == count {
             return;
         }
-        let Some(text) = current() else { return };
         STATE.with(|s| {
-            for c in s.borrow().conns.values().filter(|c| c.version >= 2) {
+            let state = s.borrow();
+            let mut recipients = state.conns.values().filter(|c| c.version >= 2 && personal::clipboard_allowed(&c.vm)).peekable();
+            if recipients.peek().is_none() {
+                SEEN.with(|s| s.set(count));
+                return;
+            }
+            let Some(text) = current() else { return };
+            for c in recipients {
                 let _ = c.tx.send(Out::new(CLIPBOARD_TO_GUEST).str(&text).done());
             }
         });

@@ -12,9 +12,17 @@ Run Linux apps on your Apple silicon Mac. Give your coding agent a Linux VM of i
 2. Choose **Quick Launch → Terminal**. DeskVM downloads Debian on first use and opens a shell in the guest.
 3. Run `uname -sm`. On an Apple silicon Mac the guest prints `Linux aarch64`. Reopen the VM from the Library to return to your files.
 
-Quick Launch also offers Linux apps such as Firefox. Open a full desktop when you want one. Personal VMs support snapshots, disk clones and per-VM networking. [Personal VM guide](docs/GUIDE.md#debian-quick-launch)
+Quick Launch also offers Linux apps such as Firefox. Open a full desktop when you want one. General-purpose VMs support snapshots, disk clones and per-VM networking. [Personal VM guide](docs/GUIDE.md#debian-quick-launch)
 
 **Quick Launch → [your VM] → Mac Apps** lets you save a Linux app as a Mac shortcut. Firefox in your work VM and Firefox in your personal VM get separate Dock icons and ⌘Tab entries. Opening either shortcut starts or resumes the right VM. [Mac app shortcuts](docs/MAC-APPS.md)
+
+## One Mac, two browsers
+
+Choose **Quick Launch → New Dedicated Browser…**, name it **GitLab Owner** and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
+
+Use [personal workspaces](docs/PERSONAL-WORKSPACES.md) to create a browser or terminal, save a versioned setup and let each colleague sign in independently. For limited access to a specific monitoring record, try the optional [self-hosted check service](integrations/access/README.md) with synthetic data. Run `deskvm skill show` for the bundled agent instructions.
+
+See the [workspace roadmap](docs/WORKSPACE-ROADMAP.md) for design decisions, current limits and pilot criteria.
 
 ## Give an agent a VM
 
@@ -25,7 +33,7 @@ deskvm sandbox run -- uname -sm
 # Linux aarch64
 ```
 
-This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. The **dev.26** DMG includes personal Mac apps and [Craterline](docs/GUIDE.md#craterline). For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
+This starts a disposable Debian guest. It runs offline, has no Mac directory mounted, and discards its disk when the command finishes. For the shared agent workflow pictured above, use a release that lists agent workspaces or build this checkout. [Build instructions](docs/GUIDE.md#build)
 
 For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
@@ -33,7 +41,7 @@ Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES
 
 ## Install the agent skill
 
-The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.
+Run `deskvm skill` to see the available installer options. Personal-only builds that list `install --dir` support the offline path below. For interactive harness selection, use a build that lists **agent skill installation** in its release notes or build this checkout with `./build.sh`.
 
 From your project directory, install the skill bundled with your DeskVM build. It uses Node.js 22.20+ and the Vercel `skills` CLI. In a recognized agent environment the installer can select that harness automatically.
 
@@ -57,7 +65,7 @@ For a custom harness, `deskvm skill install --dir /path/to/skills` installs an o
 
 ## How it works
 
-DeskVM is a native Rust app built on Apple’s Virtualization.framework. Personal VMs can share a clipboard, folders and network with the Mac according to their settings. Agent workspaces use a separate profile. The host pairs a project and sets resource, network and lifetime limits. The harness keeps its chat and model credentials on the host.
+DeskVM is a native Rust app built on Apple’s Virtualization.framework. General-purpose VMs can share a clipboard, folders and network with the Mac according to their settings. Dedicated personal apps disable Mac folder sharing, clipboard sync and automatic port forwarding. Agent workspaces use a separate profile. The host pairs a project and sets resource, network and lifetime limits. The harness keeps its chat and model credentials on the host.
 
 [Command reference](docs/GUIDE.md#command-line) · [Project copies and patch review](docs/GUIDE.md#give-a-harness-a-reviewed-project-copy) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
 
