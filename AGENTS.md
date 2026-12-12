@@ -515,6 +515,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
+- `done (2026-12-12)` OPS-01, DIR-05. Tested with synthetic inputs only. Run a paired multi-project workflow using separate on-demand resources. Make Direct setup usable without JSON.
+
 - `done (2026-12-12)` UX-05, UX-06, UX-07 and PM-02. Physical review remains with UX-02 and UX-04. One Workspaces surface, stale navigation guards, release evidence on the board and native checks at two sizes.
 
 - `done (2026-12-12)` Track requests through review and release in WORK.md. Simplify the native workspace list, creation, profiles and connection flow. Preserve shortcuts, advanced controls and authority checks.
@@ -797,6 +799,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-12 · Codex · `326118c` · DIR-05. The native Direct form supports a file path variable and guest executable digests without editing JSON. Final review shows workspace-wide executable pins, including those from Direct. Reuses the existing CLI, owner API, policy validation and MCP execution. Updated the interface catalog, docs, mirrored skills and the fixed notice shared by the Codex hook and Claude mod. Signed AppKit tests covered temporary file and variable modes, switching back, invalid path variable, bad digest, review and cancellation with no grant. Captured synthetic forms in an isolated copy. The real binary imports used CLI, not the physical Mac file picker. 117 Rust, Go, 32 service, 18 vault, 4 board and 10 plugin checks with hosts passed.
+- 2026-12-12 · Codex · `15aa462` on `ce53f75` · OPS-01. Added `tools/test_development_direct.py`, combining two Git roots, a frozen lockfile, real Yarn Classic and Node in Debian, edits through paired MCP, ordinary tests and a second API requiring a separate owner decision. Verified no second credential fetch on denial or replay, source files unchanged and session removal. Python 3.13 rejected the first synthetic certificate. Added issuer and key-usage extensions to the fixture and kept TLS verification enabled. No production identity, provider vault, paid inference, manual handoff or system installation. Local operator setup remains OPS-02.
 
 - 2026-12-12 · Codex · `ed5194a` on `cf99d49` · UX-05/06/07. One Library destination and one creation flow. Activity is inside Workspaces, with Connections under Setup. Scoped links hide owner navigation. View uses current session and run IDs and leaves control unchanged. The owner-facing index does not expand agent discovery. Updated the interface matrix, both skills, Claude mod and Codex hook. Verified with the signed build, 116 Rust tests, Go, 32 service checks, 18 synthetic vault checks, 47 interface entries, 10 plugin checks with both hosts, native navigation with two guests and VM settings tests. In a scratch AppKit copy checked 920×560 and 1120×720, keyboard navigation and scoped guards, direct project cancellation and first launch. No live credentials, person-to-person handoff, production deployment or host app installation. See UX-02/04, HAND-01 and VAULT-01.
 - 2026-12-12 · Codex · `87c2ed0` · PM-02. Kept the source ledger immutable after tagging, added the Open filter and opt-in `--published` verifier. Four board tests cover missing, duplicate, wrong or unverified items and an isolated browser checked filtering, keyboard, search and widths from 320 to 1280. REL-02 is reconciled only after comparing downloaded assets. No additional app or harness interface for the engineering board.
