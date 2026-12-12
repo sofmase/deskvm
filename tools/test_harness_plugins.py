@@ -170,14 +170,40 @@ class Plugins(unittest.TestCase):
             self.skipTest("Pass --binary to exercise the packaged installer and both MCP clients.")
         bin_dir = self.home / ".local/bin"
         bin_dir.mkdir(parents=True)
+        # Reproduce macOS /var vs /private/var even under a canonical TMPDIR.
+        alias = self.home / "Library alias"
+        alias.symlink_to(self.home / "vms", target_is_directory=True)
         for host in ("codex", "claude"):
             (bin_dir / host).symlink_to(shutil.which(host))
-            for _ in range(2):
+            for root in (alias.resolve(), alias):
+                self.env["DESKVM_ROOT"] = str(root)
                 result = json.loads(self.execute(BINARY, "agent", "install", host))
                 self.assertEqual(result["installed"], "deskvm@deskvm-tools")
+            reply = json.loads(self.execute(BINARY, "api", "agent", "install", host))
+            self.assertEqual(reply["exit_code"], 0, reply["diagnostics"])
+            self.assertEqual(reply["output"]["installed"], "deskvm@deskvm-tools")
         self.check_codex_runtime(discovery=True)
         status = self.execute("claude", "mcp", "list")
         self.assertTrue(any("deskvm" in line and "Connected" in line for line in status.splitlines()), status)
+
+    def test_app_refuses_other_marketplace(self):
+        if not BINARY:
+            self.skipTest("Pass --binary to check existing marketplace protection.")
+        bin_dir = self.home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        other = self.home / "other market"
+        for path in (".claude-plugin", ".agents/plugins", "plugins/deskvm"):
+            shutil.copytree(ROOT / path, other / path)
+        for host in ("codex", "claude"):
+            (bin_dir / host).symlink_to(shutil.which(host))
+            self.execute(host, "plugin", "marketplace", "add", other)
+            query = (host, "plugin", "marketplace", "list", "--json")
+            before = json.loads(self.execute(*query))
+            result = subprocess.run([BINARY, "agent", "install", host], env=self.env,
+                                    cwd=self.home, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Another deskvm-tools marketplace", result.stderr)
+            self.assertEqual(json.loads(self.execute(*query)), before)
 
     def check_codex_runtime(self, discovery=False):
         # Installation alone doesn't guarantee the runtime loaded the hook.

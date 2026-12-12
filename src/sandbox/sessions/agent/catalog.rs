@@ -103,7 +103,11 @@ fn marketplace(binary: &Path) -> Result<PathBuf> {
 pub(crate) fn install(host: &str) -> Result<Value> {
     let exe = host_path(host).ok_or("Install the Codex or Claude Code CLI first.")?;
     let binary = crate::cli::executable().map_err(|e| e.to_string())?;
-    let market = marketplace(&binary)?;
+    // Codex resolves aliases such as /var -> /private/var. Claude can
+    // retain the original spelling of a previously registered directory.
+    let market = marketplace(&binary)?
+        .canonicalize()
+        .map_err(|e| format!("Could not resolve the DeskVM marketplace. {e}"))?;
     let run = |args: &[&str]| -> Result<Vec<u8>> {
         let output = Command::new(&exe)
             .args(args)
@@ -134,7 +138,13 @@ pub(crate) fn install(host: &str) -> Result<Value> {
         .as_array()
         .ok_or("Invalid marketplace response.")?;
     if let Some(prior) = entries.iter().find(|item| item["name"] == "deskvm-tools") {
-        if prior["root"] != source && prior["path"] != source {
+        let location = if host == "codex" { "root" } else { "path" };
+        let registered = prior[location]
+            .as_str()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.canonicalize().ok());
+        if registered.as_ref() != Some(&market) {
             return Err("Another deskvm-tools marketplace is already registered. Review its location in the host before switching.".into());
         }
     } else {
