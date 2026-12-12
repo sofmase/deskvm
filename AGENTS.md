@@ -812,6 +812,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- **2026-12-12 · dev.41 test follow-up on d3928b6**. The last paired-client check expected obsolete Activity copy in the external connection dialog. Match Agent projects in the assertion and navigation test report, then repeat the native flow including same-name revocation on the release candidate. Product and plugin sources are unchanged.
+
 - **2026-12-12 · fb37a52 · dev.41 candidate**. UX-08/09. The Library starts with browser, terminal or coding tasks. Returning users see one list, explicit review, project pairing, app and task vault paths, and separate setup management. Quick Launch, VM settings and owner decisions remain available. Updated docs, capability routes, skill, plugin mirror and mod wording. CLI, MCP and owner permissions are unchanged.
   - Local evidence includes 123 release Rust tests, both plugin hosts, installer repeat checks, interface inventory, native project review and isolated AppKit navigation. Private test windows covered 920 × 560 and 1120 × 720, keyboard switching, invalid site retry, cancellation and the vault route with synthetic data. No owner VM or account used.
   - See WORK.md for the release receipt and remaining human walkthroughs, live vault checks and organizational work.

@@ -124,7 +124,7 @@ def check(lib):
         time.sleep(.15)
     assert not shortcuts(home())
     assert not ui()["activity_text"]
-    print("PASS: attention order, actual sections, retired tags, warm scoped link during an in-flight command, suppressed foreign result, ended-link privacy, History and Connections")
+    print("PASS: attention order, actual sections, retired tags, warm scoped link during an in-flight command, suppressed foreign result, ended-link privacy, History and Agent projects")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
