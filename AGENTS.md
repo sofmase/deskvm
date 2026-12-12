@@ -71,8 +71,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · 2026-12-12 · Stage 3 template versions, project profiles and native review in sandbox and workspace pairing. Public push of 255b0f5 and its prerelease await explicit owner approval after automated review.
-- Codex · main · Combined preview, verification and prerelease coordination · 2026-12-12.
+- Codex · main · 2026-12-12 · Local previews verified. Automatic approval review declined publication of the combined history. The public push and prerelease await explicit owner approval. No installation or release tag created.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 - Codex · main · Interrupted file recovery (`src/sandbox/sessions/recovery.rs`, journal capture authorization, Activity and trusted guest exporter) · 2026-12-11 · Recovery implementation and bounded VM verification complete locally. Integrated Library Recover and Save passed. An in-flight kernel clone interruption remains untested, with both restart states covered; no public release or owner installation.
@@ -166,6 +165,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- **Template ownership.** Save and Grant access are independent. Never look up a connection by the current template name or change its policy when a catalog entry is removed. Keep the template field absent in legacy policy JSON, since serialized policy bytes participate in existing checkpoint checks. Disposable calls retain limits but must clear the project identity.
 
 - **Guest observation during browser setup.** Run a one-shot log observer asynchronously. Waiting for the browser from cloud-final can block the display login. The managed bridge reports `clipboard=none`. The harness permission test must use a well-formed nested owner request so the real broker checks the client's authority.
 
@@ -490,11 +491,11 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   in `docs/GPU.md` ("Smallest next step"), not started.
 
 ### App
-- `in progress (2026-12-12)` **Reusable project templates and profiles**. Pin project inputs and guest environment, apply named restrictions within the project ceiling, review each new pairing, verify fork and reconnect.
+- `done locally (2026-12-12)` **Reusable project templates and profiles**. Native save and reuse, named profile limits, reviewed pairings, fork and reconnect passed with isolated guests. See `docs/WORKSPACE-TEMPLATES.md`.
 - `in progress (2026-12-11)` **Recover saved files from Interrupted workspaces**: local implementation and bounded verification complete: clean boot then USB hotplug of a strict CoW clone, Ready-disk receipts, owner-only patch export, retirement guards and preparation watchdog. Original hashes, unknown outcomes, repeated Resume source, rejection paths and access-ending races verified. Native Recover/Save, actual incomplete restore, FAT rejection and mount failure passed. The clone restart states were reconstructed; see docs/WORKSPACE-FILE-RECOVERY.md.
 - `done (2026-12-11)` **Bounded guest-root network/file evidence**: unrestricted root probes pass for ordinary Offline, prepared Offline and narrow approved HTTPS. The identical static routes first reach real Mac loopback-alias/LAN TCP and acknowledged UDP canaries in a connected fixture VM. Workspace roots cannot; grants reject forged/wrong-host/sibling tickets while an independent approved request succeeds. Proxy truncation/unavailability fail closed. Host paths/environment/shared devices remain absent. The fixture propagates setup/proxy errors and confirms retirement. Clipboard/export/stale-control and the native walkthrough remain separate acceptance work. See `docs/WORKSPACE-ROOT-BOUNDARY.md`.
 - `done (2026-12-11)` **Bounded direct Linux boot experiment**: a separate prototype using the same prepared disk/kernel/initrd completed 122 launches with single p50/p95 1.47/1.65 s and both-copy p50/p95 1.62/1.69 s, versus prepared EFI 1.97/2.05 s and 2.05/2.12 s. Repeated relocated same-VM restore, old EFI saves and narrow security probes passed. Trusted fixture parsing is not production provenance; no product binary changed. See `docs/DIRECT-BOOT-EXPERIMENT.md`.
-- `in progress (2026-12-11)` **Phase 3 acceptance and completion gaps**: managed Firefox clipboard, export and stale-control checks passed locally on 2026-12-12. Complete the physical native pairing/handoff/export walkthrough. Finish interrupted-workspace file recovery acceptance and Stage 3 reusable templates and richer profiles. Run and help deadlines and bounded extension passed locally. Preserve original scope; see `docs/PHASE-3-COMPLETION.md`.
+- `in progress (2026-12-11)` **Phase 3 acceptance and completion gaps**: managed Firefox clipboard, export and stale-control checks passed locally on 2026-12-12. Complete the physical native pairing/handoff/export walkthrough. Finish interrupted-workspace file recovery acceptance. Templates and profile limits passed locally. Run and help deadlines and bounded extension passed locally. Preserve original scope; see `docs/PHASE-3-COMPLETION.md`.
 - `optional experiment` **Further startup acceleration**: the production prepared command OS remains opt-in at 1.99 s single / 2.02 s both-copy median in its verified comparison. The direct-boot prototype is recorded separately. One-second commands, two-second Firefox and independent memory forks remain aspirational or inconclusive, not Stage 1/2 exit conditions. Any production direct-boot integration needs its own provenance and compatibility gates.
 - `done (2026-12-11)` **Prepared-image boot delay and generated SSH correction**: a bounded mount-event burst removes the verified PID1 wait without bypassing security ordering. The SSH generator and generated sockets are masked for new clones. Runtime boot/reload checks, nine cache faults, old-build upgrade, personal/browser/workspace/MCP regressions and 59 Rust tests passed. Existing parked configuration is preserved. See `docs/PREPARED-BOOT.md`.
 - `done (2026-12-11)` **Opt-in prepared command OS**: sanitized pinned-image construction under ordinary capacity, nonce-bound clean shutdown, atomic bounded cache publication, independent clones and strict per-launch policy/import readiness. Cache corruption, concurrent and interrupted construction, expiry, read-only policy and cache-independent Park/Resume passed. Personal suspend/resume and ordinary Firefox handoff remain intact. See `docs/PREPARED-COMMAND-OS.md`; default behavior is unchanged.
@@ -691,6 +692,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, reviewed project templates** (Codex, on top of `aafccf6`). Added owner-only CLI preview, save, selection, pairing and removal, plus native Save template, Use template, copy review and Library attribution. Independent named profiles can reduce a project ceiling and select approved HTTPS hosts. A version pins project, image, optional Firefox pack and dependency hashes. The harness sees the effective limits on reconnect. All 82 Rust tests, five isolated template groups, seven native pairing groups and the six Firefox owner checks from `aafccf6` passed on the local app. Verified CLI and MCP, Deep Agents reconnect, a fresh-grant fork, denied runtime and policy changes, original pairing and per-client revocation. A dependency label is descriptive. No install scripts are executed. Physical input, third-party chat and publication remain open.
 
 - **2026-12-12, Offline Firefox owner checks** (Codex, packaged app `255b0f5`). Added `tools/test_workspace_owner.py`. Two fresh temporary Libraries passed all six checks including guest-only clipboard behavior, root-created symlink rejection, byte-exact owner export, stale control across handoff and Keep, and clean retirement. The checks inspect the Mac pasteboard change counter only. Physical input and untested configurations remain outside this result. See `docs/WORKSPACE-ROOT-BOUNDARY.md`.
 

@@ -29,6 +29,8 @@ This starts a disposable Debian guest. It runs offline, has no Mac directory mou
 
 For work that spans several turns, pair a harness with an approved project and let it acquire a retained workspace. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
+Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES.md) to give a reviewer read-only files and a builder a writable copy of the same version. Each gets its own VM and permissions.
+
 ## Install the agent skill
 
 The built-in installer requires a build that lists **agent skill installation** in its release notes, or this source checkout built with `./build.sh`. The dev.26 DMG predates `deskvm skill`. Run `deskvm skill show` to verify your binary supports it.

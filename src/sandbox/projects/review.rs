@@ -168,6 +168,17 @@ pub(crate) struct Review {
     pub patch: Vec<u8>,
     pub paths: Vec<String>,
 }
+pub(in crate::sandbox) fn template_files(baseline: &str) -> Result<Vec<super::super::templates::ProjectFile>, String> {
+    template_contents(File::open(checked_path(baseline)?).map_err(|e| e.to_string())?)
+}
+
+pub(in crate::sandbox) fn template_contents(source: impl Read) -> Result<Vec<super::super::templates::ProjectFile>, String> {
+    let files = unpack(source)?;
+    Ok(files.into_iter().map(|(path, contents)| super::super::templates::ProjectFile {
+        path, bytes: contents.data.len(), executable: contents.executable, sha256: digest(&contents.data),
+    }).collect())
+}
+
 pub(crate) fn manifest(baseline: &str) -> Result<String, String> {
     let files = unpack(File::open(checked_path(baseline)?).map_err(|e| e.to_string())?)?;
     Ok(files

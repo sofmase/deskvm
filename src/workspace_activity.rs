@@ -243,6 +243,14 @@ impl Manager {
                     panel.content.addSubview(&button);
                 }
                 y += 32.0;
+                if let Some(template) = client["policy"].get("template") {
+                    let detail = format!("{}  ·  {}  ·  {}",
+                        template["profile"].as_str().unwrap_or(""),
+                        template["name"].as_str().unwrap_or(""),
+                        template["version"].as_str().and_then(|s| s.get(..12)).unwrap_or(""));
+                    text(&detail, 12.0, false, true, 29.0, y - 6.0, w - 58.0);
+                    y += 21.0;
+                }
             }
             y += 10.0;
         }
@@ -340,6 +348,12 @@ impl Manager {
             // useful only for disambiguation or troubleshooting.
             if panel.more || workspace_finished(&s) {
                 text(&format!("VM {}  ·  Run {}", &s.session[..8], &s.run[..8]), 12.0, false, true, 29.0, y, w-58.0);
+                y += 21.0;
+            }
+            if let Some(template) = &s.policy.template {
+                let detail = format!("Template {}  ·  {}  ·  {}", template.name, template.profile,
+                    template.version.get(..12).unwrap_or(""));
+                text(&detail, 12.0, false, true, 29.0, y, w-58.0);
                 y += 21.0;
             }
             let network = if s.profile == "approved_https" { "HTTPS by approval" } else { "Offline" };

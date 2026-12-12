@@ -5,6 +5,7 @@ struct PairingSetup {
     project: String,
     repository: PathBuf,
     revision: String,
+    selection: Option<(String, String)>,
     policy: crate::sandbox::WorkspacePolicy,
 }
 
@@ -28,6 +29,7 @@ impl Default for PairingSetup {
             project: "My project".into(),
             repository: PathBuf::new(),
             revision: "WORKTREE".into(),
+            selection: None,
             policy: crate::sandbox::WorkspacePolicy {
                 max_command_seconds: 60,
                 max_ttl_seconds: 3600,
@@ -41,18 +43,21 @@ impl Manager {
     fn defer_pairing_reply(&self, reply: PairingReply) {
         // A modal must not occupy the main dispatch queue: that prevents guest
         // callbacks and owner-local UI requests from running inside its loop.
-        let text = ns(&serde_json::to_string(&(self.ivars().activity_epoch.get(),reply)).unwrap());
+        let text = ns(&serde_json::to_string(&(self.ivars().activity_epoch.get(), reply)).unwrap());
         unsafe {
             self.performSelector_withObject_afterDelay(sel!(pairingReply:), Some(&text), 0.0);
         }
     }
 
     fn receive_pairing_reply(&self, text: &NSString) {
-        let parsed=serde_json::from_str::<(u64,PairingReply)>(&text.to_string());
-        if let Ok((epoch,_))=&parsed && !self.workspace_reply_current(*epoch) {
-            self.finish_pairing();return;
+        let parsed = serde_json::from_str::<(u64, PairingReply)>(&text.to_string());
+        if let Ok((epoch, _)) = &parsed
+            && !self.workspace_reply_current(*epoch)
+        {
+            self.finish_pairing();
+            return;
         }
-        match parsed.map(|(_,reply)|reply) {
+        match parsed.map(|(_, reply)| reply) {
             Ok(PairingReply::Review { setup, review }) => self.review_pairing(setup, review),
             Ok(PairingReply::Connected(value)) => {
                 self.finish_pairing();
@@ -68,6 +73,58 @@ impl Manager {
             }
         }
     }
+    fn choose_template(&self, draft: &mut PairingSetup) -> bool {
+        let choices = match crate::sandbox::templates::catalog() {
+            Ok(choices) if !choices.is_empty() => choices,
+            Ok(_) => {
+                self.alert(
+                    "No saved templates",
+                    "Choose a project and Review files, then Save template.",
+                );
+                return false;
+            }
+            Err(reason) => {
+                self.alert("Could not load templates", &reason);
+                return false;
+            }
+        };
+        let dialog = NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns("Choose a template and profile"));
+        dialog.setInformativeText(&ns(&format!(
+            "Connect {} to {} using a saved project copy. Its reviewed files and limits replace the folder and settings in the previous form. You can check them before granting access.",
+            draft.label, draft.project
+        )));
+        let menu = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm()),
+            rect(0.0, 0.0, 490.0, 28.0),
+            false,
+        );
+        for (i, (name, id, profile)) in choices.iter().enumerate() {
+            menu.addItemWithTitle(&ns(&format!(
+                "{}. {} · {} · {}",
+                i + 1,
+                name,
+                profile,
+                &id[..12]
+            )));
+        }
+        menu.setTag(2011);
+        menu.selectItemAtIndex(0);
+        let content = flipped(self.mtm(), rect(0.0, 0.0, 500.0, 32.0));
+        content.addSubview(&menu);
+        dialog.setAccessoryView(Some(&content));
+        dialog.addButtonWithTitle(&ns("Review template"));
+        dialog.addButtonWithTitle(&ns("Back"));
+        if dialog.runModal() != 1000 {
+            return false;
+        }
+        let Some((_, id, profile)) = choices.get(menu.indexOfSelectedItem() as usize) else {
+            return false;
+        };
+        draft.selection = Some((id.clone(), profile.clone()));
+        true
+    }
+
     fn pairing_form(&self) -> Option<PairingSetup> {
         let mut draft = PairingSetup::default();
         let browser_installed = sessions::browser_installed();
@@ -78,6 +135,7 @@ impl Manager {
             dialog.addButtonWithTitle(&ns("Review files"));
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Choose folder…"));
+            dialog.addButtonWithTitle(&ns("Use template…"));
             let content = flipped(self.mtm(), rect(0.0, 0.0, 580.0, 352.0));
             let heading = |title: &str, y: f64| {
                 let l = label(title, 12.0, false, false, self.mtm());
@@ -213,6 +271,7 @@ impl Manager {
                 label: client.stringValue().to_string().trim().into(),
                 project: project.stringValue().to_string().trim().into(),
                 repository: PathBuf::from(repository.stringValue().to_string().trim()),
+                selection: None,
                 revision: if source.indexOfSelectedItem() == 0 {
                     "WORKTREE"
                 } else {
@@ -227,6 +286,7 @@ impl Manager {
                     max_command_seconds: command_values[command.indexOfSelectedItem() as usize],
                     max_ttl_seconds: ttl_values[ttl.indexOfSelectedItem() as usize],
                     outbound: None,
+                    template: None,
                 },
             };
             if answer == 1002 {
@@ -242,7 +302,7 @@ impl Manager {
                 }
                 continue;
             }
-            if answer != 1000 {
+            if !matches!(answer, 1000 | 1003) {
                 return None;
             }
             if [&draft.label, &draft.project]
@@ -253,6 +313,12 @@ impl Manager {
                     "Choose a name",
                     "Harness and project names need 1–128 printable bytes.",
                 );
+                continue;
+            }
+            if answer == 1003 {
+                if self.choose_template(&mut draft) {
+                    return Some(draft);
+                }
                 continue;
             }
             if !draft.repository.is_absolute() || !draft.repository.is_dir() {
@@ -276,18 +342,33 @@ impl Manager {
             return;
         }
         self.refresh_activity();
-        let Some(setup) = self.pairing_form() else {
+        let Some(mut setup) = self.pairing_form() else {
             self.finish_pairing();
             return;
         };
-        let epoch=self.ivars().activity_epoch.get();
+        let epoch = self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
-            let review =
-                crate::sandbox::projects::prepare(&setup.repository, &setup.revision, None, &[]);
+            let review = match &setup.selection {
+                Some((id, profile)) => {
+                    crate::sandbox::templates::selection(id, profile).map(|(policy, review)| {
+                        setup.policy = policy;
+                        review
+                    })
+                }
+                None => crate::sandbox::templates::project_preview(
+                    &setup.project,
+                    &setup.policy,
+                    &setup.repository,
+                    &setup.revision,
+                ),
+            };
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {
                     if let Some(manager) = m.get() {
-                        if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
+                        if !manager.workspace_reply_current(epoch) {
+                            manager.finish_pairing();
+                            return;
+                        }
                         match review {
                             Ok(review) => {
                                 manager.defer_pairing_reply(PairingReply::Review { setup, review })
@@ -322,17 +403,52 @@ impl Manager {
         preview
     }
 
+    fn template_description(id: &crate::sandbox::templates::Identity) -> String {
+        let mut list = String::new();
+        list.push_str(&format!(
+            "Template: {} · {}\nVersion: {}\nBaseline: {}\nEnvironment: {}\nImage: {}\n",
+            id.name, id.profile, id.version, id.baseline, id.environment, id.image_sha256
+        ));
+        if let Some(sha) = &id.browser_sha256 {
+            list.push_str(&format!("Managed Firefox: {sha}\n"));
+        }
+        for dep in &id.dependencies {
+            list.push_str(&format!(
+                "Dependency: {} · {} · SHA-256 {}\n",
+                dep.path, dep.version, dep.sha256
+            ));
+        }
+        list
+    }
+
     fn review_pairing(&self, setup: PairingSetup, review: serde_json::Value) {
-        let mut list = format!(
-            "Harness: {}\nProject: {}\nRepository: {}\nSource: {}\n\nOffline; no shared folders or clipboard.\n{}; {} CPUs; {} GiB RAM per VM.\nCommand limit: {} seconds. VM lifetime ceiling: {} seconds.\nThe agent can set an earlier run or help deadline. You choose where to save patches before deletion.\nTools: {}.\n\nIncluded files ({} bytes):\n",
-            setup.label,
-            setup.project,
-            review["repository"].as_str().unwrap_or(""),
-            if setup.revision == "WORKTREE" {
-                "saved tracked files"
-            } else {
-                "latest commit (HEAD)"
-            },
+        let mut list = format!("Harness: {}\nProject: {}\n", setup.label, setup.project);
+        if let Some(id) = &setup.policy.template {
+            list.push_str(&Self::template_description(id));
+        } else {
+            list.push_str(&format!(
+                "Repository: {}\nSource: {}\n",
+                review["repository"].as_str().unwrap_or(""),
+                if setup.revision == "WORKTREE" {
+                    "saved tracked files"
+                } else {
+                    "latest commit (HEAD)"
+                }
+            ));
+        }
+        if let Some(route) = &setup.policy.outbound {
+            list.push_str(&format!("\nOffline by default. The harness may request a single HTTPS GET to {} with your approval each time.\nCONNECT proxy: {}. No shared folders or clipboard.\n", route.hosts.join(", "), route.proxy));
+            if !route.trusted_ca.is_empty() {
+                list.push_str(&format!(
+                    "Additional CA (PEM SHA-256): {}\n",
+                    sessions::digest(route.trusted_ca.as_bytes())
+                ));
+            }
+        } else {
+            list.push_str("\nOffline; no shared folders or clipboard.\n");
+        }
+        list.push_str(&format!(
+            "{}; {} CPUs; {} GiB RAM per VM.\nCommand limit: {} seconds. VM lifetime ceiling: {} seconds.\nThe agent can set an earlier run or help deadline. You choose where to save patches before deletion.\nTools: {}.\n\nIncluded files ({} bytes):\n",
             if setup.policy.read_only {
                 "Read-only files"
             } else {
@@ -348,7 +464,7 @@ impl Manager {
                 "commands and files"
             },
             review["bytes"]
-        );
+        ));
         if let Some(files) = review["files"].as_array() {
             for file in files {
                 list.push_str(&format!(
@@ -364,17 +480,42 @@ impl Manager {
                 list.push_str(&format!("{}\n", path.as_str().unwrap_or("")));
             }
         }
+        let can_save = review["save_template"].is_object() && setup.selection.is_none();
+        if can_save {
+            let pin = &review["save_template"];
+            let profiles = if setup.policy.read_only {
+                "inspect (read-only)"
+            } else {
+                "inspect (read-only) and work (writable)"
+            };
+            list.push_str(&format!("\nSave template stores these files and limits under {} with {}. It grants no access.\nEnvironment: {}\nVersion: {}\n",
+                setup.project, profiles, pin["environment"].as_str().unwrap_or(""), pin["version"].as_str().unwrap_or("")));
+            for dep in pin["dependencies"].as_array().into_iter().flatten() {
+                list.push_str(&format!(
+                    "{} · {}\n",
+                    dep["path"].as_str().unwrap_or(""),
+                    dep["version"].as_str().unwrap_or("")
+                ));
+            }
+        } else if let Some(reason) = review["template_unavailable"].as_str() {
+            list.push_str(&format!("\nCannot save as a template. {reason}\n"));
+        }
         let dialog = NSAlert::new(self.mtm());
         dialog.setMessageText(&ns("Review harness access"));
         dialog.setInformativeText(&ns("This harness can read these files and guest results, and may send them to its model provider. Unsaved editor changes and untracked files are excluded. Each VM gets its own copy. The grant remains until you revoke it; each VM has the selected lifetime limit."));
         dialog.setAccessoryView(Some(&self.pairing_text(&list, 330.0)));
         dialog.addButtonWithTitle(&ns("Grant access"));
         dialog.addButtonWithTitle(&ns("Cancel"));
-        if dialog.runModal() != 1000 {
+        if can_save {
+            dialog.addButtonWithTitle(&ns("Save template"));
+        }
+        let answer = dialog.runModal();
+        let save = can_save && answer == 1002;
+        if !save && answer != 1000 {
             self.finish_pairing();
             return;
         }
-        let epoch=self.ivars().activity_epoch.get();
+        let epoch = self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let result = (|| -> Result<serde_json::Value, String> {
                 if setup.policy.browser && !sessions::browser_installed() {
@@ -383,12 +524,28 @@ impl Manager {
                 let id = review["baseline"]
                     .as_str()
                     .ok_or("Missing project review.")?;
+                if let Some((version, profile)) = &setup.selection {
+                    let (policy, _) = crate::sandbox::templates::selection(version, profile)?;
+                    return sessions::pair_local(&setup.label, &setup.project, id, &policy);
+                }
                 crate::sandbox::projects::prepare(
                     &setup.repository,
                     &setup.revision,
                     Some(id),
                     &[],
                 )?;
+                if save {
+                    let reviewed = review["save_template"]["version"]
+                        .as_str()
+                        .ok_or("Missing template version.")?;
+                    crate::sandbox::templates::save_native(
+                        &setup.project,
+                        &setup.policy,
+                        id,
+                        reviewed,
+                    )?;
+                    return Ok(serde_json::Value::Null);
+                }
                 sessions::pair_local(&setup.label, &setup.project, id, &setup.policy)
             })();
             DispatchQueue::main().exec_async(move || {
@@ -399,8 +556,12 @@ impl Manager {
                     if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
                     match result {
                         Err(error) => manager.defer_pairing_reply(PairingReply::Alert {
-                            title: "Harness was not connected".into(),
+                            title: if save { "Could not save the template" } else { "Harness was not connected" }.into(),
                             message: error,
+                        }),
+                        Ok(_) if save => manager.defer_pairing_reply(PairingReply::Alert {
+                            title: "Template saved".into(),
+                            message: format!("{} is ready. Choose Connect a harness, then Use template to review a new connection. No access was granted.", setup.project),
                         }),
                         Ok(result) => {
                             manager.defer_pairing_reply(PairingReply::Connected(result));
@@ -455,7 +616,7 @@ impl Manager {
             self.finish_pairing();
             return;
         };
-        let epoch=self.ivars().activity_epoch.get();
+        let epoch = self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
             let result = sessions::install_browser(&path);
             DispatchQueue::main().exec_async(move || MANAGER.with(|m| {

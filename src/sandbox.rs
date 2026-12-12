@@ -4,6 +4,7 @@ mod checkpoint;
 mod guest_io;
 use guest_io::{exchange, Admission};
 mod policy;
+pub(crate) mod templates;
 mod prepared;
 mod startup;
 pub(super) mod projects;
@@ -55,7 +56,7 @@ fn seed(
     }
     data.push_str("ssh_pwauth: false\ndisable_root: true\nwrite_files:\n");
     if policy.browser {
-        browser::write_seed(&seed, &mut data)?;
+        browser::write_seed(&seed, &mut data, policy.template.as_ref().and_then(|t| t.browser_sha256.as_deref()))?;
     }
     for (file, contents) in [
         (

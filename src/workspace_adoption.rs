@@ -74,8 +74,18 @@ impl Manager {
         title.setFrame(rect(0.0, 67.0, 150.0, 24.0));
         content.addSubview(&title);
         let capacity = sessions::human(OwnerCommand::Capacity { limits: None }).unwrap_or_default();
+        let environment = match policy.get("template") {
+            Some(record) => match serde_json::from_value(record.clone()) {
+                Ok(id) => Self::template_description(&id),
+                Err(_) => {
+                    self.alert("Template unavailable", "The saved environment details are invalid.");
+                    return None;
+                }
+            },
+            None => format!("Approved baseline: {baseline}\n"),
+        };
         let description = format!(
-            "Project: {}\nPolicy connection: {} · {}\nApproved baseline: {baseline}\nDebian 13, fresh identity; {} CPUs and {} GiB RAM per copy; {}.\nNetwork: {network}. Command limit: {} seconds.\n{deadline}\nTools: {}. Source workspace edits, browser profiles and installed packages are outside this baseline.\nThis connection's revocation ends these copies, including unadopted copies. Export needed work before revoking.\nPool: {} VM(s), {} GiB guest RAM; currently {} VM(s) reserved. {}\n\nIncluded starting files:\n{files}",
+            "Project: {}\nPolicy connection: {} · {}\n{environment}Debian 13, fresh identity; {} CPUs and {} GiB RAM per copy; {}.\nNetwork: {network}. Command limit: {} seconds.\n{deadline}\nTools: {}. Source workspace edits, browser profiles and installed packages are outside this baseline.\nThis connection's revocation ends these copies, including unadopted copies. Export needed work before revoking.\nPool: {} VM(s), {} GiB guest RAM; currently {} VM(s) reserved. {}\n\nIncluded starting files:\n{files}",
             connection["project"].as_str().unwrap_or(""),
             connection["label"].as_str().unwrap_or(""),
             client,

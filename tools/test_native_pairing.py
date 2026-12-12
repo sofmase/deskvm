@@ -112,9 +112,76 @@ def check(lib):
     assert "selected files changed" in "\n".join(rejected["text"])
     answer("OK")
     no_grant()
+
+    # Save by itself must never issue credentials. The client and the reviewed
+    # working tree can change before a new template-backed connection is made.
+    (repo / "Cargo.lock").write_text("version = 4\n")
+    git("add", "Cargo.lock")
+    view = fill()
+    assert "Save template" in view["buttons"] and "Cargo.lock · sha256:" in "\n".join(view["text"])
+    answer("Save template")
+    assert "Template saved" in "\n".join(modal("OK")["text"])
+    answer("OK")
+    no_grant()
+    rows = json.loads(lib.cli("workspace", "template", "list").stdout)
+    assert len(rows) == 1 and rows[0]["profile"] == "inspect"
+    template_id = rows[0]["version"]
+    (nested / "page.txt").write_text("new source")
+
+    def use_template(version=template_id, seconds=10):
+        press("connect")
+        form = modal("Use template…")
+        for tag, value in ((2001, "Template harness"), (2002, "native-project")):
+            ui("field", window=form["window"], tag=tag, value=value)
+        answer("Use template…")
+        picker = modal("Review template")
+        choices = json.loads(lib.cli("workspace", "template", "list").stdout)
+        selected = next(i for i, row in enumerate(choices) if row["version"] == version)
+        ui("field", window=picker["window"], tag=2011, choice=selected)
+        answer("Review template")
+        view = modal("Grant access")
+        assert "Save template" not in view["buttons"]
+        text = "\n".join(view["text"])
+        assert version in text and "inspect" in text and "Cargo.lock" in text
+        assert "Offline;" in text and "Read-only files" in text and f"{seconds} seconds" in text
+        return text
+
+    use_template()
+    answer("Cancel")
+    no_grant()
+    use_template()
+    answer("Grant access")
+    saved = connection_settings()
+    assert saved["policy"]["template"]["version"] == template_id
+    assert saved["policy"]["template"]["profile"] == "inspect"
+    assert saved["policy"]["template"]["baseline"] == saved["baseline"]
+
+    press("copies", saved["client"])
+    preview = "\n".join(modal("Create copies")["text"])
+    assert template_id in preview and "inspect" in preview and "Dependency: Cargo.lock" in preview
+    assert "read-only project" in preview and "Network: Offline" in preview
+    answer("Cancel")
+    assert not lib.rpc(None, "activity")
+
+    async def reopen():
+        async with connect(displayed_mcp(saved)) as h:
+            state = await h.ready(await h.call("acquire_workspace", request_id="reuse"))
+        async with connect(displayed_mcp(saved)) as h:
+            current = (await h.call("workspace_status", workspace=scope(state)))["workspace"]
+            assert current["policy"]["template"] == saved["policy"]["template"]
+            assert current["network"] is None and current["policy"]["read_only"]
+            assert (await h.command(current, "pinned", ["cat", "web/page.txt"]))["stdout"] == "edited02"
+            assert (await h.command(current, "locked", ["touch", "new"]))["exit_code"] != 0
+            await h.call("release_workspace", lease=lease(current))
+    asyncio.run(reopen())
+    assert (nested / "page.txt").read_text() == "new source"
+    print("PASS: save without granting, cancel reuse, grant the pinned version, MCP reconnect and read-only guest", flush=True)
+    (nested / "page.txt").write_text("edited02")
     fill()
     answer("Grant access")
     config = connection_settings()
+    assert config["client"] != saved["client"] and config["client_key"] != saved["client_key"]
+    assert "template" not in config["policy"]
     key = Path(config["client_key"])
     assert key.stat().st_mode & 0o777 == 0o600
     assert key.parent.stat().st_mode & 0o777 == 0o700
@@ -195,18 +262,41 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
         assert set(key.parent.glob("*.key")) == before
         parked.rename(installed)
         fill(browser=True, short=1)
+        answer("Save template")
+        assert "Template saved" in "\n".join(modal("OK")["text"])
+        answer("OK")
+        rows = json.loads(lib.cli("workspace", "template", "list").stdout)
+        browser_id, = [row["version"] for row in rows if row["version"] != template_id]
+        assert "Managed Firefox" in use_template(browser_id, 30)
+        installed.rename(parked)
+        answer("Grant access")
+        assert "Firefox runtime is unavailable" in "\n".join(modal("OK")["text"])
+        answer("OK")
+        assert set(key.parent.glob("*.key")) == before
+        parked.rename(installed)
+        assert "Managed Firefox" in use_template(browser_id, 30)
         answer("Grant access")
         browser_config = connection_settings()
         assert browser_config["policy"]["browser"] and browser_config["policy"]["max_ttl_seconds"] == 900
-        async def browser_first_call():
+        assert browser_config["policy"]["template"]["version"] == browser_id
+        assert browser_config["policy"]["template"]["browser_sha256"]
+        async def browser_first_call(browser_config):
             async with connect(displayed_mcp(browser_config)) as harness:
                 state = await harness.ready(await harness.call("acquire_workspace", request_id="browser-default"))
                 assert 0 < state["expires"] - time.time() <= 900
+                assert state["policy"].get("template") == browser_config["policy"].get("template")
                 observed = await harness.client.call_tool("observe_workspace_window", dict(lease=lease(state)))
                 assert not observed.isError and any(c.type == "image" for c in observed.content), observed
                 assert (await harness.call("run_in_vm", argv=["uname", "-s"]))["stdout"].strip() == "Linux"
                 await harness.call("release_workspace", lease=lease(state))
-        asyncio.run(browser_first_call())
+        asyncio.run(browser_first_call(browser_config))
+        print("PASS: native saved Firefox version, missing pack at grant, pinned runtime and image through MCP", flush=True)
+        fill(browser=True, short=1)
+        answer("Grant access")
+        direct = connection_settings()
+        assert "template" not in direct["policy"] and direct["policy"]["browser"]
+        assert direct["policy"]["max_ttl_seconds"] == 900
+        asyncio.run(browser_first_call(direct))
         print("PASS: missing Firefox runtime prevents a new grant; installed runtime supports the native 900/30-second profile through displayed MCP settings", flush=True)
 
     # Same-name connections stay distinct, and revocation targets only one grant.

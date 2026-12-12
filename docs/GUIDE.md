@@ -257,6 +257,8 @@ A shared MCP server accepts a per-request conversation reference in `_meta["io.d
 
 Open **Agent workspaces → Connections → Connect a harness…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
 
+To keep a reusable starting point, select **Save template** in the review. Saving issues no key. To connect from the saved files, choose **Connect a harness… → Use template…**, select a version and profile, then review the limits before granting access. The [template guide](WORKSPACE-TEMPLATES.md) covers restricted profiles, dependency hashes, one-use HTTPS approvals and removal.
+
 After **Grant access**, Activity shows the private key path and adapter settings. Launch Python with `-B`, the displayed `mcp_script` path and `mcp_args`, replacing `YOUR_CHAT_ID` with the chat's stable ID. A server shared by several chats instead supplies `io.deskvm/conversation` metadata on each call. For Deep Agents, pass the binary, key path, project and chat ID to `Client(binary, key_file, project, conversation)`. **Settings…** reopens the configuration after an app restart. **Revoke…** invalidates that key and stops only its workspaces and disposable calls. New native connections are offline. Install the matching Firefox runtime from Activity before selecting browser tools.
 
 CLI pairing remains available. The command creates a new owner-readable key file. Keep its path in the harness configuration.

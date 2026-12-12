@@ -53,7 +53,7 @@ fn unique() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -510,6 +510,7 @@ fn worker(id: &str) -> Result<()> {
     });
     let baseline = session.baseline.as_deref();
     session.policy.validate()?;
+    super::templates::check_launch(&session.policy, baseline)?;
     let restoring = session.phase == "restoring";
     let (machine, dir, mac) = if restoring {
         lifecycle::restore(&session)?
@@ -1820,6 +1821,7 @@ fn pair_client(
     policy: &super::WorkspacePolicy,
 ) -> Result<Value> {
     policy.validate()?;
+    super::templates::check_launch(policy, baseline)?;
     if let Some(id) = baseline {
         super::projects::checked_path(id)?;
     }
@@ -1876,7 +1878,7 @@ pub(crate) fn pair_local(
     Ok(result)
 }
 
-fn pair(
+pub(super) fn pair(
     label: &str,
     project: &str,
     file: &str,
@@ -1918,13 +1920,17 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
         }),
         [cmd,mode,directory,baseline,kind] if cmd == "probe-parking" => parking_probe::run(mode,Path::new(directory),baseline,kind),
         [cmd,file] if cmd == "install-browser-runtime" => super::browser::install(Path::new(file)),
+        [cmd, rest @ ..] if cmd == "template" => super::templates::cli(rest),
         [cmd, id] if cmd == "worker" => worker(id).inspect_err(|e| {
             let _ = send(&mut io::stdout().lock(), &json!({"error":e}));
         }),
         [cmd, label, project, file] if cmd == "pair" => pair(label,project,file,None,&Default::default()),
         [cmd,label,project,file,baseline] if cmd=="pair"=>pair(label,project,file,if baseline=="-"{None}else{Some(baseline)},&Default::default()),
         [cmd,label,project,file,base,config] if cmd=="pair"=>{
-            let policy=serde_json::from_slice(&fs::read(config).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            let policy: super::WorkspacePolicy=serde_json::from_slice(&fs::read(config).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            if policy.template.is_some() {
+                return Err("Use workspace template pair to connect a reviewed template.".into());
+            }
             let baseline=if base=="-"{None}else{Some(base.as_str())};
             pair(label,project,file,baseline,&policy)
         }

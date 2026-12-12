@@ -242,6 +242,19 @@ pub(crate) fn prepare(
     reviewed: Option<&str>,
     paths: &[String],
 ) -> Result<serde_json::Value, String> {
+    let (packed, review) = preview(repo, rev, paths)?;
+    if let Some(reviewed) = reviewed {
+        if review["baseline"].as_str() != Some(reviewed) {
+            return Err("The selected files changed. Preview them again.".into());
+        }
+        publish(&packed, reviewed)?;
+    }
+    Ok(review)
+}
+
+pub(super) fn preview(
+    repo: &Path, rev: &str, paths: &[String],
+) -> Result<(Vec<u8>, serde_json::Value), String> {
     let top = git_output(repo, &["rev-parse", "--show-toplevel"])?;
     let top = std::str::from_utf8(&top)
         .map_err(|_| "Unsupported repository path.")?
@@ -254,13 +267,7 @@ pub(crate) fn prepare(
         capture(repo, rev, paths)?
     };
     review["repository"] = serde_json::json!(repo);
-    if let Some(reviewed) = reviewed {
-        if review["baseline"].as_str() != Some(reviewed) {
-            return Err("The selected files changed. Preview them again.".into());
-        }
-        publish(&packed, reviewed)?;
-    }
-    Ok(review)
+    Ok((packed, review))
 }
 
 pub(crate) fn cli(args: &[String]) -> Result<(), String> {

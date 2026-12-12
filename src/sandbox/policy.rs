@@ -11,6 +11,8 @@ pub(crate) struct WorkspacePolicy {
     pub read_only: bool,
     pub browser: bool,
     pub outbound: Option<Outbound>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<super::templates::Identity>,
 }
 impl Default for WorkspacePolicy {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for WorkspacePolicy {
             read_only: false,
             browser: false,
             outbound: None,
+            template: None,
         }
     }
 }

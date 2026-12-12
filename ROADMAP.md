@@ -148,8 +148,9 @@ change. See [prepared OS behavior and evidence](docs/PREPARED-COMMAND-OS.md) and
 2. Ship one paired local harness against a policy-bound guest. Include Activity, same-window
    human handoff, reconnect, a scoped network decision and reviewed export.
 3. Fork one captured project revision into independent workspaces and compare the results.
-4. Expose the same session contract through a structured CLI and MCP. Add more profiles and
-   templates as their enforcement and lifecycle tests pass.
+4. Use the same session contract through the structured CLI, MCP and Deep Agents.
+   [Reusable templates and profiles](docs/WORKSPACE-TEMPLATES.md) now pin project files
+   and guest versions, restrict resources and require fresh network approvals.
 
 The competitor to watch is Apple's `container` (macOS 26): Linux containers in lightweight VMs
 with sub-second start. deskvm wins on the full desktop, the network outside the guest and the

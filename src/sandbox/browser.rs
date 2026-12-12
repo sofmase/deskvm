@@ -61,15 +61,26 @@ pub(super) fn install(src: &Path) -> Result<(), String> {
             let _ = fs::remove_file(&tmp);
         })
         .map_err(|e| e.to_string())?;
-    prepare_volume(None)
+    prepare_volume(None, None)
 }
 
-fn prepare_volume(dest: Option<&Path>) -> Result<(), String> {
+pub(super) fn version() -> Result<String, String> {
+    let sha = inspect(&pack_path()).map_err(|_| "Install the managed Firefox runtime before reviewing this template.".to_owned())?;
+    if !matches!(sha.as_str(), CURRENT_SHA256 | LEGACY_SHA256) {
+        return Err("Unrecognized managed Firefox runtime.".into());
+    }
+    Ok(sha)
+}
+
+fn prepare_volume(dest: Option<&Path>, expected: Option<&str>) -> Result<(), String> {
     let pack = pack_path();
     if !pack.is_file() {
         return Err("Install the matching Firefox runtime with deskvm workspace install-browser-runtime FILE.".into());
     }
     let pack_digest = inspect(&pack)?;
+    if expected.is_some_and(|v| v != pack_digest) {
+        return Err("The managed Firefox runtime changed since template review.".into());
+    }
     if !matches!(pack_digest.as_str(), CURRENT_SHA256 | LEGACY_SHA256) {
         return Err("Installed browser pack differs from its pinned checksum.".into());
     }
@@ -145,8 +156,8 @@ fn rebuild(
     cleanup.map_err(|e| e.to_string())
 }
 
-pub(super) fn write_seed(seed: &Path, data: &mut String) -> Result<(), String> {
-    prepare_volume(Some(&seed.parent().unwrap().join("browser-runtime.iso")))?;
+pub(super) fn write_seed(seed: &Path, data: &mut String, expected: Option<&str>) -> Result<(), String> {
+    prepare_volume(Some(&seed.parent().unwrap().join("browser-runtime.iso")), expected)?;
     let greetd = "[terminal]\nvt = 7\n[default_session]\ncommand = \"/usr/sbin/agreety\"\nuser = \"_greetd\"\n[initial_session]\ncommand = \"/usr/local/lib/deskvm/browser-start\"\nuser = \"deskvm-screen\"\n";
     for (path, mode, body) in [
         (
