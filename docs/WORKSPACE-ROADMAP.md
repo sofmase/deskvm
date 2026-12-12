@@ -2,11 +2,11 @@
 
 **Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works on reviewed copies of one or more repositories. An operator service can return a pinned dependency, one metric or a health result while keeping provider credentials on the service. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
 
-For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
+[Start with a task](FIRST-STEPS.md). For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
 
 **Current delivery**
 
-**One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Activity** for run history or **Connections** to review access. See [the Mac guide](GUIDE.md).
+**One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Agent activity** for run history or **Agent projects** to review access. See [the Mac guide](GUIDE.md).
 
 See the [delivery board](../WORK.md) for scope and acceptance. The owner can [connect a local vault](LOCAL-VAULT.md) to one live run with a new choice or a confirmed saved selection. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered reads](BROKERED.md) let the vault authenticate each HTTPS GET to one trusted service. The command receives a placeholder. [Share and compare setups](PORTABLE-SETUPS.md) locally. Owners can review per-run access history. Managed assignment remains deferred.
 
@@ -39,7 +39,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 2 · Reusable profiles
 
-**Try it.** Choose **Manage Workspaces… → Details… → Export Profile…**. Open the file with **Profiles → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
+**Try it.** Choose **Manage Workspaces… → Details → Reuse & updates… → Export Profile…**. Open the file with **Saved setups → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 
@@ -53,7 +53,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 **Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. For an [exact tool command](TOOL-ACCESS.md), a Mac owner can preauthorize the listed reads or decide on first use. Direct file requests require approval. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
 
-**Try it.** Choose **Service Check…** from the first launch or **New Workspace…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Details… → Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
+**Try it.** Choose **More options… → Check a service** on the new workspace page and draft an access policy in **Details**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Details → Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
 **Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
 

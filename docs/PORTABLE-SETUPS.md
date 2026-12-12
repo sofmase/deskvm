@@ -10,7 +10,7 @@ Ask a local assistant to “Draft a workspace for feature work across repositori
 deskvm workspace template draft "Feature" "Develop a feature" "Work spans repositories" "Production access required" > setup.json
 ```
 
-In **Connections → Connect a harness…**, choose a project and review its files. Choose **Load setup…** and select the JSON and a profile. Review the resulting files, guidance, tools, destinations, approvals and runtime limits. Check any text from another person as untrusted input. A new review uses your baseline and the selected profile. Use **Save template** to keep the version. Grant a connection only after reviewing it. For explicit dependency declarations use the CLI.
+In **Agent projects → Add project…**, choose a project and review its files. Choose **Load setup…** and select the JSON and a profile. Review the resulting files, guidance, tools, destinations, approvals and runtime limits. Check any text from another person as untrusted input. A new review uses your baseline and the selected profile. Use **Save template** to keep the version. Grant a connection only after reviewing it. For explicit dependency declarations use the CLI.
 
 ## Share settings
 

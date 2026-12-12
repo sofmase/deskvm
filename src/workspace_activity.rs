@@ -214,25 +214,31 @@ impl Manager {
         }
         if panel.link.is_none() && panel.page == LibraryPage::Connections {
             if let Some(err)=&error { text(err,13.0,false,true,28.0,y,w-56.0); y+=38.0; }
-            let setup=self.workspace_button(panel,"Set up agents…","agent_setup","",0,24.0,y,145.0);
+            text("Start in a chat",17.,true,false,27.,y,w-54.);
+            text("Install the plugin once. In a new chat, ask for a task and approve the files to copy.",13.,false,true,27.,y+28.,w-54.);
+            let setup=self.workspace_button(panel,"Install plugin…","agent_setup","",0,24.,y+57.,143.);
             setup.setEnabled(!self.ivars().pairing.get());
-            let action=self.workspace_button(panel,"Connect a harness…","connect","",0,177.0,y,169.0);
+            self.workspace_button(panel,"Try a prompt…","starter_prompts","",0,177.,y+57.,151.);
+            y+=111.;
+            self.workspace_rule(panel,w,y);
+            y+=21.;
+            text("Reuse a project",17.,true,false,27.,y,w-54.);
+            text("Choose Git folders, review a copy and decide which tools can use a vault.",13.,false,true,27.,y+28.,w-54.);
+            let action=self.workspace_button(panel,"Add project…","connect","",0,24.,y+57.,143.);
             action.setEnabled(!self.ivars().pairing.get());
-            self.workspace_button(panel,"Feature guide…","feature_guide","",0,354.0,y,145.0);
-            y+=36.0;
-            text("Project access requires review.", 12.0, false, true, 28.0, y, w-56.0);
-            y+=34.0;
+            text("Requires a separate MCP connection.",12.,false,true,180.,y+62.,w-207.);
+            y+=106.;
         }
         if !connections.is_empty() {
-            text("Connected harnesses", 17.0, true, false, 20.0, y, w - 40.0);
+            text("Project access", 15.0, true, false, 20.0, y, w - 40.0);
             y += 30.0;
             for client in &connections {
                 let id = client["client"].as_str().unwrap_or("");
                 let revoked = client["revoked"] == true;
                 let description = format!(
                     "{} · {} · {}{}",
-                    client["label"].as_str().unwrap_or(""),
                     client["project"].as_str().unwrap_or(""),
+                    client["label"].as_str().unwrap_or(""),
                     &id[..id.len().min(8)],
                     if revoked { " · Revoked" } else { "" }
                 );
@@ -277,15 +283,15 @@ impl Manager {
             return;
         }
         if panel.page == LibraryPage::Connections {
-            if connections.is_empty() && error.is_none() {
-                text("No harnesses connected", 14.0, true, false, 28.0, y, w-56.0);
-                y+=28.0;
-                text("Projects and limits appear here.", 13.0, false, true, 28.0, y, w-56.0);
-                y+=36.0;
+            self.workspace_rule(panel,w,y);
+            y+=19.;
+            self.workspace_button(panel,if panel.more {"Hide advanced"} else {"Advanced…"},"more_actions","",0,24.,y,143.);
+            if !panel.more {
+                panel.content.setFrameSize(NSSize::new(w,y+57.));
+                return;
             }
-            self.workspace_rule(panel,w,y+12.0);
-            y+=33.0;
-            text("Library settings",17.0,true,false,27.0,y,w-54.0); y+=36.0;
+            self.workspace_button(panel,"Feature guide…","feature_guide","",0,177.,y,151.);
+            y+=55.;
             for (name,desc,title,key) in [
                 ("Firefox runtime","Enable Firefox for new workspace connections.","Install runtime…","install_browser"),
                 ("VM capacity","Limit the number of agent VMs and their total memory.","VM capacity…","capacity"),
@@ -701,7 +707,7 @@ impl Manager {
                         button("Try on a copy…", "fork_copy", 128.0, s.active.is_none());
                     }
                     if !s.retained() && s.origin.as_ref().is_some_and(|h| !h.adopted) {
-                        button("Offer to harness…", "offer", 145.0, s.active.is_none());
+                        button("Offer to agent…", "offer", 145.0, s.active.is_none());
                         if s.origin
                             .as_ref()
                             .and_then(|h| h.offer.as_ref())
@@ -1017,6 +1023,7 @@ impl Manager {
                 return;
             }
             "agent_setup" => { self.agent_setup(); return; }
+            "starter_prompts" => { self.agent_prompts(); return; }
             "feature_guide" => { self.agent_guide(); return; }
             "ack_review" => {
                 if let Some(run) = network_request {
@@ -1127,7 +1134,7 @@ impl Manager {
                 invocation_id: session,
             },
             "disconnect" => {
-                if !self.confirm("Revoke this harness?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export or keep reviewed results first. Kept results remain on this Mac until their own retention deadline or deletion.", "Revoke access", true) { return; }
+                if !self.confirm("Revoke this agent’s access?", "Its key will stop working. DeskVM will end its retained workspaces and stop its disposable calls. Export or keep reviewed results first. Kept results remain on this Mac until their own retention deadline or deletion.", "Revoke access", true) { return; }
                 OwnerCommand::Revoke { client: session }
             }
             "copies" => {
@@ -1155,7 +1162,7 @@ impl Manager {
                     &s.client[..8]
                 );
                 let Some(chat) = self.ask(
-                    "Offer this copy to a harness chat",
+                    "Offer this copy to an agent chat",
                     &prompt,
                     "Offer copy",
                     "",

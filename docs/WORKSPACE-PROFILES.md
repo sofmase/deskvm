@@ -16,13 +16,13 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 
 ## I want a private browser
 
-In **Workspaces**, choose **New Browser…** on first launch or **New Workspace… → New Browser…** for a single app. For reuse, go to **Profiles → New Browser…**. Name it *Admin Browser*. Add a starting host if useful. You can describe the purpose, when to use it and when to stop. Leave all three blank to omit guidance.
+In **Workspaces**, choose **Open a separate browser** on first launch or **New Workspace… → Open a separate browser** for a single app. For reuse, go to **Saved setups → New profile… → Browser**. Name it *Admin Browser*. Add a starting host if useful. You can describe the purpose, when to use it and when to stop. Leave all three blank to omit guidance.
 
 Review the host, app, disk and network settings. **Save Profile** stores a local definition only. **Save & Create** also creates a fresh workspace. The shortcut opens that workspace again. Sign out at the website when finished. If the same account has elevated privileges in the daily browser, those privileges still apply. Separate identities or provider-side controls determine effective roles.
 
 ## I want to give a colleague the same setup
 
-Choose **Details… → Save to Profiles** to reuse an existing setup, or **Export Profile…** to share the file. Inspect names, destinations, aliases and guidance for internal information first. In **Profiles → Import Profile…**, the recipient reviews the file. Check the digest over a trusted channel. A matching hash confirms the content, not the author's identity. Each person gets a fresh disk and signs in separately. A check needs its own enrollment.
+Choose **Details → Reuse & updates… → Save to setups** to reuse an existing setup, or **Export Profile…** to share the file. Inspect names, destinations, aliases and guidance for internal information first. In **Saved setups → Import Profile…**, the recipient reviews the file. Check the digest over a trusted channel. A matching hash confirms the content, not the author's identity. Each person gets a fresh disk and signs in separately. A check needs its own enrollment.
 
 For an agent-assisted setup, ask “Draft an Admin Browser profile for admin.example.org. Show the review and stop before saving.” Use an explicitly authorized local CLI or the personal UI. A chat connected solely to the starter MCP server can explain the route but cannot read the personal catalog or create a privileged app.
 

@@ -1,6 +1,6 @@
 # Recovering saved files from an interrupted workspace
 
-In the Library, choose **View** beside the interrupted run in **Workspaces**, then select **Recover saved files…**. It collects a patch for the Mac owner without resuming the interrupted guest or replaying its commands. This is a file-recovery increment; physical native acceptance and the rest of Phase 3 remain open.
+In the Library, choose **Open** or **Review** beside the interrupted run in **Workspaces**, then select **Recover saved files…**. It collects a patch for the Mac owner without resuming the interrupted guest or replaying its commands. This is a file-recovery increment; physical native acceptance and the rest of Phase 3 remain open.
 
 ## Human and harness journey
 

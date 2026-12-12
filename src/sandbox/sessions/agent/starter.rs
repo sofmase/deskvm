@@ -113,7 +113,7 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
             .and_then(|p| p.canonicalize())
             .map_err(|e| e.to_string())?;
         let preview = projects::prepare(&repo, "HEAD", None, &[]).map_err(|_| {
-            "Cannot review the current Git commit. Open DeskVM Connections to check the project."
+            "Cannot review the current Git commit. Open Agent projects to check the project."
         })?;
         if preview["repository"].as_str() != repo.to_str() {
             return Err(
@@ -129,7 +129,7 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
     } else {
         "Share this commit with the agent?"
     }));
-    dialog.setInformativeText(&ns("DeskVM will give this chat a writable copy of the listed files. Files and command results may reach the model provider. Your Mac files stay unchanged. Manage or revoke access in Library → Connections."));
+    dialog.setInformativeText(&ns("DeskVM will give this chat a writable copy of the listed files. Files and command results may reach the model provider. Your Mac files stay unchanged. Manage or revoke access in Library → Agent projects."));
     let tools = if firefox {
         "Commands, files and Firefox on demand"
     } else {
@@ -211,7 +211,7 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
     if !key.try_exists().map_err(|e| e.to_string())? {
         if firefox && !browser::installed() {
             let file=crate::cli::resource("workspace-browser-v2.tar")
-                .ok_or("Missing Firefox runtime. Install the matching archive under Library → Connections.")?;
+                .ok_or("Missing Firefox runtime. Choose Agent projects → Advanced… → Install runtime… to add the matching archive.")?;
             browser::install(&file)?;
         }
         library()?;

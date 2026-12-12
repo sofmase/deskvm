@@ -37,18 +37,20 @@ fn show_error(mtm: MainThreadMarker, msg: &str) {
 }
 fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&ns("New dedicated browser"));
-    alert.setInformativeText(&ns("Sign-ins and files stay in a Mac-managed VM. Clipboard sync and Mac folders are off."));
+    alert.setMessageText(&ns("Open a separate browser"));
+    alert.setInformativeText(&ns("You’ll get a Mac shortcut. Sign-ins and files stay in a separate VM. Shared folders and clipboard sync are off."));
     let content = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(340., 106.)),
     );
     let label = NSTextField::textFieldWithString(&ns("Browser"), mtm);
+    label.setTag(2161);
     let host = NSTextField::textFieldWithString(&ns(""), mtm);
+    host.setTag(2162);
     host.setPlaceholderString(Some(&ns("example.org")));
     for (text, y, field) in [
         ("Mac app name", 55., &label),
-        ("Start site (optional hostname)", 0., &host),
+        ("Start site (optional)", 0., &host),
     ] {
         let l = NSTextField::labelWithString(&ns(text), mtm);
         l.setFrame(NSRect::new(
@@ -63,15 +65,38 @@ fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     alert.window().setInitialFirstResponder(Some(&label));
     alert.addButtonWithTitle(&ns("Create & Open"));
     alert.addButtonWithTitle(&ns("Cancel"));
-    if alert.runModal() != 1000 {
-        return None;
+    while alert.runModal()==1000 {
+        let value=host.stringValue().to_string();
+        let site=browser_site(&value);
+        let t=personal::Template::browser(label.stringValue().to_string().trim(),site);
+        match t.validate(){
+            Ok(())=>return Some(t),
+            Err(e)=>alert.setInformativeText(&ns(&e)),
+        }
     }
-    let site = host.stringValue().to_string();
-    let site = site.trim();
-    Some(personal::Template::browser(
-        label.stringValue().to_string().trim(),
-        (!site.is_empty()).then_some(site),
-    ))
+    None
+}
+
+// Accept a pasted HTTPS origin, without silently dropping a path, port or login.
+// All values still go through Template::validate, including an empty URL.
+fn browser_site(value:&str)->Option<&str> {
+    let s=value.trim();
+    if s.is_empty(){return None;}
+    let host=s.strip_prefix("https://").unwrap_or(s);
+    Some(host.strip_suffix('/').unwrap_or(host))
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    #[test]
+    fn pasted_start_site_must_be_an_origin() {
+        assert_eq!(browser_site("  https://example.org/ "),Some("example.org"));
+        assert_eq!(browser_site("  "),None);
+        for text in ["https://","https://example.org/path","http://example.org","user@example.org","example.org:443","example.org/?q=a"] {
+            assert!(personal::Template::browser("Browser",browser_site(text)).validate().is_err(),"{text}");
+        }
+    }
 }
 pub(crate) fn choose_template(mtm: MainThreadMarker) -> Option<personal::Template> {
     let panel = NSOpenPanel::openPanel(mtm);

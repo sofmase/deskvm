@@ -107,6 +107,7 @@ class Plugins(unittest.TestCase):
         payload["policy"]["local_vault"] = True
         local = self.feedback("workspace_profile", {}, payload)
         self.assertIn("Connect vault", local)
+        self.assertIn("Vaults → Existing tasks", local)
         payload["policy"]["tools"][0]["mode"]="brokered"
         notice=self.feedback("workspace_profile", {}, payload)
         self.assertIn("Brokered uses a placeholder", notice)

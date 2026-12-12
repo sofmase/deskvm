@@ -6,23 +6,23 @@ A person should be able to ask for a result in an existing agent workflow. The f
 
 | Task | Mac control | Owner CLI | Agent |
 | --- | --- | --- | --- |
-| Find a workspace | Workspaces → Needs attention or Running → View | `personal manage` or `api personal manage` opens the combined owner view. `personal list` keeps its original scope | Use `workspace_status` on the current run only. Viewing gives no lease |
+| Find a workspace | Workspaces → Needs attention or Running → Review or Open | `personal manage` or `api personal manage` opens the combined owner view. `personal list` keeps its original scope | Use `workspace_status` on the current run only. Viewing gives no lease |
 | Install a release image | VMs → Install Debian Image… | `debian-image list` and `debian-image import FILE`, also via `api` | Hand off to the owner. No image path or account is accepted by MCP |
-| Copy several commits | Connect a harness → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
+| Copy several commits | Agent projects → Add project… → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
 | [Local vault](LOCAL-VAULT.md) | Run details → Connect vault… or Disconnect vault | `personal vaults --run SESSION VERSION` and `api personal vaults --run SESSION VERSION` open the chooser | Check paired profile and status. The person confirms records and approvals. Verify with `tools/test_local_direct.py` |
-| [Brokered reads](BROKERED.md) | Resources… → Local vault → Add Brokered… | `workspace template preview`, `save` and `pair` via CLI or owner API | Paired `workspace_profile` and `execute_in_workspace`. Each GET requires a decision. |
+| [Brokered reads](BROKERED.md) | Tool access… → Local vault → Add Brokered… | `workspace template preview`, `save` and `pair` via CLI or owner API | Paired `workspace_profile` and `execute_in_workspace`. Each GET requires a decision. |
 | [Access history](BROKERED.md) | Run details → Access history… | `workspace owner` with `access_history` and session | Owner only |
 | [Share settings](PORTABLE-SETUPS.md) | Load setup…, Export setup… and Compare… | `workspace template draft`, `export`, `compare` and equivalent owner API | A paired agent reads its reviewed profile only |
-| [Direct access](DIRECT.md) | Resources… → Add Direct… → Guest tools… or File path variable | `workspace template import-tool FILE SHA256`, `preview` and `pair` via CLI or owner API | `workspace_profile` and `execute_in_workspace`. Warn about credential exposure, leave approval to the owner |
-| Run a [configured tool](TOOL-ACCESS.md) | Resources… → Advanced… → Tool rules → Import executable… | `workspace template import-tool FILE SHA256` (also via `api`), preview and pair | Paired `workspace_profile` and `execute_in_workspace` with ordinary argv. Test with `tools/test_workspace_tools.py` |
-| Request a named input | Standard VM → Review files → Resources… then Run details | `workspace template preview`, `workspace call` and `workspace owner` | Paired `workspace_profile`, `request_workspace_resource` (or `request_workspace_https` by destination), then `fetch_workspace_resource` with a trusted digest or one approved command |
+| [Direct access](DIRECT.md) | Tool access… → Add Direct… → Guest tools… or File path variable | `workspace template import-tool FILE SHA256`, `preview` and `pair` via CLI or owner API | `workspace_profile` and `execute_in_workspace`. Warn about credential exposure, leave approval to the owner |
+| Run a [configured tool](TOOL-ACCESS.md) | Tool access… → Advanced… → Tool rules → Import executable… | `workspace template import-tool FILE SHA256` (also via `api`), preview and pair | Paired `workspace_profile` and `execute_in_workspace` with ordinary argv. Test with `tools/test_workspace_tools.py` |
+| Request a named input | Standard VM → Review files → Tool access… then Run details | `workspace template preview`, `workspace call` and `workspace owner` | Paired `workspace_profile`, `request_workspace_resource` (or `request_workspace_https` by destination), then `fetch_workspace_resource` with a trusted digest or one approved command |
 
 The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model cannot choose local folders, supply a provider record, or approve a read through these tools.
 
 ## Before editing
 
 1. Read [AGENTS.md](../AGENTS.md), the owner decisions and the current claims. Identify one user task and who may perform each action.
-2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Library → Connections → Feature guide…**.
+2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Library → Agent projects → Feature guide…**.
 3. Identify the implementation used by the native control, CLI, API or MCP operation and skill or plugin. Use one policy, the same identity checks, defaults, irreversible-action warnings, outcome and error semantics.
 4. Define the success case and the refusal case before implementation. If a person owns the decision, name the handoff and the information the agent may safely receive. A feature with no usable route on one surface remains open.
 

@@ -58,7 +58,11 @@ def check(lib):
 
     def fill(source=0, browser=False, short=0, light=False):
         press("connect")
-        view = modal("Review files")
+        form = modal("Review files")
+        assert "Advanced…" in form["buttons"]
+        assert not any(f["tag"] in range(2007,2011) for f in form["fields"])
+        answer("Advanced…")
+        view = modal("Hide advanced")
         for tag, value in ((2001, "Identical harness"), (2002, "native-project"), (2003, str(nested))):
             ui("field", window=view["window"], tag=tag, value=value)
         # Firefox is not offered until the pinned runtime is installed.
@@ -98,6 +102,9 @@ def check(lib):
         assert not any(b["action"] == "connection" for b in ui()["actions"])
 
     def connection_settings():
+        intro = modal("Connection settings…")
+        assert "paired MCP" in "\n".join(intro["text"]) and not any(t.startswith("{\n") for t in intro["text"])
+        answer("Connection settings…")
         dialog = modal("Done")
         config = next(json.loads(t) for t in dialog["text"] if t.startswith("{\n"))
         assert "YOUR_CHAT_ID" in config["mcp_args"]
@@ -115,24 +122,44 @@ def check(lib):
             args=["-B", config["mcp_script"], *arguments], env=dict(os.environ, DESKVM_ROOT=config["DESKVM_ROOT"]))
 
     lib.cli("activity").check_returncode()
-    press("connect")
-    modal("Review files")
-    answer("Cancel")
+    press("starter_prompts")
+    assert "DeskVM Development" in "\n".join(modal("Done")["text"])
+    answer("Done")
     no_grant()
-    assert "Resources…" not in fill(light=True)["buttons"]
+    press("connect")
+    simple=modal("Review files")
+    ui("field", window=simple["window"], tag=2003, value=str(nested))
+    answer("Advanced…")
+    advanced=modal("Hide advanced")
+    ui("field", window=advanced["window"], tag=2010, choice=1)
+    answer("Hide advanced")
+    assert {f["tag"]:f.get("value") for f in modal("Review files")["fields"]}[2003]==str(nested)
+    answer("Review files")
+    summary=modal("Grant access")
+    assert "VM lifetime ceiling: 900 seconds" in "\n".join(summary["text"])
+    assert summary["review_page"]=="review-0" and "15 minutes per run" in "\n".join(summary["text"])
+    for choice in (1,2,0):
+        ui("field",window=summary["window"],tag=2060,choice=choice)
+        assert modal("Grant access")["review_page"]==f"review-{choice}"
+    no_grant()
+    answer("Cancel")
+    print("PASS chat prompts, simple project form, advanced limit survives collapse and cancel")
+    no_grant()
+    assert "Tool access…" not in fill(light=True)["buttons"]
     answer("Cancel")
     no_grant()
     bare = fill(source=1)
-    assert "Resources…" in bare["buttons"]
-    answer("Resources…")
+    assert "Tool access…" in bare["buttons"]
+    answer("Tool access…")
     modal("Review resources")
     answer("Cancel")
     assert "Offline" in "\n".join(modal("Grant access")["text"])
     tools = json.dumps([dict(argv=["yarn","install"], endpoints={"REGISTRY":"/"}, routes={"/file":"deps"}, approval="automatic")])
     for names, expected in [(("gw.example.org", "deps=package,repo", "8642", tools), True),
                             (("", "", "", ""), False)]:
-        answer("Resources…")
+        answer("Tool access…")
         entry = modal("Review resources")
+        ui("field", window=entry["window"], tag=2040, choice=0)
         answer("Advanced…")
         entry = modal("Import executable…")
         for tag, val in enumerate(names, 2015):
@@ -142,7 +169,7 @@ def check(lib):
         for term in ("Resource deps", "Resource repo", "https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
                      "127.0.0.1:8642", "Automatic reads · no prompt", "yarn install", "GET /file → deps"):
             assert (term in text) == expected, text
-    answer("Resources…")
+    answer("Tool access…")
     entry = modal("Add Direct…")
     ui("field", window=entry["window"], tag=2040, choice=1)
     ui("field", window=entry["window"], tag=2016, value="local,private")
@@ -164,7 +191,7 @@ def check(lib):
     assert "https://vault.deskvm" not in local_text
     assert all(term in local_text for term in ("BROKERED","GET https://example.org","api_key","SERVICE_URL","APP_KEY","Confirm each GET")),local_text
     print("PASS native Direct and Brokered rules, exact service, approval and review")
-    answer("Resources…")
+    answer("Tool access…")
     entry = modal("Add Direct…")
     ui("field", window=entry["window"], tag=2040, choice=0)
     answer("Advanced…")
@@ -189,7 +216,7 @@ def check(lib):
     text = "\n".join(modal("Grant access")["text"])
     assert "HIDDEN_PATH" not in text and "ignored=" not in text, text
     assert "DIRECT · python3 test.py" in text and "environment TEST_TOKEN" in text and "Confirm each credential" in text, text
-    answer("Resources…")
+    answer("Tool access…")
     answer("Add Direct…")
     entry = modal("Add rule")
     ui("field", window=entry["window"], tag=2022, choice=1)
@@ -268,7 +295,8 @@ def check(lib):
 
     def use_template(version=template_id, seconds=10):
         press("connect")
-        form = modal("Use template…")
+        answer("Advanced…")
+        form = modal("Hide advanced")
         for tag, value in ((2001, "Template harness"), (2002, "native-project")):
             ui("field", window=form["window"], tag=tag, value=value)
         answer("Use template…")
@@ -486,6 +514,7 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
     # Same-name connections stay distinct, and revocation targets only one grant.
     other_key, other_id = lib.pair("Identical harness")
     press("connection", other_id)
+    answer("Connection settings…")
     legacy = modal("Done")
     assert "configured outside Activity" in "\n".join(legacy["text"])
     answer("Done")

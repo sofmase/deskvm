@@ -17,17 +17,17 @@ For a first walkthrough, use a blank page and synthetic data. A company can requ
 
 ## Manage personal workspaces
 
-Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. With DeskVM running, `deskvm personal manage` opens the same view. **Running** includes running apps and ready runs. **Needs attention** shows waiting runs. **Open** launches a dedicated app. **View** inspects a run without changing control. For an ordinary VM, choose **Virtual machines**.
+Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. With DeskVM running, `deskvm personal manage` opens the same view. **Running** includes running apps and ready runs. **Needs attention** shows waiting runs. **Open** launches a dedicated app. For an agent task, **Open** or **Review** shows the run without changing control. For an ordinary VM, choose **Virtual machines**.
 
 `deskvm personal list` still lists only personal workspaces as JSON, including the VM name, revision, template digest and image status. The Library combines owner views locally. A connected agent cannot enumerate personal workspaces through MCP.
 
-- The first launch offers a browser, terminal, service check, agent project or saved profile. Choose **New Workspace…** to add another. **Profiles** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
-- **Details…** shows the original settings. Choose **Mac Shortcut…** to find or repair the shortcut, **Save to Profiles** or **Export Profile…**. A saved definition contains no disk or sign-in.
-- A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details… → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
+- Start with a browser, terminal or coding agent. **More options…** includes service checks and profile import. Choose **New Workspace…** to add another. **Saved setups** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
+- **Details** shows the workspace and its access options. Use **Mac Shortcut…** to find or repair the shortcut. Under **Reuse & updates…**, choose **Save to setups** or **Export Profile…**. A saved definition contains no disk or sign-in.
+- A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login
 
-**Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
+**Details → Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults → In my browser or terminal** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
 
 ## Reuse a setup
 
@@ -61,7 +61,7 @@ Review the settings and use the exact review digest as the last argument to `cre
 
 ### Updates
 
-In **Details…**, choose **New Revision…** to edit the app name, start site and starting resources. **Compare Update…** reads an updated template from a colleague. Review the differences and choose **Save Revision…** or **Create Alongside**. A revision must increase and keep the app type and service binding. Use a new workspace for a different service. Re-enroll a revised check under its new digest. A user who receives a new template still needs independent authorization.
+In **Details**, choose **New Revision…** to edit the app name, start site and starting resources. **Compare Update…** reads an updated template from a colleague. Review the differences and choose **Save Revision…** or **Create Alongside**. A revision must increase and keep the app type and service binding. Use a new workspace for a different service. Re-enroll a revised check under its new digest. A user who receives a new template still needs independent authorization.
 
 For the same workflow in the terminal, start with a new file, review the proposed revision and choose a fresh VM name.
 

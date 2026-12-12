@@ -1,25 +1,6 @@
 // Included in the Library so setup can share the existing asynchronous
 // pairing dialog lifecycle. Installing a plugin never grants project access.
 impl Manager {
-    fn offer_agent_setup(&self) {
-        if std::env::var_os("DESKVM_ROOT").is_some()
-            || std::env::args().len() != 1
-            || !crate::cli::executable()
-                .is_ok_and(|p| p == Path::new("/Applications/deskvm.app/Contents/MacOS/deskvm"))
-            || sessions::agent::catalog::detected().is_empty()
-        {
-            return;
-        }
-        if std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(vms_root().join(".agent-setup-offered"))
-            .is_ok()
-        {
-            self.agent_setup();
-        }
-    }
-
     fn agent_setup(&self) {
         if self.ivars().pairing.get() {
             return;
@@ -30,8 +11,8 @@ impl Manager {
             return;
         }
         let dialog = NSAlert::new(self.mtm());
-        dialog.setMessageText(&ns("Use DeskVM from a coding agent?"));
-        dialog.setInformativeText(&ns("Add the local DeskVM plugin, skill and MCP tools to one account. Your agent can start offline Linux VMs. Sharing a local project needs your approval. Optional hook trust stays in the host settings."));
+        dialog.setMessageText(&ns("Add DeskVM to your coding agent"));
+        dialog.setInformativeText(&ns("Choose where to install the plugin. The agent can start an offline workspace. You decide separately whether to share project files."));
         dialog.addButtonWithTitle(&ns("Later"));
         for host in &hosts {
             dialog.addButtonWithTitle(&ns(if *host == "codex" {
@@ -65,6 +46,16 @@ impl Manager {
                 })
             });
         });
+    }
+
+    fn agent_prompts(&self) {
+        let d=NSAlert::new(self.mtm());
+        d.setMessageText(&ns("Try DeskVM in a new chat"));
+        d.setInformativeText(&ns("After installing the plugin, copy one example to Codex or Claude Code. You can inspect requests in Agent activity."));
+        d.setAccessoryView(Some(&self.pairing_text(
+            "Try it without sharing files\n\nStart the DeskVM handoff demo. Ask me to pick a word in Firefox and wait until I return control.\n\nWork on my code\n\nUse DeskVM Development. Let me choose the Git folders. Review a copy of the latest commits, run the available offline tests and show me the results. Leave my originals alone.", 217.)));
+        d.addButtonWithTitle(&ns("Done"));
+        d.runModal();
     }
 
     fn agent_guide(&self) {

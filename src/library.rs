@@ -140,7 +140,6 @@ define_class!(
             apps::install_status_item(self.mtm());
             if !self.ivars().opened_workspace_link.get() && !std::env::args().any(|a|a=="--from-mac-app") {
                 self.show_personal_hub();
-                self.offer_agent_setup();
                 for name in login::autostart_vms() {
                     if !self.is_up(&name) { self.start_unattended(&name); }
                 }
@@ -194,8 +193,9 @@ define_class!(
             }
             match sender.tag() {
                 1=>if let Err(e)=self.catalog(0){ self.alert("Could not open profiles",&e); },
-                2=>self.show_vaults(None),
+                2=>self.vault_start(),
                 3=>self.open_agent_section(LibraryPage::Connections),
+                4=>self.show_activity(),
                 _=>{}
             }
         }
@@ -246,6 +246,30 @@ define_class!(
         #[unsafe(method(localVaultReply:))]
         fn local_vault_reply(&self, value:&NSString) {
             self.present_local_vault(value);
+        }
+
+        // Auxiliary pairing controls switch views. The two decision codes
+        // are reserved for the real NSAlert buttons, including cancellation.
+        #[unsafe(method(pairingOption:))]
+        fn pairing_option(&self,sender:&NSButton) {
+            let app=NSApplication::sharedApplication(self.mtm());
+            if !(1002..=1009).contains(&sender.tag()) || !sender.isEnabled(){return;}
+            if let Some(w)=app.modalWindow()
+                && w.contentView().is_some_and(|c|sender.isDescendantOf(&c)) {
+                app.stopModalWithCode(sender.tag());
+            }
+        }
+
+        #[unsafe(method(projectReviewTab:))]
+        fn project_review_tab(&self,sender:&NSSegmentedControl) {
+            let Some(parent)=(unsafe {sender.superview()}) else {return};
+            let index=sender.selectedSegment();
+            if !(0..=2).contains(&index){return;}
+            for view in parent.subviews().iter() {
+                if let Some(scroll)=view.downcast_ref::<NSScrollView>() {
+                    scroll.setHidden(scroll.identifier().is_none_or(|s|s.to_string()!=format!("review-{index}")));
+                }
+            }
         }
 
         #[unsafe(method(vaultSource:))]
@@ -1144,26 +1168,34 @@ impl Manager {
         hub.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&hub);
         *self.ivars().home_nav.borrow_mut()=Some(hub);
-        let links=flipped(mtm,rect(0.,82.,SIDEBAR_W,151.));
-        let head=label("SETUP",11.,true,true,mtm);
-        head.setFrame(rect(19.,5.,SIDEBAR_W-38.,18.));
+        let links=flipped(mtm,rect(0.,41.,SIDEBAR_W,183.));
+        let head=label("MANAGE",11.,true,true,mtm);
+        head.setFrame(rect(19.,46.,SIDEBAR_W-38.,18.));
         links.addSubview(&head);
-        for (i,(title,icon)) in [("Profiles","square.grid.2x2"),("Vaults","lock"),("Connections","link")].into_iter().enumerate(){
+        for (tag,y,title,icon) in [
+            (4,0.,"Agent activity","clock"),
+            (3,68.,"Agent projects","folder"),
+            (2,103.,"Vaults","lock"),
+            (1,138.,"Saved setups","square.grid.2x2")
+        ] {
             let item=make_button(title,sel!(homeSection:),self,mtm);
-            item.setFrame(rect(12.,29.+i as f64*37.,SIDEBAR_W-24.,31.));
+            item.setFrame(rect(12.,y,SIDEBAR_W-24.,31.));
             item.setAlignment(objc2_app_kit::NSTextAlignment::Left);
             item.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
             item.setBordered(false);
             if let Some(symbol)=objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(icon),Some(&ns(""))) {
                 item.setImage(Some(&symbol)); item.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
             }
-            item.setTag(1+i as isize);
+            item.setTag(tag);
             links.addSubview(&item);
         }
         sidebar.addSubview(&links);
         *self.ivars().home_links.borrow_mut()=Some(links);
+        let advanced=label("ADVANCED",11.,true,true,mtm);
+        advanced.setFrame(rect(19.,232.,SIDEBAR_W-38.,18.));
+        sidebar.addSubview(&advanced);
         let personal = make_button("Virtual machines",sel!(showPersonal:),self,mtm);
-        personal.setFrame(rect(12.0,40.0,SIDEBAR_W - 24.0,32.0));
+        personal.setFrame(rect(12.0,253.0,SIDEBAR_W - 24.0,32.0));
         personal.setKeyEquivalent(&ns("2"));
         personal.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&personal);
@@ -1178,7 +1210,7 @@ impl Manager {
             }
         }
         let sh = sidebar.frame().size.height;
-        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,236.0,SIDEBAR_W,(sh-291.0).max(1.0)));
+        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,295.0,SIDEBAR_W,(sh-350.0).max(1.0)));
         list_scroll.setDrawsBackground(false);
         list_scroll.setHasVerticalScroller(true);
         list_scroll.setAutohidesScrollers(true);
@@ -1224,6 +1256,7 @@ impl Manager {
             rows.push(Row { bg, dot, sub });
         }
         let add = make_button("＋  New VM", sel!(newVM:), self, mtm);
+        add.setIdentifier(Some(&ns("vm-add")));
         add.setKeyEquivalent(&ns("n"));
         add.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         let sh = sidebar.frame().size.height;
@@ -1231,6 +1264,7 @@ impl Manager {
         add.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         sidebar.addSubview(&add);
         let quick = make_button("Quick Launch", sel!(openQuickMenu:), self, mtm);
+        quick.setIdentifier(Some(&ns("quick-launch")));
         quick.setFrame(rect(121.0, sh - 46.0, SIDEBAR_W - 133.0, 32.0));
         quick.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         sidebar.addSubview(&quick);
@@ -1299,7 +1333,7 @@ impl Manager {
         let home=personal_hub::home::selected();
         let page=self.ivars().activity.borrow().as_ref()
             .filter(|p|!p.scroll.isHidden() && p.link.is_none()).map(|p|p.page.clone());
-        let section=if home {personal_hub::home::section()} else if page==Some(LibraryPage::Connections) {3} else {0};
+        let section=if home {personal_hub::home::section()} else if page==Some(LibraryPage::Connections) {3} else if page.is_some() {4} else {0};
         let mark=|b:&NSButton, selected:bool|{
             b.setBordered(selected);
             b.setState(if selected {1} else {0});
@@ -1309,6 +1343,19 @@ impl Manager {
             (&self.ivars().personal_nav,!home && page.is_none())
         ] {
             if let Some(b)=nav.borrow().as_ref(){mark(b,selected);}
+        }
+        let in_vms = !home && page.is_none();
+        for item in self.ivars().sidebar.get().unwrap().subviews().iter() {
+            if let Some(b)=item.downcast_ref::<NSButton>() {
+                match b.identifier().map(|v|v.to_string()).as_deref() {
+                    Some("vm-add")=>b.setHidden(!in_vms),
+                    Some("quick-launch")=>{
+                        let left=if in_vms {121.} else {12.};
+                        b.setFrame(rect(left,b.frame().origin.y,SIDEBAR_W-left-12.,32.));
+                    }
+                    _=>()
+                }
+            }
         }
         if let Some(links)=self.ivars().home_links.borrow().as_ref() {
             for b in links.subviews().iter().filter_map(|v|v.downcast::<NSButton>().ok()) {

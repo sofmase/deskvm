@@ -41,13 +41,23 @@ Quick Launch also offers Linux apps such as Firefox. Open a full desktop when yo
 
 ## One Mac, two browsers
 
-Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. A browser you use yourself and a project your agent is building appear in the same list. Choose **Needs attention** to find a pending decision. **View** opens that run. Taking control is a separate action.
+Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. A browser you use yourself and a project your agent is building appear in the same list. Choose **Needs attention** to find a pending decision. **Review** opens the request. Taking control is a separate action.
 
-Pick a browser, terminal, agent project, service check or saved setup. With existing workspaces, choose **New Workspace…** first. **Profiles** holds reusable settings. **Workspaces → Activity** shows live requests, jobs and history. **Virtual machines** keeps the original VM controls.
+Start with a task. With existing workspaces, choose **New Workspace…** to add another.
+
+| I want to | Where to start |
+| --- | --- |
+| Use a separate login | **Open a separate browser**. Name it and optionally enter a start site. |
+| Keep a Linux shell and files | **Work in a Linux terminal**. Reopen it from Workspaces or its Mac shortcut. |
+| Try a coding task | **Work with a coding agent → Install plugin…**. Use **Try a prompt…** in a fresh chat. |
+| Reuse project access | **Agent projects → Add project…**. Review the copy before granting. A paired MCP client is required. |
+| Use a credential | **Vaults** offers separate paths for your app, a new agent project and eligible running tasks. |
+
+**Saved setups** holds reusable app settings. **Agent activity** shows tasks and history. **Advanced → Virtual machines** keeps the original VM controls. See [first steps](docs/FIRST-STEPS.md) for the full paths.
 
 Choose **Quick Launch → New Dedicated Browser…**, choose a name and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
 
-Choose **Use Secret…** beside a dedicated browser with a start site or a personal terminal. To start from a login, choose **Vaults** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
+Choose **Details → Use Secret…** for a dedicated browser with a start site or a personal terminal. To start from a login, choose **Vaults → In my browser or terminal** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
 
 Use [personal workspaces](docs/PERSONAL-WORKSPACES.md) to create a browser or terminal, save a versioned setup and let each colleague sign in independently. For limited access to a specific monitoring record, try the optional [self-hosted check service](integrations/access/README.md) with synthetic data. Run `deskvm skill show` for the bundled agent instructions.
 
@@ -66,7 +76,7 @@ This starts a disposable Debian guest. It runs offline, has no Mac directory mou
 
 For repeated offline tasks, try `deskvm sandbox run --light -- uname -sm`. The first run prepares a clean disk. Later runs start a fresh one-CPU, 1 GiB VM from it. For project work, [Light with Firefox on demand](docs/GUIDE.md#light-workspaces) starts the browser only when you or the agent first view the page.
 
-For work that spans several turns, ask for a retained workspace. Use the built-in demo, approve a copy of your commit, or pair a reusable project. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Workspaces → View**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
+For work that spans several turns, ask for a retained workspace. Use the built-in demo, approve a copy of your commit, or pair a reusable project. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Workspaces → Open or Review**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
 For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in copy starts offline. On a standard paired workspace, [configure a tool once](docs/TOOL-ACCESS.md). The agent runs an ordinary command. Preauthorize exact reads or decide each one in Run details. Choose a gateway for pinned inputs or a local vault for [Brokered GETs](docs/BROKERED.md) to a trusted service. [Explicit reads](docs/DEVELOPMENT.md) remain available. For trusted projects, [configure Direct](docs/DIRECT.md#two-projects-and-two-independent-decisions) to give the installer a temporary file and ask separately before a diagnostic uses a development API. Their commands and installation scripts can copy the credential. With [Local vault](docs/LOCAL-VAULT.md), the person chooses aliases for one run in DeskVM Vault. Use sample data to try it. A separate operator gateway and a loopback proxy are optional for this Direct setup.
 

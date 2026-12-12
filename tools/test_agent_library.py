@@ -58,8 +58,9 @@ def check(binary, image):
         view = ui("inspect")
         assert view["page"] == "connections"
         enabled = {b["action"] for b in view["actions"] if b["enabled"]}
-        assert {"agent_setup", "feature_guide", "connect"} <= enabled, enabled
-        print("PASS native Connections controls, no owner decision sent", flush=True)
+        assert {"agent_setup", "starter_prompts", "connect", "more_actions"} <= enabled, enabled
+        assert {"capacity", "feature_guide", "install_browser", "parking_storage"}.isdisjoint(enabled), enabled
+        print("PASS native Agent projects controls, advanced settings collapsed, no owner decision sent", flush=True)
         assert "error" in json.loads(command("api", "workspace", "owner", ok=False))
         api("hardware", "Absent", ok=False)
         assert api("login").endswith("off")

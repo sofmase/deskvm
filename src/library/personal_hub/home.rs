@@ -143,17 +143,6 @@ pub(in crate::library) fn shortcuts() -> Vec<Retained<NSButton>> {
     })
 }
 
-pub(in crate::library) fn activity_button() -> Option<Retained<NSButton>> {
-    HUB.with(|c| {
-        let slot = c.borrow();
-        let h = slot.as_ref().filter(|h| h.visible() && h.list.is_some())?;
-        h.actions
-            .iter()
-            .find(|(_, a, _)| matches!(a, Action::Activity))
-            .map(|(b, _, _)| b.clone())
-    })
-}
-
 pub(in crate::library) fn filter_button(index: usize) -> Option<Retained<NSButton>> {
     let filter = *[Filter::All, Filter::Attention, Filter::Running].get(index)?;
     HUB.with(|c| {
@@ -260,9 +249,8 @@ impl Manager {
         let personal = snapshot.personal.len();
         let mut s = Screen::new(self, "Workspaces", "");
         if personal == 0 && snapshot.runs.is_empty() && filter == Filter::All {
-            s.button(676., 14., 132., "Activity", Action::Activity);
-            s.text(24., 77., 730., "Choose a starting point", 16., true, false);
-            s.starters(109.);
+            s.text(24.,54.,767.,"What would you like to do?",15.,false,true);
+            s.starters();
             if snapshot.unavailable {
                 s.text(
                     24.,
@@ -296,7 +284,6 @@ impl Manager {
             b.setBordered(filter == kind);
             x += width + 4.;
         }
-        s.button(676., 62., 132., "Activity", Action::Activity);
         enum Row<'a> {
             Personal(usize),
             Agent(&'a Run),
@@ -339,107 +326,59 @@ impl Manager {
                 s.button(19., 229., 184., "Show all", Action::Filter(Filter::All));
                 s.button(211., 229., 140., "History", Action::History);
             }
-        } else {
-            for (x, title) in [(24., "Workspace"), (282., "Status"), (583., "Actions")] {
-                s.text(x, 106., 180., title, 12., true, true);
-            }
         }
         let mut count = 0;
         for (i, row) in rows.iter().skip(offset).take(PAGE).enumerate() {
-            let y = 132. + 59. * i as f64;
+            let y = 109. + 63. * i as f64;
             s.line(y);
             count += 1;
             match row {
                 Row::Agent(run) => {
                     let short = run.run.chars().take(8).collect::<String>();
-                    s.text(24., y + 7., 248., &run.name, 14., true, false);
-                    s.text(
-                        24.,
-                        y + 29.,
-                        248.,
-                        &format!("Agent · {short} · {}", run.origin),
-                        12.,
-                        false,
-                        true,
-                    );
-                    s.text(
-                        282.,
-                        y + 17.,
-                        275.,
-                        run.status,
-                        13.,
-                        run.attention,
-                        !run.attention,
-                    );
-                    s.button(
-                        702.,
-                        y + 13.,
-                        106.,
-                        "View",
-                        Action::Run(run.session.clone(), run.run.clone()),
-                    );
-                    let button = &s.buttons.last().unwrap().0;
-                    button.setIdentifier(Some(&ns(&format!("{}/{}", run.session, run.run))));
-                    button.setToolTip(Some(&ns(&format!(
-                        "View {} · {} · {short}",
-                        run.name, run.origin
-                    ))));
+                    let duplicate=snapshot.runs.iter().filter(|r|r.name==run.name).count()>1;
+                    let label=if duplicate {format!("{} · {short}",run.name)} else {run.name.clone()};
+                    if run.attention {
+                        s.symbol(19., y+14.,18.,"exclamationmark.circle.fill",&NSColor::systemOrangeColor());
+                    } else {
+                        s.symbol(19., y+14.,17.,"folder",&NSColor::systemPurpleColor());
+                    }
+                    s.text(74., y+9., 300., &label, 14.,true,false);
+                    s.text(74., y+32., 300., &format!("Agent · {}", run.origin),12.,false,true);
+                    s.text(388.,y+21.,257.,run.status,13.,run.attention,!run.attention);
+                    let action=Action::Run(run.session.clone(),run.run.clone());
+                    if run.attention {
+                        s.primary(678.,y+16.,130.,"Review", action);
+                    } else {
+                        s.button(678.,y+16.,130.,"Open",action);
+                    }
+                    let button=&s.buttons.last().unwrap().0;
+                    button.setIdentifier(Some(&ns(&format!("{}/{}",run.session,run.run))));
+                    button.setToolTip(Some(&ns(&format!("View {} · {} · {short}",run.name,run.origin))));
                 }
                 Row::Personal(index) => {
                     let (vm, id, name, state, _) = &snapshot.personal[*index];
-                    let Ok(t) = personal::get(vm) else { continue };
-                    if personal::instance(vm).as_ref().ok() != Some(id) {
-                        continue;
-                    }
-                    let subtitle = format!(
-                        "{} · {vm}{}",
-                        t.kind(),
-                        if t.current_image() {
-                            ""
-                        } else {
-                            " · Older image"
-                        }
-                    );
-                    s.text(24., y + 7., 248., name, 14., true, false);
-                    s.text(24., y + 29., 248., &subtitle, 12., false, true);
-                    let status = match state.as_str() {
-                        "running" => "Running",
-                        "stopped" => "Stopped",
-                        "paused" => "Paused",
-                        "saved" => "Saved",
-                        _ => state,
-                    };
-                    s.text(282., y + 17., 166., status, 13., false, true);
+                    let Ok(t) = personal::get(vm) else {continue};
+                    if personal::instance(vm).as_ref().ok()!=Some(id) {continue;}
+                    let (icon, color)=if t.is_vault() {("lock",&NSColor::systemOrangeColor())}
+                        else if t.id()=="foot" {("terminal",&NSColor::systemGreenColor())}
+                        else {("globe",&NSColor::systemBlueColor())};
+                    s.symbol(19.,y+14.,17.,icon,color);
+                    let duplicate=snapshot.personal.iter().filter(|(_,_,n,_,_)|n==name).count()>1;
+                    let mut subtitle=t.kind().to_owned();
+                    if duplicate {subtitle.push_str(&format!(" · {vm}"));}
+                    else if !t.site().is_empty(){subtitle.push_str(&format!(" · {}",t.site()));}
+                    if !t.current_image() {subtitle.push_str(" · Older image");}
+                    s.text(74.,y+9.,300.,name,14.,true,false);
+                    s.text(74.,y+32.,300.,&subtitle,12.,false,true);
+                    let status=match state.as_str() {"running"=>"Running","stopped"=>"Stopped","paused"=>"Paused","saved"=>"Saved",_=>state};
+                    s.text(388.,y+21.,146.,status,13.,false,true);
                     if t.is_vault() {
-                        s.button(466., y + 13., 132., "Vaults…", Action::Vaults(None));
-                        s.button(
-                            603.,
-                            y + 13.,
-                            205.,
-                            "Mac Shortcut…",
-                            Action::Shortcut(vm.clone()),
-                        );
-                        continue;
+                        s.button(538.,y+16.,138.,"Shortcut…",Action::Shortcut(vm.clone()));
+                        s.button(678.,y+16.,130.,"Vaults",Action::VaultStart);
+                    } else {
+                        s.button(543.,y+16.,120.,"Details",Action::Setup(vm.clone()));
+                        s.button(678.,y+16.,130.,"Open",Action::Open(vm.clone()));
                     }
-                    if t.binding().is_some() {
-                        s.button(
-                            456.,
-                            y + 13.,
-                            126.,
-                            "Requests…",
-                            Action::Connect(vm.clone()),
-                        );
-                    } else if t.id() == "foot" || !t.site().is_empty() {
-                        s.button(
-                            456.,
-                            y + 13.,
-                            126.,
-                            "Use Secret…",
-                            Action::Vaults(Some(vm.clone())),
-                        );
-                    }
-                    s.button(587., y + 13., 110., "Details…", Action::Setup(vm.clone()));
-                    s.button(702., y + 13., 106., "Open", Action::Open(vm.clone()));
                 }
             }
         }

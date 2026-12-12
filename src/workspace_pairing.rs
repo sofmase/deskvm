@@ -27,7 +27,7 @@ enum PairingReply {
 impl Default for PairingSetup {
     fn default() -> Self {
         Self {
-            label: "Local harness".into(),
+            label: "Coding agent".into(),
             project: "My project".into(),
             repository: PathBuf::new(),
             repositories: vec![],
@@ -209,8 +209,16 @@ impl Manager {
         true
     }
 
-    fn pairing_form(&self) -> Option<PairingSetup> {
+    fn pairing_option_button(&self, view:&NSView, title:&str, code:isize, x:f64, y:f64, w:f64) {
+        let b=make_button(title,sel!(pairingOption:),self,self.mtm());
+        b.setFrame(rect(x,y,w,29.));
+        b.setTag(code);
+        view.addSubview(&b);
+    }
+
+    fn pairing_form(&self,from_vault:bool) -> Option<PairingSetup> {
         let mut draft = PairingSetup::default();
+        let mut advanced=false;
         let browser_installed = sessions::browser_installed();
         let mut memory_choice = 0;
         let mut tool_choice = 0;
@@ -218,20 +226,21 @@ impl Manager {
         if browser_installed {
             tools.push(("Commands, files and Firefox", false, true));
         }
-        tools.push(("Light · Commands", true, false));
-        if browser_installed {
-            tools.push(("Light · Firefox on demand", true, true));
+        if !from_vault {
+            tools.push(("Light · Commands",true,false));
+            if browser_installed {tools.push(("Light · Firefox on demand",true,true));}
         }
         let titles: Vec<_> = tools.iter().map(|entry| entry.0).collect();
         loop {
             let dialog = NSAlert::new(self.mtm());
-            dialog.setMessageText(&ns("Connect a local harness"));
-            dialog.setInformativeText(&ns("Choose Git folders. Multiple folders use their latest commits."));
-            dialog.addButtonWithTitle(&ns("Review files"));
+            dialog.setMessageText(&ns(if from_vault {"1 of 3   ·   Choose project files"} else {"1 of 2   ·   Choose project files"}));
+            dialog.setInformativeText(&ns("Choose one or more Git folders. You’ll see what the agent can read before sharing anything."));
+            dialog.addButtonWithTitle(&ns(if from_vault {"Choose tool access"} else {"Review files"}));
             dialog.addButtonWithTitle(&ns("Cancel"));
-            dialog.addButtonWithTitle(&ns("Choose folder…"));
-            dialog.addButtonWithTitle(&ns("Use template…"));
-            let content = flipped(self.mtm(), rect(0.0, 0.0, 580.0, 352.0));
+            let content = flipped(self.mtm(),rect(0.,0.,580.,if advanced {402.} else {218.}));
+            self.pairing_option_button(&content,"Choose folder…",1002,429.,0.,151.);
+            if !from_vault {self.pairing_option_button(&content,"Use template…",1003,0.,139.,151.);}
+            self.pairing_option_button(&content,if advanced {"Hide advanced"}else{"Advanced…"},1004,if from_vault {0.} else {164.},139.,151.);
             let heading = |title: &str, y: f64| {
                 let l = label(title, 12.0, false, false, self.mtm());
                 l.setFrame(rect(0.0, y + 3.0, 160.0, 22.0));
@@ -260,25 +269,26 @@ impl Manager {
                 content.addSubview(&p);
                 p
             };
-            let client = field("Harness name", &draft.label, 2001, 0.0);
-            let project = field("Project name", &draft.project, 2002, 32.0);
+            let project = field("Project name", &draft.project, 2002, 36.0);
             let repository = field(
-                "Repository folder",
+                "Git folder",
                 &draft.repository.to_string_lossy(),
                 2003,
-                64.0,
+                2.,
             );
+            repository.setFrame(rect(165.,2.,257.,24.));
+            repository.setPlaceholderString(Some(&ns("Choose a folder or paste its path")));
             let multiple = !draft.repositories.is_empty();
             if multiple {
                 repository.setEditable(false);
-                repository.setStringValue(&ns(&format!("{} Git folders · Choose folder… to change selection", draft.repositories.len())));
+                repository.setStringValue(&ns(&format!("{} Git folders selected", draft.repositories.len())));
             }
             let source = choice(
                 "Starting files",
                 &["Saved tracked files", "Latest commit (HEAD)"],
                 usize::from(draft.revision == "HEAD"),
                 2004,
-                96.0,
+                68.0,
             );
             if multiple { source.setEnabled(false); }
             let access = choice(
@@ -286,22 +296,25 @@ impl Manager {
                 &["Writable copy", "Read-only files"],
                 usize::from(draft.policy.read_only),
                 2005,
-                128.0,
+                100.0,
             );
-            let browser = choice("Tools", &titles, tool_choice, 2006, 160.0);
+            // Unmounted advanced fields retain the selected policy on Back.
+            let before=content.subviews().len();
+            let client = field("Agent name", &draft.label, 2001, 182.);
+            let browser = choice("Tools", &titles, tool_choice, 2006, 214.);
             let cpus = choice(
                 "CPUs per VM",
                 &["1", "2", "3", "4"],
                 draft.policy.cpus - 1,
                 2007,
-                192.0,
+                246.,
             );
             let memory = choice(
                 "RAM per VM",
                 &["Automatic · 1 GiB for Light, 2 GiB otherwise", "2 GiB", "3 GiB", "4 GiB"],
                 memory_choice,
                 2008,
-                224.0,
+                278.,
             );
             let command_values = [10, 30, 60, 120, 300, 600];
             let command = choice(
@@ -319,7 +332,7 @@ impl Manager {
                     .position(|v| *v == draft.policy.max_command_seconds)
                     .unwrap_or(2),
                 2009,
-                256.0,
+                310.,
             );
             let ttl_values = [300, 900, 1800, 3600, 14400, 86400];
             let ttl = choice(
@@ -337,23 +350,21 @@ impl Manager {
                     .position(|v| *v == draft.policy.max_ttl_seconds)
                     .unwrap_or(3),
                 2010,
-                288.0,
+                342.,
             );
-            let offline = label(
-                if browser_installed {
-                    "Offline · No shared folders or clipboard"
-                } else {
-                    "Offline · To enable Firefox, install its runtime from Activity first."
-                },
-                12.0,
-                false,
-                true,
-                self.mtm(),
-            );
-            offline.setFrame(rect(0.0, 326.0, 575.0, 23.0));
-            content.addSubview(&offline);
+            if !advanced {
+                for v in content.subviews().to_vec().into_iter().skip(before) {
+                    v.removeFromSuperview();
+                }
+            }
+            let note = if from_vault {"Requires a paired MCP client. Multiple folders use their latest commits."} else if multiple {"Multiple folders use their latest commits. Originals stay on your Mac."}
+                else if advanced && !browser_installed {"For Firefox, install the runtime in Agent projects → Advanced."}
+                else {"Starts offline. You can add tool access during review."};
+            let info=label(note,12.,false,true,self.mtm());
+            info.setFrame(rect(2.,if advanced {379.} else {182.},573.,22.));
+            content.addSubview(&info);
             dialog.setAccessoryView(Some(&content));
-            dialog.window().setInitialFirstResponder(Some(&client));
+            dialog.window().setInitialFirstResponder(Some(&repository));
             let answer = dialog.runModal();
             if answer == 1001 {
                 return None;
@@ -391,9 +402,18 @@ impl Manager {
                     guidance: None,
                 },
             };
+            if answer == 1004 {
+                advanced=!advanced;
+                continue;
+            }
             if answer == 1002 {
                 match crate::sandbox::projects::bundle::choose(self.mtm()) {
                     Ok(paths) => {
+                        if draft.project=="My project"
+                            && let Some(name)=paths[0].file_name().and_then(|s|s.to_str())
+                            && name.len()<=128 && !name.chars().any(char::is_control) {
+                            draft.project=name.to_owned();
+                        }
                         draft.repository = paths[0].clone();
                         draft.repositories.clear();
                         if paths.len() > 1 {
@@ -415,11 +435,11 @@ impl Manager {
             {
                 self.alert(
                     "Choose a name",
-                    "Harness and project names need 1–128 printable bytes.",
+                    "Agent and project names need 1–128 printable bytes.",
                 );
                 continue;
             }
-            if answer == 1003 {
+            if answer == 1003 && !from_vault {
                 if self.choose_template(&mut draft) {
                     return Some(draft);
                 }
@@ -442,15 +462,24 @@ impl Manager {
     }
 
     fn connect_workspace(&self) {
+        self.start_project(false);
+    }
+
+    fn start_project(&self,from_vault:bool) {
         if self.ivars().pairing.replace(true) {
             return;
         }
         self.refresh_activity();
-        let Some(setup) = self.pairing_form() else {
+        let mut next=self.pairing_form(from_vault);
+        if from_vault && let Some(setup)=next.as_mut() && !self.edit_resources(setup,true) {
+            next=None;
+        }
+        if let Some(setup)=next {
+            self.preview_pairing(setup);
+        } else {
             self.finish_pairing();
-            return;
-        };
-        self.preview_pairing(setup);
+            if from_vault {self.show_personal_hub(); self.vault_start();}
+        }
     }
 
     fn preview_pairing(&self, mut setup: PairingSetup) {
@@ -603,6 +632,7 @@ impl Manager {
             match field.tag() {
                 2015 | 2045 => field.setHidden(local),
                 2046 => field.setHidden(!local),
+                2047 => field.setStringValue(&ns(if local {"The vault signs in for reads. Your tool gets a placeholder."} else {"Choose Local vault to use Brokered reads."})),
                 2017 => field.setPlaceholderString(Some(&ns(if local {"Optional · blank uses the Mac network"} else {"Local CONNECT proxy"}))),
                 _=>{}
             }
@@ -903,10 +933,10 @@ impl Manager {
         }
     }
 
-    fn edit_resources(&self, setup: &mut PairingSetup) -> bool {
+    fn edit_resources(&self, setup:&mut PairingSetup, from_vault:bool) -> bool {
         let mut advanced = false;
         let mut values: [String; 4] = Default::default();
-        let mut local=false;
+        let mut local=true;
         if let Some(route) = &setup.policy.outbound {
             local=route.local_vault;
             if !local { values[0]=route.bindings.first().and_then(|b|b.destination.split('/').next()).unwrap_or("").to_owned(); }
@@ -922,9 +952,9 @@ impl Manager {
         }
         loop {
             let dialog = NSAlert::new(self.mtm());
-            dialog.setMessageText(&ns("Development resources"));
-            dialog.setInformativeText(&ns("Use resource names only. Never paste credentials."));
-            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 214.0));
+            dialog.setMessageText(&ns(if from_vault {"2 of 3   ·   Give a tool access"}else{"Give a tool access"}));
+            dialog.setInformativeText(&ns("Name the secret, then choose how the command should use it. Never paste the secret itself."));
+            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, if advanced {347.} else {305.}));
             let title=label("Source",13.0,true,false,self.mtm());
             title.setFrame(rect(0.,3.,100.,22.));
             content.addSubview(&title);
@@ -935,12 +965,12 @@ impl Manager {
             source.setTag(2040);
             unsafe { source.setTarget(Some(self)); source.setAction(Some(sel!(vaultSource:))); }
             content.addSubview(&source);
-            let note=label("Connect the vault in Run details. Each run starts disconnected.",12.0,false,true,self.mtm());
+            let note=label("Select the actual records later, in the vault for this run.",12.0,false,true,self.mtm());
             note.setTag(2046);
             note.setFrame(rect(0.,38.,555.,22.));
             content.addSubview(&note);
             let mut fields = Vec::new();
-            for (i, (title, hint)) in [("Gateway", "Hostname"), ("Resources", "Names or name=alias, separated by commas"), ("Proxy port", "Local CONNECT proxy"), ("Tool rules", "JSON array")].iter().take(if advanced {4} else {3}).enumerate() {
+            for (i, (title, hint)) in [("Gateway", "Hostname"), ("Names", "For example, packages or packages, logs"), ("Proxy port", "Required for a gateway"), ("Tool rules", "JSON array")].iter().take(if advanced {4} else {3}).enumerate() {
                 let y = 35.0 * (i+1) as f64;
                 let caption = label(title, 13.0, true, false, self.mtm());
                 if i==0 { caption.setTag(2045); }
@@ -955,21 +985,29 @@ impl Manager {
             }
             let rules = serde_json::from_str::<Vec<crate::sandbox::tool::Tool>>(&values[3]).unwrap_or_default();
             let has_pins = rules.iter().any(|r| !r.binaries.is_empty());
-            let help = if advanced { "Clear all four fields to return to offline mode.".to_owned() }
-                else if has_pins { "Import each pinned guest tool before first use.".to_owned() }
-                else { format!("Tool rules · {}", rules.len()) };
-            let hint = label(&help, 12.0, false, true, self.mtm());
-            hint.setFrame(rect(0.0, if advanced {180.} else {148.}, 558.0, 22.0));
+            let start=if advanced {180.} else {145.};
+            let line=|text:&str,x:f64,y:f64,width:f64|{
+                let l=label(text,12.,false,true,self.mtm());
+                l.setFrame(rect(x,y,width,23.));
+                content.addSubview(&l);
+                l
+            };
+            self.pairing_option_button(&content,"Add Brokered…",1003,0.,start,147.);
+            self.pairing_option_button(&content,"Add Direct…",1002,0.,start+37.,147.);
+            line("The vault signs in for reads. Your tool gets a placeholder.",155.,start+6.,405.).setTag(2047);
+            line("The command and its children can read the real secret.",155.,start+43.,405.);
+            let status=if advanced {"Clear all fields to return to offline mode.".to_owned()}
+                else if rules.is_empty() {"No commands added yet".to_owned()}
+                else {format!("{} configured  ·  {}",rules.len(),rules.iter().map(|r|r.argv.first().cloned().unwrap_or_default()).collect::<Vec<_>>().join(", "))};
+            let info=line(&status,0.,start+84.,550.);
+            info.setToolTip(Some(&ns(&status)));
+            self.pairing_option_button(&content,if advanced {"Basic"} else {"Advanced…"},1004,0.,start+114.,143.);
+            if advanced || has_pins {self.pairing_option_button(&content,"Import executable…",1005,154.,start+114.,188.);}
             self.update_resource_fields(&source);
-            content.addSubview(&hint);
             dialog.setAccessoryView(Some(&content));
             dialog.window().setInitialFirstResponder(Some(&fields[usize::from(local)]));
             dialog.addButtonWithTitle(&ns("Review resources"));
             dialog.addButtonWithTitle(&ns("Cancel"));
-            dialog.addButtonWithTitle(&ns("Add Direct…"));
-            dialog.addButtonWithTitle(&ns("Add Brokered…"));
-            dialog.addButtonWithTitle(&ns(if advanced {"Basic"} else {"Advanced…"}));
-            if advanced || has_pins {dialog.addButtonWithTitle(&ns("Import executable…"));}
             let broker_button=1003;
             let action = dialog.runModal();
             if !matches!(action,1000|1002|1003|1004|1005) {return false;}
@@ -995,7 +1033,7 @@ impl Manager {
                 draft.validate()
             });
             if let Err(e)=validated {self.alert("Check the development resources", &e);continue;}
-            if action==1000 && local && draft.outbound.as_ref().is_some_and(|r|r.tools.is_empty()) {
+            if action==1000 && ((local && draft.outbound.as_ref().is_some_and(|r|r.tools.is_empty())) || (from_vault && draft.outbound.is_none())) {
                 self.alert("Add a command","Choose Add Direct… or Add Brokered… to link a resource to a command.");
                 continue;
             }
@@ -1031,7 +1069,7 @@ impl Manager {
     }
 
     fn review_pairing(&self, mut setup: PairingSetup, review: serde_json::Value) {
-        let mut list = format!("Harness: {}\nProject: {}\n", setup.label, setup.project);
+        let mut list = format!("Agent: {}\nProject: {}\n", setup.label, setup.project);
         if let Some(g) = &setup.policy.guidance {
             list.push_str(&Self::guidance_summary(g));
         }
@@ -1196,28 +1234,88 @@ impl Manager {
             list.push_str(&format!("\nCannot save as a template. {reason}\n"));
         }
         let dialog = NSAlert::new(self.mtm());
-        dialog.setMessageText(&ns("Review harness access"));
-        dialog.setInformativeText(&ns("This harness can read these files and guest results, and may send them to its model provider. Unsaved editor changes and untracked files are excluded. Each VM gets its own copy. The connection lasts until revoked. Each VM has its own time limit."));
-        dialog.setAccessoryView(Some(&self.pairing_text(&list, 330.0)));
-        dialog.addButtonWithTitle(&ns("Grant access"));
-        dialog.addButtonWithTitle(&ns("Cancel"));
-        if can_save {
-            dialog.addButtonWithTitle(&ns("Save template"));
+        dialog.setMessageText(&ns("Review project access"));
+        let access=if setup.policy.read_only {"Read-only copy"}else{"Editable copy"};
+        let connection=match &setup.policy.outbound {
+            None=>"Offline",
+            Some(route) if route.local_vault=>"Connect your vault for each run",
+            Some(_)=>"Network rules below",
+        };
+        dialog.setInformativeText(&ns("Your agent can send files and results to its model provider. Access lasts until revoked. Your original files stay on your Mac."));
+        let content=flipped(self.mtm(),rect(0.,0.,580.,395.));
+        let header=label(&format!("{access}   ·   {connection}"),14.,true,false,self.mtm());
+        header.setFrame(rect(0.,0.,580.,23.));
+        content.addSubview(&header);
+        let info=label("Unsaved edits and untracked files are excluded. Check the file list and limits below.",12.,false,true,self.mtm());
+        info.setFrame(rect(0.,25.,580.,22.));
+        content.addSubview(&info);
+        let entries=review["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let files=entries.iter().map(|f|format!("{}   ·   {} bytes",f["path"].as_str().unwrap_or(""),f["bytes"])).collect::<Vec<_>>().join("\n");
+        let mut summary=format!("{}   ·   {}\n\n",setup.project,setup.label);
+        if let Some((_,profile))=&setup.selection {
+            summary.push_str(&format!("Saved project   ·   {profile}\n"));
+        } else {
+            summary.push_str(&format!("{}\n{}\n",review["repository"].as_str().unwrap_or(""),if setup.revision=="HEAD" {"Latest commits"}else{"Saved tracked files"}));
         }
-        if setup.selection.is_none() {
-            let action = if setup.policy.guidance.is_some() { "Edit guidance…" } else { "Add guidance…" };
-            dialog.addButtonWithTitle(&ns(action));
-            if !setup.policy.lightweight {
-                dialog.addButtonWithTitle(&ns("Resources…"));
+        let omitted=review["skipped"].as_array().map_or(0,Vec::len);
+        summary.push_str(&format!("{} files included   ·   {omitted} skipped   ·   Up to {} minutes per run\n",entries.len(),setup.policy.max_ttl_seconds/60));
+        summary.push_str(if setup.policy.browser {"Commands, files and Firefox\n"}else{"Commands and files\n"});
+        if let Some(route)=&setup.policy.outbound {
+            summary.push_str("\nTool permissions\n");
+            for t in &route.tools {
+                let ask=t.approval==crate::sandbox::tool::Approval::Ask;
+                let note=if t.brokered.is_some(){
+                    if ask {"Ask on each GET. The tool gets a placeholder."}else{"Automatic GETs. The tool gets a placeholder."}
+                } else if !t.direct.is_empty(){
+                    if ask {"Ask before launch. The tool and its children can copy the secret."}else{"Automatic delivery. The tool and its children can copy the secret."}
+                } else if ask {"Ask before the first read of each path."}else{"Automatic reads of configured paths."};
+                summary.push_str(&format!("{}   ·   {note}\n",t.argv.join(" ")));
+                for host in &t.connect {summary.push_str(&format!("    {host}   ·   {}\n",if t.brokered.is_some() {"GET on supported paths"}else{"All paths and methods"}));}
             }
-            dialog.addButtonWithTitle(&ns("Load setup…"));
+            if !route.local_vault {summary.push_str("Network access includes the destinations listed under Full details.\n");}
+            if !route.trusted_ca.is_empty() {summary.push_str("Includes a custom trust certificate. Check its fingerprint in Full details.\n");}
+        } else {
+            summary.push_str("\nNo network access, shared folders or clipboard.\n");
         }
+        summary.push_str("\nReview files and permissions before granting. Saving a template alone grants no access.");
+        let labels=["Summary","Files","Full details"].map(ns);
+        let tabs=unsafe{NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+            &NSArray::from_retained_slice(&labels),NSSegmentSwitchTracking::SelectOne,Some(self),Some(sel!(projectReviewTab:)),self.mtm())};
+        tabs.setSelectedSegment(0);
+        tabs.setTag(2060);
+        tabs.setFrame(rect(0.,51.,355.,28.));
+        content.addSubview(&tabs);
+        for (i,text) in [summary.as_str(),files.as_str(),list.as_str()].into_iter().enumerate() {
+            let pane=self.pairing_text(text,243.);
+            pane.setFrame(rect(0.,88.,580.,243.));
+            pane.setIdentifier(Some(&ns(&format!("review-{i}"))));
+            pane.setHidden(i!=0);
+            if i==0 && let Some(view)=pane.documentView().and_then(|v|v.downcast::<NSTextView>().ok()) {
+                view.setFont(Some(&NSFont::systemFontOfSize(13.)));
+                view.setTextContainerInset(NSSize::new(7.,7.));
+            }
+            content.addSubview(&pane);
+        }
+        // Keep approval an explicit decision. Auxiliary actions cannot grant access.
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        dialog.addButtonWithTitle(&ns("Grant access"));
+        if can_save {self.pairing_option_button(&content,"Save template",1002,447.,350.,133.);}
+        if setup.selection.is_none() {
+            let guidance=if can_save {1003} else {1002};
+            let action=if setup.policy.guidance.is_some() {"Edit guidance…"}else{"Add guidance…"};
+            self.pairing_option_button(&content,action,guidance,143.,350.,147.);
+            if !setup.policy.lightweight {
+                self.pairing_option_button(&content,"Tool access…",guidance+1,0.,350.,135.);
+            }
+            self.pairing_option_button(&content,"Load setup…",guidance+if setup.policy.lightweight {1}else{2},300.,350.,137.);
+        }
+        dialog.setAccessoryView(Some(&content));
         let answer = dialog.runModal();
         let guidance = if can_save { 1003 } else { 1002 };
         let resources = !setup.policy.lightweight && answer == guidance + 1;
         let load = answer == guidance + if setup.policy.lightweight {1} else {2};
         if setup.selection.is_none() && (answer == guidance || resources || load) {
-            let changed = if load { self.load_setup(&mut setup) } else if resources { self.edit_resources(&mut setup) } else { self.edit_profile(&mut setup) };
+            let changed = if load { self.load_setup(&mut setup) } else if resources { self.edit_resources(&mut setup,false) } else { self.edit_profile(&mut setup) };
             if changed {
                 // Recompute both the file review and template digest after an edit.
                 self.preview_pairing(setup);
@@ -1227,7 +1325,7 @@ impl Manager {
             return;
         }
         let save = can_save && answer == 1002;
-        if !save && answer != 1000 {
+        if !save && answer != 1001 {
             self.finish_pairing();
             return;
         }
@@ -1235,7 +1333,7 @@ impl Manager {
         std::thread::spawn(move || {
             let result = (|| -> Result<serde_json::Value, String> {
                 if setup.policy.browser && !sessions::browser_installed() {
-                    return Err("The Firefox runtime is unavailable. Install it from Activity, then review the connection again.".into());
+                    return Err("The Firefox runtime is unavailable. Install it from Agent projects → Advanced…, then review the connection again.".into());
                 }
                 let id = review["baseline"]
                     .as_str()
@@ -1271,12 +1369,12 @@ impl Manager {
                     if !manager.workspace_reply_current(epoch) { manager.finish_pairing(); return; }
                     match result {
                         Err(error) => manager.defer_pairing_reply(PairingReply::Alert {
-                            title: if save { "Could not save the template" } else { "Harness was not connected" }.into(),
+                            title: if save { "Could not save the template" } else { "Project was not connected" }.into(),
                             message: error,
                         }),
                         Ok(_) if save => manager.defer_pairing_reply(PairingReply::Alert {
                             title: "Template saved".into(),
-                            message: format!("{} is ready. Choose Connect a harness, then Use template to review a new connection. No access was granted.", setup.project),
+                            message: format!("{} is ready. Choose Add project, then Use template to review a new connection. No access was granted.", setup.project),
                         }),
                         Ok(result) => {
                             manager.defer_pairing_reply(PairingReply::Connected(result));
@@ -1288,6 +1386,13 @@ impl Manager {
     }
 
     fn show_connection(&self, connection: &serde_json::Value) {
+        let summary=NSAlert::new(self.mtm());
+        summary.setMessageText(&ns("Project access"));
+        let name=connection["project"].as_str().unwrap_or("Project");
+        summary.setInformativeText(&ns(&format!("{name}\n\nThis project requires a paired MCP client. Use Connection settings to finish setup in your agent. The regular chat plugin stays separate.\n\nOnce connected, start a task in chat. Open Workspaces to review requests or connect a vault. Revoke access in Agent projects.")));
+        summary.addButtonWithTitle(&ns("Done"));
+        summary.addButtonWithTitle(&ns("Connection settings…"));
+        if summary.runModal()!=1001 {return;}
         let settings = serde_json::json!({
             "binary":std::env::current_exe().ok(), "client_key":connection["client_key"],
             "mcp_script": crate::cli::resource("integrations/mcp/deskvm_mcp.py"),
@@ -1296,11 +1401,11 @@ impl Manager {
             "mcp_args": ["--binary",std::env::current_exe().ok(),"--client-key",connection["client_key"],"--project",connection["project"],"--conversation","YOUR_CHAT_ID"],
         });
         let dialog = NSAlert::new(self.mtm());
-        dialog.setMessageText(&ns("Harness connection settings"));
+        dialog.setMessageText(&ns("Connection settings"));
         dialog.setInformativeText(&ns(if connection["client_key"].is_null() {
-            "This connection was configured outside Activity. Use its original key file with the DeskVM adapter and this library."
+            "This connection was configured outside Agent projects. Use its original key file with the DeskVM adapter and this library."
         } else {
-            "In your harness, launch Python with -B, the mcp_script path, and mcp_args. Replace YOUR_CHAT_ID with this chat's stable ID. For multiple chats, omit --conversation and supply io.deskvm/conversation metadata on each call. Deep Agents uses its Client.conversation setting. Keep the key file private. Manage this connection in the Library."
+            "In your MCP client, launch Python with -B, the mcp_script path, and mcp_args. Replace YOUR_CHAT_ID with this chat's stable ID. For multiple chats, omit --conversation and supply io.deskvm/conversation metadata on each call. Deep Agents uses its Client.conversation setting. Keep the key file private. Manage this connection in the Library."
         }));
         dialog.setAccessoryView(Some(
             &self.pairing_text(&serde_json::to_string_pretty(&settings).unwrap(), 260.0),

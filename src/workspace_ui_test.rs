@@ -137,16 +137,14 @@ impl Manager {
                 if index == 2 {
                     let button = self.ivars().home_links.borrow().as_ref()
                         .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==3)))
-                        .ok_or("Connections is not visible.")?;
+                        .ok_or("Agent projects is not visible.")?;
                     unsafe {button.performClick(None)};
                     return Ok(json!({"selected":index}));
                 }
                 if self.ivars().activity.borrow().as_ref().is_some_and(|p|p.page==LibraryPage::Connections && p.visible()) || personal_hub::home::selected() {
-                    if personal_hub::home::activity_button().is_none() {
-                        let home=self.ivars().home_nav.borrow().clone().ok_or("Workspaces unavailable.")?;
-                        unsafe {home.performClick(None)};
-                    }
-                    let button=personal_hub::home::activity_button().ok_or("Activity unavailable.")?;
+                    let button = self.ivars().home_links.borrow().as_ref()
+                        .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==4)))
+                        .ok_or("Agent activity unavailable.")?;
                     unsafe {button.performClick(None)};
                 }
                 let tabs = self.ivars().activity.borrow().as_ref()
@@ -247,7 +245,10 @@ impl Manager {
                         }).collect::<Vec<_>>();
                         let save_panel = window.downcast_ref::<objc2_app_kit::NSSavePanel>()
                             .map(|p| json!({"name":p.nameFieldStringValue().to_string(),"directory":p.directoryURL().and_then(|u|u.path()).map(|s|s.to_string())}));
-                        json!({"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
+                        let review_page=views.iter().filter_map(|v|v.downcast_ref::<NSScrollView>())
+                            .filter(|v|!v.isHidden()).filter_map(|v|v.identifier())
+                            .map(|s|s.to_string()).find(|s|s.starts_with("review-"));
+                        json!({"review_page":review_page,"window":window.windowNumber(),"buttons":buttons,"text":text,"fields":fields,"save_panel":save_panel})
                     });
                 let shortcuts = self.visible_shortcut_buttons().iter()
                     .map(|b| json!({"id":b.identifier().map(|id|id.to_string()),"label":b.title().to_string()}))
@@ -358,6 +359,12 @@ impl Manager {
                             .find(|f| f.isEditable() && f.tag() == tag)
                             .ok_or("Editable field unavailable.")?;
                         field.setStringValue(&ns(&value));
+                    }
+                    (None,Some(index)) if tag==2060 && index<3 => {
+                        let tabs=views.iter().filter_map(|v|v.downcast_ref::<NSSegmentedControl>())
+                            .find(|t|t.tag()==tag).ok_or("Project review unavailable.")?;
+                        tabs.setSelectedSegment(index as isize);
+                        self.project_review_tab(sel!(projectReviewTab:),tabs);
                     }
                     (None, Some(index)) => {
                         let field = views

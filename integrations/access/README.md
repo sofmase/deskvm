@@ -23,8 +23,8 @@ The demo creates a temporary database and uses a synthetic record. Maya has dire
 
 ### Prepare the files in the Mac app
 
-1. Open **Manage Workspaces…**. Choose **Service Check…** on first launch or under **New Workspace…**. Name the terminal, enter the approved guest SSH alias and a share name, then review the template. A template carries no SSH key or grant.
-2. Choose **Create & Open**. In **Details…**, choose **Export Profile…** for recipients. **Draft Access Policy…** creates a different file for the service operator. The draft contains the template digest, one record ID, the exact endpoint and named grants. Supply only identifiers. Never type a vault token or password into these fields.
+1. Open **Manage Workspaces…**. Choose **More options… → Check a service** on first launch or under **New Workspace…**. Name the terminal, enter the approved guest SSH alias and a share name, then review the template. A template carries no SSH key or grant.
+2. Choose **Create & Open**. In **Details**, choose **Export Profile…** for recipients. **Draft Access Policy…** creates a different file for the service operator. The draft contains the template digest, one record ID, the exact endpoint and named grants. Supply only identifiers. Never type a vault token or password into these fields.
 3. For a rehearsal, keep `fixture`, `monitor-v1` and `fixture://health`. Enter a distinct owner and person. An optional agent has a separate identity and requires approval in this draft. Choose `direct` or `approval` for the person. The first policy version is 1. Increase it on every publication, independently of the template revision. A draft lasts 24 hours and its requests last at most five minutes.
 4. Send the policy privately to the operator for validation and publication. Send the template to each recipient for review. Enroll the SSH keys separately as described below. A template revision requires an updated policy and enrollment. Under an existing share name the record ID, provider and destination are fixed. Changing any of them requires a fresh share and template.
 
@@ -48,7 +48,7 @@ The service takes identity and scope from the forced command. The digest checks 
 
 ## Require the employee’s consent before owner review
 
-In **Details… → Draft Access Policy…**, enter an agent and choose **Person and Owner**. **Owner Only** preserves the existing flow. With no agent, direct and owner-approved access for a named person are unchanged. Increase the policy version and review the draft with the operator. Only a published policy takes effect.
+In **Details → Draft Access Policy…**, enter an agent and choose **Person and Owner**. **Owner Only** preserves the existing flow. With no agent, direct and owner-approved access for a named person are unchanged. Increase the policy version and review the draft with the operator. Only a published policy takes effect.
 
 The agent grant for this option is `{"mode":"approval","on_behalf_of":"maya","require_consent":true}`. Maya must be a separate named person in the grants. The owner is a third identity. Bind a separate employee key on a trusted review device, in addition to the requester and owner keys. Never provision a review key to an agent. An example forced command follows.
 
@@ -57,8 +57,8 @@ restrict,command="/usr/bin/python3 -I /opt/deskvm/deskvm_access.py serve maya co
 ```
 
 1. The enrolled agent requests a check. Its state is `consent_required`. The record owner cannot approve it yet.
-2. On a dedicated review terminal choose **Details… → Approvals… → My Agent**, then the enrolled employee alias. Inspect the displayed agent, person, destination, version, digest and deadline. **Decline** ends the request. **Consent Once** moves only this request to `pending`. The clock continues running.
-3. The record owner uses **Details… → Approvals… → Record Owner** on an independent trusted terminal. Only owner approval moves the request to `approved`. The named agent can use it once. Both decisions are logged. Expiry or revocation ends remaining access. This applies to one health check, not general agent control or arbitrary shell actions.
+2. On a dedicated review terminal choose **Details → Approvals… → My Agent**, then the enrolled employee alias. Inspect the displayed agent, person, destination, version, digest and deadline. **Decline** ends the request. **Consent Once** moves only this request to `pending`. The clock continues running.
+3. The record owner uses **Details → Approvals… → Record Owner** on an independent trusted terminal. Only owner approval moves the request to `approved`. The named agent can use it once. Both decisions are logged. Expiry or revocation ends remaining access. This applies to one health check, not general agent control or arbitrary shell actions.
 
 A person operating their own enrolled terminal can send these bounded protocol messages over SSH instead. Use the exact request from the queue and choose only one decision. The employee queue excludes the vault record and provider.
 
@@ -73,7 +73,7 @@ echo '{"op":"decline","request":"REQUEST_ID"}' | ssh -T monitor-consent
 
 In **Manage Workspaces…**, open the enrolled service terminal. Choose **Requests… → Request Check…**. Confirm the alias and share. Use **Refresh** for the current decision, then **Run Check… → Run Once** to consume the approval. Closing the window does not cancel work already sent.
 
-On a separate trusted review device, choose **New Workspace… → New Terminal…** without a service binding. Enroll the owner's key and host alias inside that guest. Open the terminal, choose **Details… → Approvals… → Record Owner**, and type the owner alias. It must come from the operator. The inbox shows the requester and delegation. **Review…** displays the exact destination, record, digest, expiry and request ID. Choose **Approve Once** or **Deny**. Under **Shared Records**, **Manage… → Revoke Share** ends access for all recipients of the displayed version.
+On a separate trusted review device, choose **New Workspace… → Work in a Linux terminal** without a service binding. Enroll the owner's key and host alias inside that guest. Open the terminal, choose **Details → Approvals… → Record Owner**, and type the owner alias. It must come from the operator. The inbox shows the requester and delegation. **Review…** displays the exact destination, record, digest, expiry and request ID. Choose **Approve Once** or **Deny**. Under **Shared Records**, **Manage… → Revoke Share** ends access for all recipients of the displayed version.
 
 **History** shows the latest request states for currently enabled shares at their current policy version. A requester sees only their own entries. Use the operator’s event journal for earlier versions, revoked shares or a complete timeline. A history page contains up to six requests. Refresh after any change. A clock check at dispatch controls expiry.
 

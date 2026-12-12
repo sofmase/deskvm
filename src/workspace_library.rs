@@ -238,7 +238,7 @@ impl Manager {
             (top + entries.len() as f64 * ROW_H).max(1.0),
         ));
         if !entries.is_empty() {
-            let heading = label("OPEN RUNS", 11.0, true, true, self.mtm());
+            let heading = label("AGENT TASKS", 11.0, true, true, self.mtm());
             heading.setFrame(rect(18.0, 4.0, width - 32.0, 18.0));
             switcher.list.addSubview(&heading);
         }
@@ -640,7 +640,7 @@ impl Manager {
         }
         self.workspace_label(
             p,
-            if p.page==LibraryPage::Connections {"Connections"} else {"Activity"},
+            if p.page==LibraryPage::Connections {"Agent projects"} else {"Agent activity"},
             27.0,
             true,
             false,
@@ -673,7 +673,7 @@ impl Manager {
                 parts.join("  ·  ")
             }
             LibraryPage::History => "Recent ended workspaces and one-off jobs.".into(),
-            _ => "Manage agent access and VM limits.".into(),
+            _ => "Use a project once in chat or set up access you can reuse.".into(),
         };
         self.workspace_label(p, &sub, 13.0, false, true, 27.0, 62.0, w - 54.0, 22.0);
         if p.page == LibraryPage::Connections {
@@ -905,7 +905,7 @@ impl Manager {
                 if history {
                     "Ended workspaces will appear here."
                 } else {
-                    "Start a workspace from a connected harness, or connect one to get started."
+                    "Ask your agent to start a DeskVM task in chat, or set up a project."
                 },
                 13.0,
                 false,
@@ -918,7 +918,7 @@ impl Manager {
             if !history {
                 self.workspace_button(
                     p,
-                    "Manage connections…",
+                    "Agent projects…",
                     "open_connections",
                     "",
                     0,

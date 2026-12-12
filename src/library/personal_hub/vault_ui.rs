@@ -69,14 +69,51 @@ fn receiver(target: &Target, sid: &str) -> Result<(), String> {
 }
 
 impl Manager {
+    pub(in crate::library) fn vault_start(&self) {
+        if vault::busy(){self.show_vaults(None);return;}
+        let mut s=Screen::new(self,"Vaults","Where do you need access?");
+        s.section=2;
+        s.group(98.,156.);
+        s.task(98.,"person.crop.circle",&NSColor::systemBlueColor(),"In my browser or terminal",
+            "Choose a login, then review the app that will receive it.", Action::Vaults(None));
+        s.line(176.);
+        s.task(176.,"folder",&NSColor::systemPurpleColor(),"In a new agent project",
+            "Choose folders and a tool. Select the secret when the task runs.",Action::VaultProject);
+        s.text(24.,284.,520.,"Existing tasks",15.,true,false);
+        s.button(678.,279.,130.,"Refresh",Action::VaultStart);
+        let available=sessions::workspace_index();
+        let eligible:Vec<_>=available.iter().flatten().filter(|r| vault::local::eligible(r)).collect();
+        if eligible.is_empty() {
+            let msg=if available.is_err() {"Agent activity is unavailable. Try again from Workspaces."}
+                else {"No tasks are ready to connect. Start a task with a local vault rule first."};
+            s.text(24.,318.,752.,msg,13.,false,true);
+        } else {
+            for (i,run) in eligible.iter().take(3).enumerate() {
+                let y=314.+i as f64*46.;
+                let short=run.run.chars().take(8).collect::<String>();
+                s.text(24.,y+4.,416.,workspace_name(run),14.,true,false);
+                s.text(450.,y+5.,145.,&short,12.,false,true);
+                s.button(606.,y,202.,"Review task",Action::Run(run.session.clone(),run.run.clone()));
+            }
+            s.text(24.,459.,751.,"Connect or disconnect in the task. Find all running tasks in Workspaces.",13.,false,true);
+        }
+        s.commit(None);
+    }
+
     pub(in crate::library) fn show_vaults(&self, vm: Option<String>) {
         let mut s = Screen::new(
             self,
-            "Vaults",
-            "Review each delivery in the vault VM.",
+            "Use a login",
+            "Choose a record inside the vault. Review where it goes before sending.",
         );
         s.section=2;
-        s.button(650., 16., 158., "Workspaces", Action::List(0));
+        if let Some(target)=vm.as_ref() {
+            s.button(650.,16.,158.,"‹ Details",Action::Setup(target.clone()));
+        } else if !vault::busy() {
+            s.button(650.,16.,158.,"‹ Vaults",Action::VaultStart);
+        } else {
+            s.button(650.,16.,158.,"Workspaces",Action::List(0));
+        }
         s.line(86.);
         if vault::busy() {
             s.text(24., 118., 760., "A vault request is open", 19., true, false);
@@ -100,17 +137,17 @@ impl Manager {
                 (
                     Provider::Bitwarden,
                     "Bitwarden",
-                    "Personal API key",
+                    "Use your personal API key",
                 ),
                 (
                     Provider::Keeper,
                     "Keeper",
-                    "Commander SDK",
+                    "Sign in to Keeper",
                 ),
                 (
                     Provider::Sample,
                     "Offline example",
-                    "Sample data only",
+                    "Try the flow with sample data",
                 ),
             ]
             .into_iter()
@@ -134,8 +171,8 @@ impl Manager {
             }
         }
         s.text(24., 378., 772., "Access", 15., true, false);
-        s.text(24., 413., 772., "The client can sync the entire vault into a persistent VM. The Mac manages both VMs.", 13., false, false);
-        s.text(24., 440., 772., "Only approved fields go to the chosen workspace. Keep agents out of both VMs.", 13., false, false);
+        s.text(24., 413., 772., "The vault app may sync all records to its own persistent VM on this Mac.", 13., false, false);
+        s.text(24., 440., 772., "The receiving app can read the fields you send. Keep agents out of both VMs.", 13., false, false);
         s.commit(None);
     }
 

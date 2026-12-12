@@ -82,15 +82,29 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         };
         Template::terminal(&v[0], Some((&v[1], &v[2])))
     } else {
-        let Some(v) = form(
-            m,
-            "New dedicated terminal",
-            "Separate disk and Mac shortcut.",
-            &[("Workspace name", "Terminal")],
-        ) else {
+        let dialog=NSAlert::new(m.mtm());
+        dialog.setMessageText(&ns("Open a Linux terminal"));
+        dialog.setInformativeText(&ns("Name the Mac shortcut. Files and tools stay in a separate VM. Shared folders and clipboard sync are off."));
+        let name=NSTextField::textFieldWithString(&ns("Terminal"),m.mtm());
+        name.setTag(2163);
+        name.setFrame(rect(0.,0.,356.,25.));
+        dialog.setAccessoryView(Some(&name));
+        dialog.window().setInitialFirstResponder(Some(&name));
+        dialog.addButtonWithTitle(&ns("Create & Open"));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        dialog.addButtonWithTitle(&ns("Export Profile…"));
+        loop {
+            let reply=dialog.runModal();
+            if !matches!(reply,1000|1002) {return Ok(());}
+            let terminal=Template::terminal(name.stringValue().to_string().trim(),None);
+            if let Err(reason)=terminal.validate(){
+                dialog.setInformativeText(&ns(&reason));
+                continue;
+            }
+            if reply==1000 {mac_apps::start_personal(terminal,m.mtm())}
+            else {mac_apps::save_definition("workspace",&terminal,m.mtm())}
             return Ok(());
-        };
-        Template::terminal(&v[0], None)
+        }
     };
     t.validate()?;
     let note = format!("{}\n\nProfile SHA-256\n{}", t.summary(), t.digest());

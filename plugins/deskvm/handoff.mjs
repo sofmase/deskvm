@@ -38,7 +38,7 @@ export function profileNotice(reply) {
     ? ' Brokered uses a placeholder for approved GET requests. Never display it or switch to Direct. Leave approvals to the owner.'
     : ''
   const local = policy.local_vault === true
-    ? ' Before a vault command check local_vault_connected. If disconnected, ask the owner to choose Connect vault in Run details. Never select a record.'
+    ? ' Before a vault command check local_vault_connected. If disconnected, ask the owner to open the matching task under Vaults → Existing tasks and choose Connect vault in Run details. Never select a record.'
     : ''
   const resources = Array.isArray(policy.tools) && policy.tools.length > 0
     ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.' + direct + broker + local

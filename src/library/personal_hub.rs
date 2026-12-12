@@ -19,6 +19,8 @@ const PAGE: usize = 6;
 #[derive(Clone)]
 enum Action {
     List(usize),
+    VaultStart,
+    VaultProject,
     Vaults(Option<String>),
     BeginVault(Option<String>, vault::Provider),
     CancelVault,
@@ -29,8 +31,9 @@ enum Action {
     Filter(Filter),
     Run(String, String),
     History,
-    Activity,
-    Project,
+    Reuse(String),
+    Extras,
+    Technical(String),
     Connections,
     New,
     Catalog(usize),
@@ -58,6 +61,8 @@ impl Action {
             Self::Vaults(Some(v))
             | Self::BeginVault(Some(v), _)
             | Self::Open(v)
+            | Self::Reuse(v)
+            | Self::Technical(v)
             | Self::Setup(v)
             | Self::AddToCatalog(v)
             | Self::Save(v)
@@ -174,145 +179,61 @@ impl<'a> Screen<'a> {
 }
 impl Manager {
     fn setup(&self, vm: &str, t: &Template) {
-        let mut s = Screen::new(
-            self,
-            &mac_apps::personal_label(vm, t),
-            &format!(
-                "{}   ·   {}   ·   revision {}   ·   {}",
-                t.kind(),
-                vm,
-                t.revision(),
-                if t.current_image() {
-                    "Current base image"
-                } else {
-                    "Older base image"
-                }
-            ),
-        );
-        s.button(650., 16., 158., "All Workspaces", Action::List(0));
-        s.line(84.);
-        let sizes = t.sizes();
         let subject = if let Some((alias, share)) = t.binding() {
-            format!("Health check  ·  {share} via {alias}")
-        } else if t.id() == "foot" {
-            "Linux terminal".to_string()
-        } else if t.site().is_empty() {
-            "Firefox  ·  Blank page".into()
-        } else {
-            format!("Firefox  ·  {}", t.site())
-        };
-        s.text(24., 103., 776., &subject, 17., true, false);
-        s.text(
-            24.,
-            134.,
-            776.,
-            &format!(
-                "Starting resources   ·   {} CPUs   ·   {} GiB RAM   ·   {} GiB disk",
-                sizes[0], sizes[1], sizes[2]
-            ),
-            13.,
-            false,
-            false,
-        );
-        s.text(
-            24.,
-            163.,
-            776.,
-            &format!("Profile SHA-256   {}", t.digest()),
-            12.,
-            false,
-            true,
-        );
-        s.button(19., 200., 126., "Open", Action::Open(vm.into()));
-        s.button(
-            154.,
-            200.,
-            175.,
-            "Mac Shortcut…",
-            Action::Shortcut(vm.into()),
-        );
-        s.button(332., 200., 146., "Export Profile…", Action::Save(vm.into()));
-        s.button(
-            483.,
-            200.,
-            145.,
-            "Save to Profiles",
-            Action::AddToCatalog(vm.into()),
-        );
+            format!("Service check  ·  {share} via {alias}")
+        } else if t.id() == "foot" {"Linux terminal".into()}
+        else if t.site().is_empty() {"Firefox  ·  Blank page".into()}
+        else {format!("Firefox  ·  {}", t.site())};
+        let mut s=Screen::new(self,&mac_apps::personal_label(vm,t),&subject);
+        s.button(643.,14.,165.,"‹ Workspaces",Action::List(0));
+        s.primary(19.,84.,137.,"Open",Action::Open(vm.into()));
+        s.button(168.,84.,178.,"Mac Shortcut…",Action::Shortcut(vm.into()));
+        s.line(144.);
+        s.text(24.,169.,744.,"Access",16.,true,false);
         if t.binding().is_some() {
-            s.button(
-                638.,
-                200.,
-                164.,
-                "Draft Access Policy…",
-                Action::Policy(vm.into()),
-            );
+            s.text(24.,201.,757.,"Request a check or set the approval policy for this service.",13.,false,true);
+            s.button(19.,235.,155.,"Requests…",Action::Connect(vm.into()));
+            s.button(184.,235.,230.,"Draft Access Policy…",Action::Policy(vm.into()));
+        } else {
+            let can_send = t.id()=="foot" || !t.site().is_empty();
+            let note = if t.id()=="foot" {
+                "Send a vault field to one command. That command can copy it."
+            } else if can_send {
+                "Review the login and the site in the vault before sending anything."
+            } else {
+                "To use a vault login, create a browser with a start site."
+            };
+            s.text(24.,201.,757.,note,13.,false,true);
+            if can_send {s.button(19.,235.,178.,"Use Secret…",Action::Vaults(Some(vm.into())));}
+            if t.id()=="foot" {s.button(210.,235.,168.,"Approvals…",Action::Connect(vm.into()));}
         }
-        if t.id() == "foot" && t.binding().is_none() {
-            s.button(636., 200., 172., "Approvals…", Action::Connect(vm.into()));
-        }
-        s.line(254.);
-        s.text(24., 274., 776., "Revisions", 17., true, false);
-        s.text(
-            24.,
-            306.,
-            776.,
-            "A new revision starts with a fresh disk. The original keeps its files and sign-ins.",
-            13.,
-            false,
-            false,
-        );
-        s.button(19., 344., 157., "New Revision…", Action::Edit(vm.into()));
-        s.button(
-            186.,
-            344.,
-            183.,
-            "Compare Update…",
-            Action::Compare(vm.into()),
-        );
-        s.line(412.);
-        if let Some(g) = &t.guidance {
-            for (i, line) in [
-                format!("Purpose     {}", g.purpose),
-                format!("Use when   {}", g.use_when),
-                format!("Stop when   {}", g.stop_when),
-            ]
-            .iter()
-            .enumerate()
-            {
-                s.text(24., 425. + i as f64 * 27., 772., line, 13., false, false);
+        s.text(24.,283.,763.,"Files and sign-ins persist. Sign out at the provider when finished.",12.,false,true);
+        if let Some(g)=&t.guidance {
+            for (i,line) in [format!("Purpose   {}",g.purpose),format!("Use when   {}",g.use_when),format!("Stop when   {}",g.stop_when)].iter().enumerate() {
+                s.text(24.,333.+i as f64*25.,759.,line,13.,false,false);
             }
-            s.text(
-                24.,
-                507.,
-                776.,
-                "Guidance only. The Mac manages the VM. Sign out at the provider to end a login.",
-                12.,
-                false,
-                true,
-            );
-            s.commit(None);
-            return;
+            s.text(24.,411.,759.,"Guidance only. The Mac controls this workspace.",12.,false,true);
         }
-        s.text(24., 432., 776., "Use a trusted Mac", 15., true, false);
-        s.text(
-            24.,
-            459.,
-            776.,
-            "The Mac manages this VM. Closing the window can leave you signed in.",
-            13.,
-            false,
-            true,
-        );
-        s.text(
-            24.,
-            489.,
-            776.,
-            "Check hostnames and internal IDs before sharing a profile.",
-            13.,
-            false,
-            true,
-        );
+        s.line(454.);
+        s.button(19.,471.,212.,"Reuse & updates…",Action::Reuse(vm.into()));
+        s.button(245.,471.,213.,"Technical details…",Action::Technical(vm.into()));
+        if !t.current_image() {s.text(474.,475.,310.,"Older base image",12.,true,false);}
+        s.commit(None);
+    }
+
+    fn reuse(&self,vm:&str,t:&Template){
+        let mut s=Screen::new(self,"Reuse & updates",&mac_apps::personal_label(vm,t));
+        s.button(646.,14.,162.,"‹ Details",Action::Setup(vm.into()));
+        s.line(88.);
+        s.text(24.,115.,734.,"Save these settings",17.,true,false);
+        s.text(24.,145.,756.,"A profile excludes files and logins. Check names and sites before sharing.",13.,false,true);
+        s.button(19.,182.,173.,"Save to setups",Action::AddToCatalog(vm.into()));
+        s.button(204.,182.,175.,"Export Profile…",Action::Save(vm.into()));
+        s.line(246.);
+        s.text(24.,274.,748.,"Create a new version",17.,true,false);
+        s.text(24.,306.,765.,"The new version starts with a fresh disk. Your original keeps its files and sign-ins.",13.,false,true);
+        s.button(19.,343.,174.,"New Revision…",Action::Edit(vm.into()));
+        s.button(204.,343.,189.,"Compare Update…",Action::Compare(vm.into()));
         s.commit(None);
     }
     pub(super) fn act_personal(&self, sender: &NSButton) {
@@ -344,13 +265,25 @@ impl Manager {
         let mtm = self.mtm();
         match action {
             Action::List(page) => self.personal_list(page),
+            Action::VaultStart => self.vault_start(),
+            Action::VaultProject => {
+                self.open_agent_section(LibraryPage::Connections);
+                self.start_project(true);
+            }
             Action::Vaults(vm) => self.show_vaults(vm),
             Action::BeginVault(vm, provider) => self.begin_vault(vm, provider)?,
             Action::CancelVault => {
                 vault::cancel();
                 self.personal_list(0);
             }
-            Action::Browser => mac_apps::personal_dialog(false, mtm),
+            Action::Browser | Action::Terminal | Action::Check => {
+                let creating=mac_apps::creating();
+                match action {
+                    Action::Browser => mac_apps::personal_dialog(false,mtm),
+                    _ => new_terminal(self,matches!(action,Action::Check))?,
+                }
+                if !creating && mac_apps::creating() && home::selected() {self.select_filter(Filter::All);}
+            }
             Action::Import => {
                 if let Some(t) = mac_apps::choose_template(mtm) {
                     self.offer_profile(t)?;
@@ -358,10 +291,11 @@ impl Manager {
             }
             Action::New => self.new_workspace(),
             Action::Filter(filter) => self.select_filter(filter),
-            Action::Activity => self.show_activity(),
-            Action::Project => {
-                self.open_agent_section(LibraryPage::Connections);
-                self.connect_workspace();
+            Action::Reuse(vm) => self.reuse(&vm, &personal::get(&vm)?),
+            Action::Extras => self.more_starters(),
+            Action::Technical(vm) => {
+                let t = personal::get(&vm)?;
+                self.alert("Workspace information", &format!("{}\n\nVM name  {vm}\nRevision  {}\nProfile SHA-256\n{}", t.summary(), t.revision(), t.digest()));
             }
             Action::Connections => self.open_agent_section(LibraryPage::Connections),
             Action::History => self.open_agent_section(LibraryPage::History),
@@ -377,6 +311,11 @@ impl Manager {
             Action::Catalog(n) => self.catalog(n)?,
             Action::AddToCatalog(vm) => self.offer_profile(personal::get(&vm)?)?,
             Action::ReviewProfile(pin) => self.profile_details(&pin)?,
+            Action::NewProfile("") => {
+                if let Some(i)=confirm(self, "What should this profile open?", "A saved setup can be reused without sharing files or sign-ins.", &["Browser","Terminal","Service check"]) {
+                    self.edit_personal_profile(["browser","terminal","check"][i],None)?;
+                }
+            }
             Action::NewProfile(kind) => self.edit_personal_profile(kind, None)?,
             Action::ReviseProfile(pin) => {
                 self.edit_personal_profile("", Some(personal::profiles::get_profile(&pin)?))?
@@ -389,8 +328,6 @@ impl Manager {
             Action::RemoveProfile(pin) => self.remove_profile(&pin)?,
             Action::StartProfile(pin) => self.start_profile(&pin)?,
 
-            Action::Terminal => new_terminal(self, false)?,
-            Action::Check => new_terminal(self, true)?,
             Action::Open(vm) => mac_apps::reopen(&vm, mtm),
             Action::Setup(vm) => self.setup(&vm, &personal::get(&vm)?),
             Action::Save(vm) => mac_apps::save_template_dialog(&vm, mtm),

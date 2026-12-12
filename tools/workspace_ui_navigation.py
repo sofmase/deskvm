@@ -1,7 +1,7 @@
 """Navigate actual visible library controls before the caller invokes its test action."""
 import time
 
-SETTINGS = {"connect", "copies", "connection", "disconnect", "capacity", "parking_storage", "install_browser"}
+SETTINGS = {"starter_prompts", "agent_setup", "feature_guide", "connect", "copies", "connection", "disconnect", "capacity", "parking_storage", "install_browser"}
 MORE = {"park", "end", "compare", "fork_copy"}
 
 def reveal(ui, action, identity=""):
@@ -28,9 +28,13 @@ def reveal(ui, action, identity=""):
         elif page == "detail":
             nav = find("back_history") or find("back_live")
         elif section:
-            if page == section: return
-            ui("section", index={"history":1, "connections":2}[section])
-            continue
+            if page == section:
+                if action in {"capacity","parking_storage","install_browser","feature_guide"} and not v["more"]:
+                    nav=find("more_actions")
+                else: return
+            else:
+                ui("section", index={"history":1, "connections":2}[section])
+                continue
         elif page in ("live", "history", "connections"):
             nav = find("open_detail", identity)
             if not nav:

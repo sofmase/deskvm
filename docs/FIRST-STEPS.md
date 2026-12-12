@@ -1,0 +1,37 @@
+# Start a task in DeskVM
+
+Open **Workspaces**. The first time, choose a task. When something is already there, select **Open** to continue or **New Workspace…** to start something else. **Quick Launch** stays at the bottom of the sidebar.
+
+## I need a second browser
+
+Choose **Open a separate browser**. Name it for the work you do there. Optionally enter a site such as `example.org`. Sign in inside that window. Drag its Mac shortcut to your Dock for next time.
+
+The browser keeps its own cookies and downloads on a separate VM disk. Your website determines the account's privileges. Closing a window can leave you signed in. Sign out at the site to end that session. [How personal workspaces work](PERSONAL-WORKSPACES.md)
+
+## I want a terminal I can come back to
+
+Choose **Work in a Linux terminal** and give it a name. Return with **Open**. To reuse the settings on a fresh disk, choose **Details → Reuse & updates…**. Find the saved settings under **Saved setups**. [Save and import profiles](WORKSPACE-PROFILES.md)
+
+## I want my coding agent to try something
+
+Choose **Work with a coding agent → Install plugin…**. Select your chat app. Open **Try a prompt…** and start a new chat. Try “Start the DeskVM handoff demo and wait for me to take control.” The demo uses sample files. First use can require [image downloads](DEBIAN-IMAGES.md).
+
+For a one-off development task, ask the agent to use DeskVM Development. Select the Git folders and review the commits before sharing. The agent works on copies. It may send files and results to its model provider. [Get started in chat](AGENT-START.md)
+
+For repeat access, choose **Agent projects → Add project…**. Select the folders and file access. Choose **Review files**. Check the summary, included files and limits. **Grant access** creates a reusable connection until revoked. Finish in **Connection settings…** with a separate paired MCP client. Installing the plugin alone does not pair it. [How pairing works](GUIDE.md)
+
+## I need a password or token
+
+Open **Vaults**. Pick the destination.
+
+- **In my browser or terminal** opens a login picker. Review the receiving app before sending anything. Try the [built-in example](PERSONAL-VAULTS.md) first.
+- **In a new agent project** lets you choose files and a tool. Give the credential a name. With **Local vault**, choose the actual record when the task is running. [Direct](DIRECT.md) gives a command and its children the real value. [Brokered](LOCAL-VAULT.md) gives the tool a placeholder for supported reads. Check the destination and approval rule.
+- **Existing tasks** lists eligible runs. Use **Refresh** if you just started one. Choose **Review task**, then **Connect vault…**. Connecting a vault and approving a command are separate decisions.
+
+## Something is waiting for me
+
+Choose **Workspaces → Needs attention → Review**. Check the task and what it is asking for. Opening the request leaves control unchanged. You can take control when needed, then return it when done. **Agent activity** keeps recent and past runs. To end a project's future access, use **Agent projects → Revoke…**.
+
+## I want the virtual machine controls
+
+Choose **Advanced → Virtual machines** or press **⌘2**. **⌘1** returns to Workspaces. [Mac guide](GUIDE.md)
