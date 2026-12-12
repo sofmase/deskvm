@@ -241,7 +241,7 @@ impl Template {
         }
         if let Some(host) = &self.host {
             if self.app != App::Browser || !valid_host(host) {
-                return Err("Enter a browser hostname such as gitlab.example.com, without a URL, path, port or login.".into());
+                return Err("Enter a hostname without a scheme, path, port or login.".into());
             }
         }
         if !(1..=16).contains(&self.cpus)
@@ -593,10 +593,10 @@ mod tests {
                 "{s:?}"
             )
         }
-        let t = Template::browser("GitLab Owner", Some("GitLab.Example.org"));
+        let t = Template::browser("Browser", Some("Portal.Example.org"));
         assert_eq!(
             t.command(),
-            "firefox-esr --new-window https://gitlab.example.org/"
+            "firefox-esr --new-window https://portal.example.org/"
         );
         assert_eq!(Template::parse(&t.json()).unwrap(), t);
     }

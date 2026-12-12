@@ -1,11 +1,14 @@
 # DeskVM
 
-Use a dedicated workspace on your Mac for the parts of a job that need access. Keep the GitLab Owner session in its own browser. Give a coding agent the repositories for one feature. In a configured workspace the agent runs `yarn install` normally. Your service uses its vault credential when the tool reads a configured dependency.
+[Delivery board](WORK.md) · Requests, acceptance checks and remaining work
+
+Use a dedicated workspace on your Mac for the parts of a job that need access. Open a separate browser for sensitive sessions. Give a coding agent the repositories for one feature. In a configured workspace the agent runs `yarn install` normally. The owner chooses a [mediated read](docs/TOOL-ACCESS.md) or [Direct delivery](docs/DIRECT.md) of a credential to the command.
 
 | I want to… | Start here |
 | --- | --- |
 | Ask my agent to run a task in Linux | [Connect Codex or Claude Code](docs/AGENT-START.md) and try the offline demo |
 | Build a feature across repositories | [Choose development folders](docs/DEVELOPMENT.md) and review their latest commits together |
+| Give a trusted command an environment variable or file | [Add Direct access](docs/DIRECT.md) with a per-run decision |
 | Let a test read a private package | [Configure a named read](integrations/access/DEVELOPMENT.md) and approve it from Run details |
 | Keep an admin login separate | [Create a dedicated browser](docs/PERSONAL-WORKSPACES.md) and sign in only there |
 | Share a setup with a teammate | [Save a profile](docs/WORKSPACE-PROFILES.md) with the purpose and limits. The recipient creates a fresh workspace |
@@ -37,7 +40,7 @@ Quick Launch also offers Linux apps such as Firefox. Open a full desktop when yo
 
 Open **Library → Workspaces…** or **Quick Launch → Manage Workspaces…** to see your personal apps. Choose **New Workspace…** for a task or **Profiles…** to review and reuse a setup. Choose **Details…** to save an existing setup or compare a revision. Agent handoffs stay in **Agent workspaces**.
 
-Choose **Quick Launch → New Dedicated Browser…**, name it **GitLab Owner** and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
+Choose **Quick Launch → New Dedicated Browser…**, choose a name and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
 
 Choose **Use Secret…** beside a dedicated browser with a start site or a personal terminal. To start from a login, choose **Vaults…** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
 
@@ -60,7 +63,7 @@ For repeated offline tasks, try `deskvm sandbox run --light -- uname -sm`. The f
 
 For work that spans several turns, ask for a retained workspace. Use the built-in demo, approve a copy of your commit, or pair a reusable project. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
 
-For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in copy starts offline. On a standard paired workspace, [configure a tool once](docs/TOOL-ACCESS.md). The agent runs an ordinary command. Preauthorize exact reads or decide each one in Run details. The preview covers pinned inputs through your authenticated gateway. [Direct requests](docs/DEVELOPMENT.md) remain available.
+For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in copy starts offline. On a standard paired workspace, [configure a tool once](docs/TOOL-ACCESS.md). The agent runs an ordinary command. Preauthorize exact reads or decide each one in Run details. The preview covers pinned inputs through your authenticated gateway. [Explicit reads](docs/DEVELOPMENT.md) remain available. For changing dependency sets, configure [Direct](docs/DIRECT.md) only for trusted projects. Their commands and installation scripts can copy the credential.
 
 Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES.md) to give a reviewer read-only files and a builder a writable copy of the same version. Each gets its own VM and permissions.
 

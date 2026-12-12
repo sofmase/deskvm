@@ -55,6 +55,15 @@ def policy(root, alias, actor, now, sources=None):
     check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077)
     raw = decode(private_file(root / (alias + ".json")).read_bytes())
     check(isinstance(raw, dict))
+    if raw.get("mode") == "direct":
+        check(type(raw["version"]) is int and raw["version"] == 3)
+        check(set(raw) == {"mode", "version", "source", "record", "actors", "expires_at"})
+        check(type(raw["expires_at"]) is int and now < raw["expires_at"] <= now + 90 * 86400)
+        check(isinstance(raw["actors"], list) and 1 <= len(raw["actors"]) <= 100
+              and all(ident(a) for a in raw["actors"]) and actor in raw["actors"])
+        registry = installed_sources() if sources is None else sources
+        check(ident(raw["source"]) and callable(registry.get(raw["source"])) and valid_record(raw["record"]))
+        return raw
     old = "version" not in raw
     p = legacy(raw) if old else raw
     if not old:
@@ -126,7 +135,7 @@ def project(p, data):
     return json.dumps({"value": value}, allow_nan=False).encode()
 
 
-def application(root, *, lookup=resolve, get=transfer, clock=time.time, sources=None):
+def application(root, *, lookup=resolve, get=transfer, clock=time.time, sources=None, allow_direct=False):
     """No HTTP server or header-based authentication. Deny anonymous requests."""
     root = Path(root)
     registry = installed_sources(lookup) if sources is None else dict(sources)
@@ -142,9 +151,24 @@ def application(root, *, lookup=resolve, get=transfer, clock=time.time, sources=
             check(env.get("CONTENT_LENGTH", "") in ("", "0") and not env.get("HTTP_TRANSFER_ENCODING"))
             alias = path[len(PREFIX):]
             p = policy(root, alias, actor, clock(), registry)
-            auth = headers(root, p, readers)
-            check(policy(root, alias, actor, clock(), registry) == p)
-            result = project(p["output"], get(root, p, auth))
+            recipient = env.get("HTTP_DESKVM_RECIPIENT")
+            if p.get("mode") == "direct":
+                # An actor listed here is entitled to receive the actual value.
+                # A recipient key is a delivery address, never proof of workspace identity.
+                check(allow_direct is True and isinstance(recipient, str)
+                      and re.fullmatch("[a-f0-9]{64}", recipient))
+                import deskvm_channel
+                context = {"purpose": "deskvm-direct-v1", "alias": alias}
+                # Reject unusable public keys before contacting any credential source.
+                deskvm_channel.cipher(deskvm_channel.X25519PrivateKey.generate(), recipient, context)
+                value = registry[p["source"]](root, p["record"])
+                check(isinstance(value, str) and 0 < len(value) <= 4096 and "\0" not in value)
+                result = deskvm_channel.seal(recipient, context, {"value": value}).encode("ascii")
+            else:
+                check(recipient is None)
+                auth = headers(root, p, readers)
+                check(policy(root, alias, actor, clock(), registry) == p)
+                result = project(p["output"], get(root, p, auth))
             check(policy(root, alias, actor, clock(), registry) == p)
             outcome = "served"
         except Exception:
@@ -197,7 +221,7 @@ def main():
             print((root / "reads.jsonl").read_text().strip())
         return
     p = policy(args.root, args.resource, args.actor, time.time())
-    for item in p["headers"]:
+    for item in p.get("headers", [p]):
         check_source(args.root, item["source"], item["record"])
     print("Policy and provider files checked. No lookup or upstream request made.")
 

@@ -52,7 +52,7 @@ impl Journal {
         host: &str,
         seconds: u32,
     ) -> Result<Value> {
-        if id.starts_with("owner-tool-") {
+        if id.starts_with("owner-tool-") || id.starts_with("direct-") {
             return Err("Reserved tool request identifier.".into());
         }
         if s.profile != "approved_https"
@@ -199,6 +199,7 @@ impl Journal {
         op: &str,
         host: &str,
         automatic: bool,
+        direct: bool,
     ) -> Result<Grant> {
         let s = self.get(session)?;
         if s.profile != "approved_https"
@@ -211,6 +212,7 @@ impl Journal {
             return Err("Tool operation is no longer active.".into());
         }
         let mut request = super::super::unique()?;
+        if direct {request = format!("direct-{request}");}
         // Owner-originated reads stay bound to the active owner operation and its control version.
         if s.owner == "human" {
             request = format!("owner-tool-{request}");
@@ -235,7 +237,7 @@ impl Journal {
             session,
             "network_requested",
             &json!({"request":request,"operation":op,"host":host,
-              "method":"GET","port":443,"expires":expires,"via":"tool","automatic":automatic}),
+              "method":"GET","port":443,"expires":expires,"via":if direct {"direct"}else{"tool"},"automatic":automatic}),
         )?;
         if automatic {
             event(
@@ -316,6 +318,9 @@ impl Journal {
     }
     pub(crate) fn network_live(&self, session: &str, g: &Grant) -> Result<bool> {
         self.0.query_row("SELECT EXISTS(SELECT 1 FROM grants g JOIN sessions s ON s.id=g.session JOIN clients c ON c.id=s.client WHERE g.session=? AND g.id=? AND g.state='in_use' AND g.expires>? AND s.expires>? AND s.version=g.version AND s.active=g.operation AND s.phase='ready' AND s.owner=CASE WHEN g.id GLOB 'owner-tool-*' THEN 'human' ELSE 'agent' END AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,now(),now()],|r|r.get(0)).msg()
+    }
+    pub(crate) fn direct_live(&self, session: &str, g: &Grant) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM grants g JOIN sessions s ON s.id=g.session JOIN clients c ON c.id=s.client WHERE g.session=? AND g.id=? AND g.state='completed' AND g.expires>? AND s.expires>? AND s.version=g.version AND s.active=g.operation AND s.phase='ready' AND s.owner=CASE WHEN g.id GLOB 'owner-tool-*' THEN 'human' ELSE 'agent' END AND c.key_digest NOT LIKE 'revoked-%')",params![session,g.request,now(),now()],|r|r.get(0)).msg()
     }
     pub(crate) fn finish_network(
         &mut self,

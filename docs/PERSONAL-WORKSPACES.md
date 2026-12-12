@@ -7,7 +7,7 @@ Give a browser or terminal its own Linux VM, Dock identity and local disk. Keep 
 ## Open an admin browser
 
 1. In **Quick Launch**, choose **New Dedicated Browser…**.
-2. Name it **GitLab Owner**. Enter the approved hostname without a scheme or path, or leave it blank to start on a blank page. Choose **Create & Open**.
+2. Choose a name. Enter the approved hostname without a scheme or path, or leave it blank to start on a blank page. Choose **Create & Open**.
 3. DeskVM creates a Debian VM and prepares Firefox. The first launch needs an image and package download. Drag the shortcut Finder reveals to the Dock if you want to keep it there.
 4. Sign in inside the VM. Use Command-Tab to switch to your everyday browser. Reopening the shortcut brings an existing window forward when possible.
 
@@ -21,7 +21,7 @@ Choose **Workspaces…** in the Library or **Manage Workspaces…** in the statu
 
 - **New Workspace…** offers a browser, terminal, service check, agent project or saved profile. **Profiles…** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
 - **Details…** shows the original settings. Choose **Find or Repair Shortcut**, **Save to Profiles** or **Export Profile…**. A saved definition contains no disk or sign-in.
-- A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
+- A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details… → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login
 
@@ -38,7 +38,7 @@ The profile file (also called a template by the original CLI) holds optional gui
 Install the CLI from the VMs menu. Replace the sample hostname with your approved site, or omit it. The VM name is a short identifier. The label is the display name.
 
 ```
-deskvm personal browser owner "GitLab Owner" gitlab.example.org
+deskvm personal browser owner "Work Browser" portal.example.org
 deskvm personal open owner
 deskvm personal status owner
 deskvm personal export owner > owner.json

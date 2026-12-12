@@ -1,4 +1,4 @@
-//! The guest can reach only this VM's read-only HTTPS service. The Mac worker
+//! Gate reviewed reads and command-scoped Direct sockets. The Mac worker
 //! ties an accepted request to a live, authenticated command and a one-use grant.
 use super::journal::Grant;
 use super::send;
@@ -18,6 +18,9 @@ enum Access {
     Tool {
         operation: String,
         automatic: bool,
+        direct: bool,
+        connect: Vec<String>,
+        delivered: Arc<Mutex<Vec<Grant>>>,
         routes: std::collections::BTreeMap<String, String>,
         used: Arc<Mutex<std::collections::BTreeSet<String>>>,
     },
@@ -58,7 +61,7 @@ impl Gate {
             state = self.idle.wait(state).unwrap();
         }
     }
-    fn acquire(&self, ticket: &str) -> Result<Scope> {
+    fn acquire(&self, ticket: &str, tunnel: bool) -> Result<Scope> {
         let mut state = self.state.lock().unwrap();
         let scope = state
             .scope
@@ -66,7 +69,7 @@ impl Gate {
             .filter(|s| s.ticket == ticket)
             .ok_or("This command has no network grant.")?
             .clone();
-        if state.transfers != 0 {
+        if state.transfers >= (if tunnel { 12 } else { 1 }) {
             return Err("The one-use request is already running.".into());
         }
         state.transfers += 1;
@@ -79,13 +82,66 @@ impl Gate {
             ticket: String,
             host: String,
             path: String,
+            #[serde(default)]
+            recipient: String,
+            #[serde(default)]
+            connect: bool,
         }
         let data = frame(&mut BufReader::new(&*stream), 8192)?;
         let mut fetch: Fetch =
             serde_json::from_slice(&data).map_err(|_| "Invalid HTTPS request.")?;
-        let scope = self.acquire(&fetch.ticket)?;
+        let scope = self.acquire(&fetch.ticket, fetch.connect)?;
         let job = (|| {
             let mut db = Journal::open(&root())?;
+            if fetch.connect {
+                let Access::Tool {
+                    direct: true,
+                    connect,
+                    delivered,
+                    routes,
+                    ..
+                } = &scope.access
+                else {
+                    return Err("No Direct route.".into());
+                };
+                let checks = delivered.lock().unwrap().clone();
+                if !fetch.recipient.is_empty()
+                    || !fetch.path.is_empty()
+                    || !connect.contains(&fetch.host)
+                    || checks.len() != routes.len()
+                    || checks.is_empty()
+                {
+                    return Err("Destination unavailable.".into());
+                }
+                return tunnel(
+                    stream,
+                    started,
+                    &fetch.host,
+                    &self.route.proxy.to_string(),
+                    || {
+                        for grant in &checks {
+                            if !scope.open.load(Ordering::Acquire)
+                                || !db.direct_live(&self.session, grant)?
+                                || db.canceled(&self.session, &grant.operation, grant.version)?
+                            {
+                                return Err("Direct command ended.".into());
+                            }
+                        }
+                        Ok(())
+                    },
+                );
+            }
+            let direct = matches!(&scope.access, Access::Tool { direct: true, .. });
+            if (direct
+                && (fetch.recipient.len() != 64
+                    || !fetch
+                        .recipient
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())))
+                || (!direct && !fetch.recipient.is_empty())
+            {
+                return Err("Unexpected credential delivery mode.".into());
+            }
             let grant = match &scope.access {
                 Access::Explicit(g) => g.clone(),
                 Access::Tool {
@@ -93,6 +149,7 @@ impl Gate {
                     automatic,
                     routes,
                     used,
+                    ..
                 } => {
                     let name = routes.get(&fetch.path).ok_or("Unknown tool path.")?;
                     if !fetch.host.is_empty() || !used.lock().unwrap().insert(fetch.path.clone()) {
@@ -103,7 +160,8 @@ impl Gate {
                         dest.split_once('/').ok_or("Expected an exact resource.")?;
                     fetch.host = host.to_owned();
                     fetch.path = format!("/{alias}");
-                    let grant = db.tool_grant(&self.session, operation, dest, *automatic)?;
+                    let grant =
+                        db.tool_grant(&self.session, operation, dest, *automatic, direct)?;
                     if let Err(e) = db.await_tool(&self.session, &grant, &scope.open) {
                         db.close_tool(&self.session, &grant)?;
                         return Err(e);
@@ -145,7 +203,13 @@ impl Gate {
                 Ok(())
             };
             let response = (|| {
-                let body = download(&self.route, &fetch.host, &fetch.path, &live)?;
+                let body = download(
+                    &self.route,
+                    &fetch.host,
+                    &fetch.path,
+                    &fetch.recipient,
+                    &live,
+                )?;
                 live()?;
                 *started = true;
                 send(stream, &json!({"ok":true,"bytes":body.len()}))?;
@@ -156,6 +220,15 @@ impl Gate {
                 Ok(())
             })();
             db.finish_network(&self.session, &grant, response.is_ok())?;
+            if response.is_ok()
+                && let Access::Tool {
+                    direct: true,
+                    delivered,
+                    ..
+                } = &scope.access
+            {
+                delivered.lock().unwrap().push(grant);
+            }
             response
         })();
         let mut state = self.state.lock().unwrap();
@@ -165,10 +238,52 @@ impl Gate {
     }
 }
 
+fn tunnel(
+    stream: &UnixStream,
+    started: &mut bool,
+    host: &str,
+    proxy: &str,
+    live: impl Fn() -> Result<()>,
+) -> Result<()> {
+    use std::os::fd::OwnedFd;
+    live()?;
+    let fd = || {
+        stream
+            .try_clone()
+            .map(OwnedFd::from)
+            .map_err(|e| e.to_string())
+    };
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(None).map_err(|e| e.to_string())?;
+    let mut child = Command::new(crate::net_helper_path().ok_or("Missing network helper.")?)
+        .args(["workspace-connect", host, proxy])
+        .stdin(fd()?)
+        .stdout(fd()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    *started = true;
+    let status = (|| {
+        loop {
+            live()?;
+            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    })();
+    if status.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    status
+}
+
 fn download(
     route: &crate::sandbox::policy::Outbound,
     host: &str,
     path: &str,
+    recipient: &str,
     live: &impl Fn() -> Result<()>,
 ) -> Result<Vec<u8>> {
     live()?;
@@ -195,7 +310,7 @@ fn download(
     let result: Result<std::process::ExitStatus> = (|| {
         send(
             &mut input,
-            &json!({"host":host,"path":path,"proxy":route.proxy.to_string(),"trusted_ca":route.trusted_ca}),
+            &json!({"host":host,"path":path,"proxy":route.proxy.to_string(),"trusted_ca":route.trusted_ca,"recipient":recipient}),
         )?;
         loop {
             live()?;
@@ -249,7 +364,7 @@ define_class!(
         ) -> bool {
             let mut sockets = self.ivars().sockets.borrow_mut();
             sockets.retain(|(_, done)| !done.load(Ordering::Acquire));
-            if sockets.len() >= 4 {
+            if sockets.len() >= 14 {
                 return false.into();
             }
             let fd = unsafe { libc::dup(conn.fileDescriptor()) };
@@ -325,7 +440,17 @@ impl Endpoint {
         self.gate.begin(Access::Tool {
             operation,
             automatic: tool.approval == crate::sandbox::tool::Approval::Automatic,
-            routes: tool.routes.clone(),
+            direct: !tool.direct.is_empty(),
+            connect: tool.connect.clone(),
+            delivered: Default::default(),
+            routes: if tool.direct.is_empty() {
+                tool.routes.clone()
+            } else {
+                tool.direct
+                    .iter()
+                    .map(|d| (d.resource.clone(), d.resource.clone()))
+                    .collect()
+            },
             used: Default::default(),
         })
     }

@@ -4,6 +4,10 @@
 
 For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
 
+**Current delivery**
+
+See the [delivery board](../WORK.md) for scope and acceptance. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered substitution](BROKERED-DESIGN.md) is a design. Managed assignment remains deferred.
+
 ## The delivery order
 
 | Step | User outcome | Open source scope | Next evidence |
@@ -47,7 +51,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 **Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. For an [exact tool command](TOOL-ACCESS.md), a Mac owner can preauthorize the listed reads or decide on first use. Direct file requests require approval. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. Tool setup and sign-in belong to the environment. Test a complete install across different backends with the same resource names. Production actions are outside this flow.
 
-**Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
+**Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Details… → Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
 **Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
 

@@ -32,7 +32,7 @@ def certificates(root):
     ca=base(name,name,key).add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True).sign(key,hashes.SHA256())
     leaf=rsa.generate_private_key(public_exponent=65537,key_size=2048)
     subject=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,HOST)])
-    cert=base(subject,name,leaf).add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]),False).sign(key,hashes.SHA256())
+    cert=base(subject,name,leaf).add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName("example.org")]),False).sign(key,hashes.SHA256())
     certfile=root/"server.pem";keyfile=root/"server-key.pem"
     certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     keyfile.write_bytes(leaf.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
@@ -42,7 +42,7 @@ def certificates(root):
 
 
 @contextmanager
-def proxy(root, resource=None):
+def proxy(root, resource=None, handler=None):
     ctx,pem=certificates(root)
     requested=[];slow=threading.Event();closed=threading.Event()
     class Handler(StreamRequestHandler):
@@ -64,6 +64,13 @@ def proxy(root, resource=None):
                         req+=chunk
                     request=req.decode()
                     verb,path,_=request.splitlines()[0].split()
+                    if handler:
+                        assert verb == "GET"
+                        headers = {k.lower():v.strip() for k, v in (row.split(":", 1) for row in request.split("\r\n\r\n")[0].splitlines()[1:])}
+                        requested.append(path)
+                        body = handler(headers["host"], path, headers)
+                        tls.sendall(f"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()+body)
+                        return
                     assert verb=="GET" and f"Host: {HOST}\r\n" in request
                     requested.append(path)
                     if path=="/slow":

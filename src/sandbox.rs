@@ -2,13 +2,13 @@
 mod browser;
 mod checkpoint;
 mod guest_io;
-use guest_io::{exchange, Admission};
+use guest_io::{Admission, exchange};
 mod policy;
-pub(crate) mod tool;
-pub(crate) mod templates;
 mod prepared;
-mod startup;
 pub(super) mod projects;
+mod startup;
+pub(crate) mod templates;
+pub(crate) mod tool;
 pub(crate) use policy::WorkspacePolicy;
 use sessions::disposable;
 pub(super) mod sessions;
@@ -36,8 +36,8 @@ extern "C" fn interrupted(_: libc::c_int) {
 }
 
 mod capacity;
-use capacity::Slot;
 pub(crate) use capacity::Limits;
+use capacity::Slot;
 
 fn seed(
     dir: &Path,
@@ -60,7 +60,14 @@ fn seed(
     }
     data.push_str("ssh_pwauth: false\ndisable_root: true\nwrite_files:\n");
     if policy.browser {
-        browser::write_seed(&seed, &mut data, policy.template.as_ref().and_then(|t| t.browser_sha256.as_deref()))?;
+        browser::write_seed(
+            &seed,
+            &mut data,
+            policy
+                .template
+                .as_ref()
+                .and_then(|t| t.browser_sha256.as_deref()),
+        )?;
     }
     for (file, contents) in [
         (
@@ -87,6 +94,16 @@ fn seed(
     }
     if outbound {
         for (path, mode, contents) in [
+            (
+                "/usr/local/lib/deskvm/deskvm_channel.py",
+                "0644",
+                include_str!("../guest/personal-vault/channel.py"),
+            ),
+            (
+                "/usr/local/lib/deskvm/direct_command.py",
+                "0644",
+                include_str!("../guest/sandbox/direct_command.py"),
+            ),
             (
                 "/usr/local/lib/deskvm/tool_bridge.py",
                 "0644",
@@ -119,16 +136,46 @@ fn seed(
             ));
         }
     }
-    let route = policy.outbound.as_ref().filter(|r| outbound && !r.tools.is_empty());
+    let route = policy
+        .outbound
+        .as_ref()
+        .filter(|r| outbound && !r.tools.is_empty());
+    if let Some(r) = route
+        && r.tools.iter().any(|t| !t.connect.is_empty())
+        && !r.trusted_ca.is_empty()
+    {
+        let pem = r.trusted_ca.trim();
+        if !pem.starts_with("-----BEGIN CERTIFICATE-----")
+            || !pem.ends_with("-----END CERTIFICATE-----")
+            || pem.contains("PRIVATE KEY")
+        {
+            return Err("Direct requires a public CA certificate.".into());
+        }
+        data.push_str(&format!(
+            "  - path: /etc/deskvm-tool-ca.pem\n    permissions: '0444'\n    content: |\n{}",
+            crate::indent(&format!("{pem}\n"))
+        ));
+    }
     let tools = route.map(|r| r.tools.as_slice()).unwrap_or_default();
-    // Never pass service credentials, host paths or TLS settings into the guest.
-    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only,"tools":tools}))
+    // Only alias names needed for the authenticated envelope context.
+    let mut direct_aliases = std::collections::BTreeMap::new();
+    if let Some(r) = route {
+        for d in tools.iter().flat_map(|t| &t.direct) {
+            let alias = r
+                .resolve_resource(&d.resource)?
+                .rsplit('/')
+                .next()
+                .ok_or("Missing resource alias.")?;
+            direct_aliases.insert(&d.resource, alias);
+        }
+    }
+    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only,"tools":tools,"direct_aliases":direct_aliases}))
         .map_err(|e| e.to_string())?;
     data.push_str(&format!("  - path: /etc/deskvm-workspace-policy.json\n    permissions: '0444'\n    content: |\n      {encoded}\n"));
     data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
     if let Some(r) = route {
         data.push_str("  - [mkdir, -p, /run/deskvm-source]\n  - [mount, -t, iso9660, -o, 'ro,nodev,nosuid,noexec', /dev/vdb, /run/deskvm-source]\n");
-        data.push_str(&tool::seed(&seed,r)?);
+        data.push_str(&tool::seed(&seed, r)?);
         data.push_str("  - [umount, /run/deskvm-source]\n");
     }
     if let Some(id) = baseline {
@@ -308,7 +355,6 @@ fn connect(
     }
 }
 
-
 #[derive(Clone, Copy)]
 enum CommandOutput {
     Capture,
@@ -371,7 +417,8 @@ impl Machine {
         if !conf.respondsToSelector(sel!(validateSaveRestoreSupportWithError:)) {
             return Some("This macOS version does not support workspace state saving.".into());
         }
-        unsafe { conf.validateSaveRestoreSupportWithError() }.err()
+        unsafe { conf.validateSaveRestoreSupportWithError() }
+            .err()
             .map(|e| e.localizedDescription().to_string())
     }
 
@@ -379,7 +426,9 @@ impl Machine {
         Self::start(configuration(dir, mac, policy)?)
     }
 
-    fn start((conf, isolated_peer): (Retained<VZVirtualMachineConfiguration>, UnixDatagram)) -> Result<Self, String> {
+    fn start(
+        (conf, isolated_peer): (Retained<VZVirtualMachineConfiguration>, UnixDatagram),
+    ) -> Result<Self, String> {
         let park_error = Self::save_support(&conf);
         let vm =
             unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
@@ -409,7 +458,11 @@ impl Machine {
         timeout: Duration,
         capture: bool,
     ) -> Result<GuestResult, String> {
-        let output = if capture { CommandOutput::Capture } else { CommandOutput::Terminal };
+        let output = if capture {
+            CommandOutput::Capture
+        } else {
+            CommandOutput::Terminal
+        };
         self.execute_cancelable(request, timeout, output, None)
     }
 
@@ -588,11 +641,13 @@ pub(super) fn command(args: &[String]) -> Result<i32, String> {
                 }
             }
             "--timeout" => {
-                timeout = Some(options
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .filter(|n| (1..=600).contains(n))
-                    .ok_or("timeout must be 1 to 600 seconds")?)
+                timeout = Some(
+                    options
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .filter(|n| (1..=600).contains(n))
+                        .ok_or("timeout must be 1 to 600 seconds")?,
+                )
             }
             _ => return Err(HELP.into()),
         }
@@ -730,7 +785,10 @@ fn prepare_traced(
         if policy.browser {
             browser::prepare_volume(
                 Some(&dir.join("browser-runtime.iso")),
-                policy.template.as_ref().and_then(|t| t.browser_sha256.as_deref()),
+                policy
+                    .template
+                    .as_ref()
+                    .and_then(|t| t.browser_sha256.as_deref()),
             )?;
         }
         prepared::launch_seed(dir, baseline, policy.read_only, &recipe)?;
@@ -770,7 +828,10 @@ mod tests {
                 &mut out,
                 &mut err,
                 &AtomicBool::new(false),
-                &Admission { deadline: Instant::now() + Duration::from_secs(5), cancel: None }
+                &Admission {
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    cancel: None
+                }
             )
             .unwrap(),
             (7, false)
@@ -792,22 +853,32 @@ mod tests {
                 &mut Vec::new(),
                 &mut Vec::new(),
                 &AtomicBool::new(false),
-                &Admission { deadline: Instant::now() + Duration::from_secs(5), cancel: None }
+                &Admission {
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    cancel: None
+                }
             )
-            .unwrap_err().to_string(),
+            .unwrap_err()
+            .to_string(),
             "guest output limit exceeded"
         );
     }
 
     #[test]
     fn simultaneous_runs_never_claim_each_others_disks() {
-        let root =
-            std::env::temp_dir().join(format!("deskvm-slot-{:016x}", getrandom::u64().unwrap())).join(".sandboxes");
+        let root = std::env::temp_dir()
+            .join(format!("deskvm-slot-{:016x}", getrandom::u64().unwrap()))
+            .join(".sandboxes");
         let acquire = || {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if let Some(slot) = Slot::reserve(&root, 2, true).unwrap() { break slot; }
-                assert!(Instant::now() < deadline, "released reservation stayed occupied");
+                if let Some(slot) = Slot::reserve(&root, 2, true).unwrap() {
+                    break slot;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "released reservation stayed occupied"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         };

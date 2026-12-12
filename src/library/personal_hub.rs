@@ -88,7 +88,9 @@ impl<'a> Screen<'a> {
             buttons: vec![],
         };
         s.text(24., 16., 596., title, 23., true, false);
-        s.text(24., 51., W - 48., detail, 13., false, true);
+        if !detail.is_empty() {
+            s.text(24., 51., W - 48., detail, 13., false, true);
+        }
         s
     }
     fn text(
@@ -216,116 +218,92 @@ impl Manager {
             .filter_map(|vm| Some((vm.clone(), personal::get(&vm).ok()?)))
             .collect();
         let offset = if start >= rows.len() { 0 } else { start };
-        let mut s = Screen::new(
-            self,
-            "My workspaces",
-            "Return to a personal app or start from a profile. Project files and agent access are reviewed separately.",
-        );
+        let mut s = Screen::new(self, "Workspaces", "");
         s.primary(634., 13., 174., "New Workspace…", Action::New);
-        s.button(19., 80., 164., "Profiles…", Action::Catalog(0));
-        s.button(189., 80., 140., "Vaults…", Action::Vaults(None));
-        s.button(336., 80., 186., "Agent Workspaces…", Action::AgentProjects);
-        s.button(696., 80., 112., "Refresh", Action::List(offset));
+        s.button(19., 60., 126., "Profiles…", Action::Catalog(0));
+        s.button(150., 60., 118., "Vaults…", Action::Vaults(None));
+        s.button(273., 60., 180., "Agent Workspaces…", Action::AgentProjects);
         if rows.is_empty() {
-            s.option(126., "Open a dedicated browser", "Keep admin sign-ins and downloads in a separate browser. Add its shortcut to the Dock.", "New Browser…", Action::Browser);
-            s.option(217., "Work in a terminal", "Use a dedicated Linux shell. Choose a login from your vault only when you need it.", "New Terminal…", Action::Terminal);
-            s.option(
-                308.,
-                "Develop a feature with an agent",
-                "Review one or more Git repositories. The agent works on copies in a separate VM.",
-                "Agent Workspaces…",
-                Action::AgentProjects,
-            );
-            s.option(
-                399.,
-                "Start from a profile",
-                "Save or import a repeatable setup. Each new workspace has a separate disk.",
-                "Browse Profiles…",
-                Action::Catalog(0),
-            );
-        }
-        for (i, (vm, t)) in rows.iter().skip(offset).take(PAGE).enumerate() {
-            let y = 126. + i as f64 * 61.;
-            let text_width = if t.id() == "foot" && t.binding().is_none() && !t.is_vault() {
-                310.
-            } else {
-                425.
-            };
-            s.line(y);
+            s.line(108.);
             s.text(
-                24.,
-                y + 9.,
-                text_width,
-                &mac_apps::personal_label(vm, t),
-                15.,
+                26.,
+                144.,
+                600.,
+                "Create your first workspace",
+                19.,
                 true,
                 false,
             );
-            let info = format!(
-                "{}   ·   {}   ·   v{}   ·   {}{}",
-                t.kind(),
-                vm,
-                t.revision(),
-                self.vm_state(vm),
-                if t.current_image() {
-                    ""
-                } else {
-                    "   ·   Older image"
-                }
-            );
-            s.text(24., y + 33., text_width, &info, 12., false, true);
+            s.starters(200.);
+        } else {
+            s.button(696., 60., 112., "Refresh", Action::List(offset));
+            for (x, name) in [
+                (24., "Name"),
+                (234., "Type"),
+                (366., "Status"),
+                (594., "Actions"),
+            ] {
+                s.text(x, 105., 128., name, 12., true, true);
+            }
+        }
+        for (i, (vm, t)) in rows.iter().skip(offset).take(PAGE).enumerate() {
+            let y = 132. + i as f64 * 59.;
+            s.line(y);
+            let title = mac_apps::personal_label(vm, t);
+            s.text(24., y + 16., 198., &title, 14., true, false);
+            s.text(234., y + 17., 126., t.kind(), 13., false, false);
+            s.text(366., y + 17., 99., &self.vm_state(vm), 13., false, true);
+            if !t.current_image() {
+                s.text(24., y + 36., 198., "Older image", 11., false, true);
+            }
             if t.is_vault() {
-                s.button(464., y + 15., 124., "Vaults…", Action::Vaults(None));
+                s.button(474., y + 13., 126., "Vaults…", Action::Vaults(None));
                 s.button(
-                    594.,
-                    y + 15.,
-                    214.,
+                    605.,
+                    y + 13.,
+                    203.,
                     "Find or Repair Shortcut",
                     Action::Shortcut(vm.clone()),
                 );
                 continue;
             }
-            if t.id() == "foot" {
-                let caption = if t.binding().is_some() {
-                    "Requests…"
-                } else {
-                    "Approvals…"
-                };
-                if t.binding().is_none() {
-                    s.button(
-                        349.,
-                        y + 15.,
-                        110.,
-                        "Use Secret…",
-                        Action::Vaults(Some(vm.clone())),
-                    );
-                }
-                s.button(464., y + 15., 124., caption, Action::Connect(vm.clone()));
-            } else if !t.site().is_empty() {
+            if t.binding().is_some() {
                 s.button(
-                    464.,
-                    y + 15.,
-                    124.,
+                    471.,
+                    y + 13.,
+                    122.,
+                    "Requests…",
+                    Action::Connect(vm.clone()),
+                );
+            } else if t.id() == "foot" || !t.site().is_empty() {
+                s.button(
+                    471.,
+                    y + 13.,
+                    122.,
                     "Use Secret…",
                     Action::Vaults(Some(vm.clone())),
                 );
             }
-            s.button(594., y + 15., 100., "Details…", Action::Setup(vm.clone()));
-            s.button(700., y + 15., 108., "Open", Action::Open(vm.clone()));
+            s.button(594., y + 13., 100., "Details…", Action::Setup(vm.clone()));
+            s.button(700., y + 13., 108., "Open", Action::Open(vm.clone()));
         }
         s.line(494.);
-        s.text(
-            24.,
-            511.,
-            540.,
-            &format!(
-                "{} personal  ·  Mac folders, clipboard sync and automatic port forwarding are off.",
-                rows.len()
-            ),
-            12.,
-            false,
-            true,
-        );
+        if !rows.is_empty() {
+            s.text(
+                24.,
+                511.,
+                540.,
+                &format!(
+                    "{}–{} of {}   ·   Personal",
+                    offset + 1,
+                    (offset + PAGE).min(rows.len()),
+                    rows.len()
+                ),
+                12.,
+                false,
+                true,
+            );
+        }
         s.page(offset, rows.len() > offset + PAGE, Action::List);
         s.commit(Some(offset));
         let states = self.visible_states(offset);
@@ -406,17 +384,20 @@ impl Manager {
                 Action::Policy(vm.into()),
             );
         }
+        if t.id() == "foot" && t.binding().is_none() {
+            s.button(636., 200., 172., "Approvals…", Action::Connect(vm.into()));
+        }
         s.line(254.);
+        s.text(24., 274., 776., "Revisions", 17., true, false);
         s.text(
             24.,
-            274.,
+            306.,
             776.,
-            "Update alongside the original",
-            17.,
-            true,
+            "A new revision starts with a fresh disk. The original keeps its files and sign-ins.",
+            13.,
+            false,
             false,
         );
-        s.text(24.,306.,776.,"Review changes before creating a fresh VM. Existing files, keys and sign-ins stay on the original disk.",13.,false,false);
         s.button(19., 344., 157., "New Revision…", Action::Edit(vm.into()));
         s.button(
             186.,
@@ -578,9 +559,12 @@ impl Manager {
                 }
                 let mut consent = false;
                 let reviewer = if t.binding().is_none() {
-                    match confirm(self, "Which requests do you want to review?",
+                    match confirm(
+                        self,
+                        "Which requests do you want to review?",
                         "Use the independent terminal enrolled for this role. The service checks your identity. You cannot approve your own request.",
-                        &["Record Owner", "My Agent"]) {
+                        &["Record Owner", "My Agent"],
+                    ) {
                         Some(0) => (),
                         Some(1) => consent = true,
                         _ => return Ok(()),
@@ -596,7 +580,9 @@ impl Manager {
                     None
                 };
                 let mut session = Session::new(&vm, &t, reviewer, identity)?;
-                if consent { session.view = View::Consent; }
+                if consent {
+                    session.view = View::Consent;
+                }
                 self.fetch(session, Job::Refresh);
             }
             Action::Fetch(session, job) => {
@@ -677,7 +663,15 @@ impl Manager {
         s.button(655., 16., 153., "All Workspaces", Action::List(0));
         let go = |view, offset| Action::Fetch(session.at(view, offset), Job::Refresh);
         if session.view == View::Consent {
-            s.text(25., 90., 635., "Consent sends the request to the record owner for a separate decision.", 13., false, true);
+            s.text(
+                25.,
+                90.,
+                635.,
+                "Consent sends the request to the record owner for a separate decision.",
+                13.,
+                false,
+                true,
+            );
         } else if owner {
             for (i, (title, view)) in [
                 ("Inbox", View::Inbox),
@@ -804,7 +798,10 @@ impl Manager {
             stamp(item.expires_at)
         );
         if session.view == View::Consent {
-            details += &format!("\nDestination   {}", item.target.as_deref().unwrap_or_default());
+            details += &format!(
+                "\nDestination   {}",
+                item.target.as_deref().unwrap_or_default()
+            );
         } else if let Some(t) = &item.target {
             details += &format!(
                 "\nDestination   {t}\nProvider   {}\nRecord ID   {}",
@@ -831,7 +828,12 @@ impl Manager {
         let job = match (session.reviewer.is_some(), session.view, item.request) {
             (true, View::Consent, Some(id)) if item.state == "consent_required" => {
                 details += "\n\nConsent lets this agent request one check on your behalf. The record owner must still approve it.";
-                match confirm(self, "Let my agent request this check?", &details, &["Consent Once", "Decline"]) {
+                match confirm(
+                    self,
+                    "Let my agent request this check?",
+                    &details,
+                    &["Consent Once", "Decline"],
+                ) {
                     Some(0) => Job::Consent(id),
                     Some(1) => Job::Decline(id),
                     _ => return,

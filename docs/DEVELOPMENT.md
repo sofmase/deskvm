@@ -2,13 +2,14 @@
 
 If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
 
-Ask your agent to add a filter to a dashboard and the API that powers it. Choose the repositories. With [tool rules](TOOL-ACCESS.md) on a paired workspace, the agent runs `yarn install`. The first configured read triggers credential lookup on the operator service. Other credentials stay unused.
+Ask your agent to add a filter to a dashboard and the API that powers it. Choose the repositories. With [tool rules](TOOL-ACCESS.md) on a paired workspace, the agent runs `yarn install`. With [Direct](DIRECT.md), the approved command receives its credential at launch. A mediated rule resolves a credential on the first configured read.
 
 | What you need | Start here | What the agent receives |
 | --- | --- | --- |
 | Change two local projects | **Development** in the built-in agent | The reviewed contents of each latest commit in its own folder, offline |
 | Reuse the setup | **Connections → Connect a harness…** | A fresh copy of a pinned version with the reviewed limits |
-| Run a configured tool | **Resources… → Tool rules** on a standard connection | A local endpoint for configured reads |
+| Provide an environment variable or file | **Resources… → Add Direct…** | A real secret for the trusted command and its children |
+| Run a configured tool | **Resources… → Advanced… → Tool rules** on a standard connection | A local endpoint for configured reads |
 | Get one private build input | **Resources…** on a standard connection | After approval, one digest-checked file in the guest |
 | Check a development deployment | A separate named read | One configured number, such as ready replicas |
 
@@ -76,7 +77,7 @@ Example `feature.json` with illustrative values. Use your approved gateway and p
 
 ## Run a tool normally
 
-Use [tool rules](TOOL-ACCESS.md) to add pinned guest executables and map URLs to resources. When `policy.tools` matches the task, acquire `approved_https` and call `execute_in_workspace` with the exact ordinary argv. The tool triggers any reads. No explicit resource request or grant parameter is needed. An `ask` rule waits for the owner. The example above demonstrates the separate explicit path.
+Add a [Direct rule](DIRECT.md) for a normal installation, or use [mediated tool rules](TOOL-ACCESS.md) for fixed reads. Use **Advanced…** for executable pins and JSON. When `policy.tools` matches the task, acquire `approved_https` and call `execute_in_workspace` with the exact ordinary argv. The tool triggers any reads. No explicit resource request or grant parameter is needed. An `ask` rule waits for the owner. The example above demonstrates the separate explicit path.
 
 ## Request a single file or number explicitly
 
@@ -90,4 +91,4 @@ Use [tool rules](TOOL-ACCESS.md) to add pinned guest executables and map URLs to
 
 Choose your Git client, dependency manager and their sign-in methods when preparing the environment. In one setup, `packages` means a private build of a library. In another, the same request can use a different registry and vault. The service operator configures the endpoint, credentials and allowed result. A new gateway path requires a new profile review. A named read supplies a pinned file or one number. A configured tool can consume the result during installation. A read cannot sign a CLI into an account or authorize a deployment. A writable copy authorizes changes to guest files only.
 
-The provider credential belongs on an independently administered service. This route has no step that installs it in the agent, chat or Mac configuration. Returned data is visible to the guest and the Mac. A compromised guest could read the artifact or print it. A compromised host can control local execution and approvals. Keep required admin devices, independent approvals and external provider controls in place.
+For mediated reads the provider credential stays on an independently administered service. Direct deliberately supplies the actual value to the command. Its children, including installation scripts, can read or retain the value. Returned data is visible to the guest and the Mac. A compromised guest could read the artifact or print it. A compromised host can control local execution and approvals. Keep required admin devices, independent approvals and external provider controls in place.

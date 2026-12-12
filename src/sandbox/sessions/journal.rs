@@ -82,7 +82,11 @@ fn visible_limits(p: &super::super::WorkspacePolicy) -> Value {
         policy["resources"] = json!(route.bindings);
         if !route.tools.is_empty() {
             policy["tools"] = Value::Array(route.tools.iter().map(|t|
-                json!({"argv":t.argv,"approval":t.approval})).collect());
+                {
+                    let mut info=json!({"argv":t.argv,"approval":t.approval});
+                    if !t.direct.is_empty() {info["mode"]=json!("direct"); info["connect"]=json!(t.connect);}
+                    info
+                }).collect());
         }
     }
     if p.lightweight { policy["lightweight"] = json!(true); }

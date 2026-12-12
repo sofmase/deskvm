@@ -38,14 +38,14 @@ fn show_error(mtm: MainThreadMarker, msg: &str) {
 fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns("New dedicated browser"));
-    alert.setInformativeText(&ns("Give Firefox its own Linux VM and Mac shortcut. The VM keeps its sign-ins and files. Clipboard sync, Mac folders and automatic port forwarding are off. The Mac still administers this VM."));
+    alert.setInformativeText(&ns("Sign-ins and files stay in a Mac-managed VM. Clipboard sync and Mac folders are off."));
     let content = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(340., 106.)),
     );
-    let label = NSTextField::textFieldWithString(&ns("Work Browser"), mtm);
+    let label = NSTextField::textFieldWithString(&ns("Browser"), mtm);
     let host = NSTextField::textFieldWithString(&ns(""), mtm);
-    host.setPlaceholderString(Some(&ns("gitlab.example.com")));
+    host.setPlaceholderString(Some(&ns("example.org")));
     for (text, y, field) in [
         ("Mac app name", 55., &label),
         ("Start site (optional hostname)", 0., &host),

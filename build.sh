@@ -4,6 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 python3 tools/check_interfaces.py
+python3 tools/work_board.py
 cargo build --release --locked
 cp target/release/deskvm target/release/deskvm.new
 codesign --force --sign - --entitlements deskvm.entitlements target/release/deskvm.new
@@ -50,6 +51,7 @@ mkdir -p "$adapters/mcp" "$adapters/langchain" "$adapters/access"
 cp integrations/deskvm_files.py "$adapters/"
 cp integrations/mcp/deskvm_mcp.py integrations/mcp/deskvm_workspaces.py "$adapters/mcp/"
 cp integrations/langchain/deskvm_backend.py integrations/langchain/deskvm_tool.py "$adapters/langchain/"
+cp guest/personal-vault/channel.py "$adapters/access/deskvm_channel.py"
 cp integrations/access/deskvm_access.py integrations/access/deskvm_development.py integrations/access/deskvm_read_adapters.py "$adapters/access/"
 cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
 [ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"

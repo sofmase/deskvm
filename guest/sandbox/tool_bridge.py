@@ -12,11 +12,11 @@ import threading
 PORT = 4873
 
 
-def fetch(ticket, path):
+def fetch(ticket, path, recipient=""):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(115)
         conn.connect("/run/deskvm-https.sock")
-        conn.sendall(json.dumps(dict(ticket=ticket, host="", path=path)).encode()+b"\n")
+        conn.sendall(json.dumps(dict(ticket=ticket, host="", path=path, recipient=recipient)).encode()+b"\n")
         with conn.makefile("rb") as stream:
             reply = json.loads(stream.readline(8192))
             if reply.get("ok") is not True:
@@ -52,7 +52,8 @@ def local_links(data, links):
 
 def run(index, ticket, argv):
     with open("/etc/deskvm-workspace-policy.json", encoding="utf-8") as config:
-        tool = json.load(config)["tools"][index]
+        policy = json.load(config)
+        tool = policy["tools"][index]
     if argv != tool["argv"]:
         raise ValueError("mismatched command")
     folder = "/opt/deskvm/bin"
@@ -103,7 +104,11 @@ def run(index, ticket, argv):
 
     cache = {}
     env = dict(os.environ, PATH=folder + ":" + os.environ["PATH"])
-    for key, path in tool["endpoints"].items():
+    if tool.get("direct"):
+        sys.path.insert(0, "/usr/local/lib/deskvm")
+        import direct_command
+        return direct_command.run(tool, policy["direct_aliases"], env, ticket, fetch)
+    for key, path in tool.get("endpoints", {}).items():
         env[key] = f"http://127.0.0.1:{PORT}{path}"
     # systemd gives this command a private network namespace with loopback only.
     # A fresh process, ticket, namespace and in-memory response cache per command.

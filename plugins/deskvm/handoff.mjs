@@ -31,8 +31,11 @@ export function profileNotice(reply) {
   if (typeof data?.project !== 'string' || !data.project ||
       !policy || typeof policy.read_only !== 'boolean') return
   const access = policy.read_only ? 'read-only' : 'writable copy'
+  const direct = Array.isArray(policy.tools) && policy.tools.some(t => t?.mode === 'direct')
+    ? ' Direct exposes a real credential to the command and its children. Never inspect or export it.'
+    : ''
   const resources = Array.isArray(policy.tools) && policy.tools.length > 0
-    ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.'
+    ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.' + direct
     : Array.isArray(policy.resources) && policy.resources.length > 0
     ? ' Request a configured resource by name only when needed. Wait for owner approval. Never request a token.'
     : ''

@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import re
 import resource
+import tempfile
 import shlex
 import signal
 import subprocess
@@ -52,13 +54,38 @@ def browser(host, data):
 
 
 def terminal(data):
-    print("Run one trusted local command. Its standard input receives the password field.")
-    print("Choose a program that will not echo, log or save the input. No shell expansion.")
-    args = shlex.split(input("Command, or Enter to cancel  › "))
+    print("Enter a command for stdin, or type :env NAME or :file NAME first.")
+    print("Only use trusted tools. The command and its children can copy the password.")
+    args = shlex.split(input("Command or delivery mode · Enter cancels  › "))
+    mode = None
+    if args and args[0] in (":env", ":file"):
+        if len(args) != 2:
+            raise ValueError()
+        mode, name = args
+        if mode == ":env":
+            key = name.upper()
+            if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", name)
+                    or key in {"HOME", "PATH", "LANG", "SHELL", "ENV", "BASH_ENV", "NODE_OPTIONS",
+                               "IFS", "PS4", "TMPDIR", "BASHOPTS", "SHELLOPTS", "NODE_EXTRA_CA_CERTS",
+                               "CURL_CA_BUNDLE", "SSL_CERT_FILE"}
+                    or key.startswith(("PYTHON", "LD_", "DESKVM_", "DYLD_")) or key.endswith("PROXY")):
+                raise ValueError()
+        elif not re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9_.-]{0,78}", name):
+            raise ValueError()
+        args = shlex.split(input("Command · Enter cancels  › "))
     if not args or input("Type run to send the value to that command  › ") != "run":
         return
-    # A shell, command string, temp file or environment variable never holds the value.
-    p = subprocess.run(args, input=data["password"].encode(), timeout=90)
+    value = data["password"]
+    if mode is None:
+        p = subprocess.run(args, input=value.encode(), timeout=90)
+    elif mode == ":env":
+        p = subprocess.run(args, env={**os.environ, name: value}, timeout=90)
+    else:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as home:
+            with (Path(home) / name).open("x", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(value)
+            p = subprocess.run(args, env=dict(os.environ, HOME=home), timeout=90)
     print("Command exit code", p.returncode)
 
 

@@ -1,5 +1,7 @@
 # deskvm roadmap
 
+[Delivery board](WORK.md) · Requests, acceptance checks and remaining work
+
 DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs/WORKSPACE-ROADMAP.md) tracks what a person or agent can do today, the tests still needed and the proposed [organization service](docs/CLOUD-DESIGN.md). The platform comparison below records the original desktop roadmap.
 
 ## Personal workspaces and shared access
@@ -7,6 +9,8 @@ DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs
 [Local profiles](docs/WORKSPACE-PROFILES.md), [chat onboarding](docs/AGENT-START.md), [personal vaults](docs/PERSONAL-VAULTS.md) and [self-hosted checks](integrations/access/README.md) work without a DeskVM cloud account. The optional service can ask for employee consent before owner approval of a delegated check. Team assignment and broader policies remain proposals.
 
 ## Development workspaces
+
+Current work covers a compact workspace list, [Direct delivery](docs/DIRECT.md) and [the broker design](docs/BROKERED-DESIGN.md). The broker has no runtime in this release.
 
 The [local development flow](docs/DEVELOPMENT.md) covers one feature across several reviewed commits, approval of an exact HTTPS resource, and optional operator-run reads. Each new resource is requested at the step that needs it. Keep regular publishing in CI/CD.
 

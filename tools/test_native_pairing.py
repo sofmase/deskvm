@@ -133,6 +133,8 @@ def check(lib):
                             (("", "", "", ""), False)]:
         answer("Resources…")
         entry = modal("Review resources")
+        answer("Advanced…")
+        entry = modal("Import executable…")
         for tag, val in enumerate(names, 2015):
             ui("field", window=entry["window"], tag=tag, value=val)
         answer("Review resources")
@@ -140,6 +142,19 @@ def check(lib):
         for term in ("Resource deps", "Resource repo", "https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
                      "127.0.0.1:8642", "Automatic reads · no prompt", "yarn install", "GET /file → deps"):
             assert (term in text) == expected, text
+    answer("Resources…")
+    entry = modal("Add Direct…")
+    for tag, val in enumerate(("gw.example.org", "private", "8642"), 2015):
+        ui("field", window=entry["window"], tag=tag, value=val)
+    answer("Add Direct…")
+    entry = modal("Add rule")
+    for tag, val in ((2021,"python3 test.py"),(2023,"TEST_TOKEN")):
+        ui("field", window=entry["window"], tag=tag, value=val)
+    answer("Add rule")
+    modal("Review resources")
+    answer("Review resources")
+    text = "\n".join(modal("Grant access")["text"])
+    assert "DIRECT · python3 test.py" in text and "environment TEST_TOKEN" in text and "Confirm each credential" in text, text
     answer("Cancel")
     no_grant()
     fill()

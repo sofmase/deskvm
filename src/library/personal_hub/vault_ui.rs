@@ -73,7 +73,7 @@ impl Manager {
         let mut s = Screen::new(
             self,
             "Personal vaults",
-            "Find a login in a separate Linux VM. Review each use before sharing with a workspace.",
+            "Review each delivery in the vault VM.",
         );
         s.button(650., 16., 158., "All Workspaces", Action::List(0));
         s.line(86.);
@@ -93,23 +93,23 @@ impl Manager {
                         if t.host.is_empty() { t.name } else { t.host }
                     )
                 })
-                .unwrap_or_else(|| "Choose a login, then open or create a workspace".into());
+                .unwrap_or_else(|| "Choose a vault".into());
             s.text(24., 105., 776., &title, 17., true, false);
             for (i, (p, name, detail)) in [
                 (
                     Provider::Bitwarden,
                     "Bitwarden",
-                    "Personal API key on first use, then unlock in the VM.",
+                    "Personal API key",
                 ),
                 (
                     Provider::Keeper,
                     "Keeper",
-                    "Sign in through the Keeper Commander SDK.",
+                    "Commander SDK",
                 ),
                 (
                     Provider::Sample,
                     "Offline example",
-                    "Try an example.org login without a vault account.",
+                    "Sample data only",
                 ),
             ]
             .into_iter()
@@ -132,15 +132,9 @@ impl Manager {
                 s.line(y + 42.);
             }
         }
-        s.text(24., 366., 772., "Before you connect", 16., true, false);
-        for (i,line) in [
-            "DeskVM creates a persistent vault VM. Connecting installs the selected provider client there.",
-            "The client may sync your entire vault. Only the selected login fields go to the destination.",
-            "Browser logins require a matching HTTPS start site. Terminal commands receive the password on stdin.",
-            "Use a trusted Mac. Both VMs are administered by the Mac. Do not grant an agent control of either VM."
-        ].iter().enumerate(){
-            s.text(24.,402.+i as f64*27.,778.,line,13.,false,i==3);
-        }
+        s.text(24., 378., 772., "Access", 15., true, false);
+        s.text(24., 413., 772., "The client can sync the entire vault into a persistent VM. The Mac manages both VMs.", 13., false, false);
+        s.text(24., 440., 772., "Only approved fields go to the chosen workspace. Keep agents out of both VMs.", 13., false, false);
         s.commit(None);
     }
 

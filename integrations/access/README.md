@@ -57,8 +57,8 @@ restrict,command="/usr/bin/python3 -I /opt/deskvm/deskvm_access.py serve maya co
 ```
 
 1. The enrolled agent requests a check. Its state is `consent_required`. The record owner cannot approve it yet.
-2. On a dedicated review terminal choose **Approvals… → My Agent**, then the enrolled employee alias. Inspect the displayed agent, person, destination, version, digest and deadline. **Decline** ends the request. **Consent Once** moves only this request to `pending`. The clock continues running.
-3. The record owner uses **Approvals… → Record Owner** on an independent trusted terminal. Only owner approval moves the request to `approved`. The named agent can use it once. Both decisions are logged. Expiry or revocation ends remaining access. This applies to one health check, not general agent control or arbitrary shell actions.
+2. On a dedicated review terminal choose **Details… → Approvals… → My Agent**, then the enrolled employee alias. Inspect the displayed agent, person, destination, version, digest and deadline. **Decline** ends the request. **Consent Once** moves only this request to `pending`. The clock continues running.
+3. The record owner uses **Details… → Approvals… → Record Owner** on an independent trusted terminal. Only owner approval moves the request to `approved`. The named agent can use it once. Both decisions are logged. Expiry or revocation ends remaining access. This applies to one health check, not general agent control or arbitrary shell actions.
 
 A person operating their own enrolled terminal can send these bounded protocol messages over SSH instead. Use the exact request from the queue and choose only one decision. The employee queue excludes the vault record and provider.
 
@@ -73,7 +73,7 @@ echo '{"op":"decline","request":"REQUEST_ID"}' | ssh -T monitor-consent
 
 In **Manage Workspaces…**, open the enrolled service terminal. Choose **Requests… → Request Check…**. Confirm the alias and share. Use **Refresh** for the current decision, then **Run Check… → Run Once** to consume the approval. Closing the window does not cancel work already sent.
 
-On a separate trusted review device, choose **New Workspace… → New Terminal…** without a service binding. Enroll the owner's key and host alias inside that guest. Open the terminal, choose **Approvals… → Record Owner**, and type the owner alias. It must come from the operator. The inbox shows the requester and delegation. **Review…** displays the exact destination, record, digest, expiry and request ID. Choose **Approve Once** or **Deny**. Under **Shared Records**, **Manage… → Revoke Share** ends access for all recipients of the displayed version.
+On a separate trusted review device, choose **New Workspace… → New Terminal…** without a service binding. Enroll the owner's key and host alias inside that guest. Open the terminal, choose **Details… → Approvals… → Record Owner**, and type the owner alias. It must come from the operator. The inbox shows the requester and delegation. **Review…** displays the exact destination, record, digest, expiry and request ID. Choose **Approve Once** or **Deny**. Under **Shared Records**, **Manage… → Revoke Share** ends access for all recipients of the displayed version.
 
 **History** shows the latest request states for currently enabled shares at their current policy version. A requester sees only their own entries. Use the operator’s event journal for earlier versions, revoked shares or a complete timeline. A history page contains up to six requests. Refresh after any change. A clock check at dispatch controls expiry.
 

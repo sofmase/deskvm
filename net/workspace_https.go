@@ -21,6 +21,7 @@ import (
 )
 
 type workspaceRequest struct {
+	Recipient string `json:"recipient,omitempty"`
 	Host      string `json:"host"`
 	Path      string `json:"path"`
 	Proxy     string `json:"proxy"`
@@ -52,6 +53,17 @@ func permittedAddress(addr netip.Addr, local []netip.Prefix) bool {
 }
 
 func workspaceGET(ctx context.Context, req workspaceRequest, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]byte, error) {
+	return workspaceTransfer(ctx, req, lookup, false)
+}
+
+func workspaceConnect(host, proxy string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	_, err := workspaceTransfer(ctx, workspaceRequest{Host: host, Proxy: proxy, Path: "/"}, net.DefaultResolver.LookupNetIP, true)
+	return err
+}
+
+func workspaceTransfer(ctx context.Context, req workspaceRequest, lookup func(context.Context, string, string) ([]netip.Addr, error), tunnel bool) ([]byte, error) {
 	proxy, err := netip.ParseAddrPort(req.Proxy)
 	if err != nil || proxy.Port() == 0 || !proxy.Addr().IsLoopback() {
 		return nil, errors.New("the workspace requires its configured loopback CONNECT proxy")
@@ -127,6 +139,15 @@ func workspaceGET(ctx context.Context, req workspaceRequest, lookup func(context
 	if err != nil || resp.StatusCode != 200 || br.Buffered() != 0 {
 		return nil, errors.New("configured proxy refused the destination")
 	}
+	if tunnel {
+		// The guest handles TLS. This socket carries no operator-injected headers.
+		if _, err = fmt.Fprintln(os.Stdout, `{"ok":true}`); err != nil {
+			return nil, err
+		}
+		go func() { _, _ = io.Copy(raw, os.Stdin); raw.Close() }()
+		_, err = io.Copy(os.Stdout, raw)
+		return nil, err
+	}
 	secure := tls.Client(raw, cfg)
 	if err = secure.HandshakeContext(ctx); err != nil {
 		return nil, fmt.Errorf("destination TLS: %w", err)
@@ -142,6 +163,12 @@ func workspaceGET(ctx context.Context, req workspaceRequest, lookup func(context
 	request, err := http.NewRequestWithContext(ctx, "GET", uri.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+	if req.Recipient != "" {
+		if len(req.Recipient) != 64 || strings.Trim(req.Recipient, "0123456789abcdef") != "" || !strings.HasPrefix(req.Path, "/deskvm/v1/") {
+			return nil, errors.New("invalid Direct recipient")
+		}
+		request.Header.Set("DeskVM-Recipient", req.Recipient)
 	}
 	result, err := tr.RoundTrip(request)
 	if err != nil {

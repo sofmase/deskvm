@@ -206,7 +206,7 @@ impl Manager {
         let mut y = self.workspace_heading(panel, w, &sessions, &calls);
         if error.is_some() && panel.link.is_some() {
             text("Workspace unavailable", 23.0, true, false, 28.0, y, w-56.0);
-            text("This link no longer opens a workspace. Choose All workspaces to return to your library.", 13.0, false, true, 28.0, y+36.0, w-56.0);
+            text("This link has expired.", 13.0, false, true, 28.0, y+36.0, w-56.0);
             panel.content.setFrameSize(NSSize::new(w,y+100.0));
             return;
         }
@@ -216,7 +216,7 @@ impl Manager {
             setup.setEnabled(!self.ivars().pairing.get());
             self.workspace_button(panel,"Feature guide…","feature_guide","",0,177.0,y,145.0);
             y+=38.0;
-            text("Start with a private Light VM. Sharing a Git project requires review.", 12.0, false, true, 28.0, y, w-56.0);
+            text("Project access requires review.", 12.0, false, true, 28.0, y, w-56.0);
             y+=34.0;
             let action=self.workspace_button(panel,"Connect a harness…","connect","",0,24.0,y,169.0);
             action.setEnabled(!self.ivars().pairing.get()); y+=47.0;
@@ -278,7 +278,7 @@ impl Manager {
             if connections.is_empty() && error.is_none() {
                 text("No harnesses connected", 14.0, true, false, 28.0, y, w-56.0);
                 y+=28.0;
-                text("Use Connect a harness for a custom project or resource limits.", 13.0, false, true, 28.0, y, w-56.0);
+                text("Projects and limits appear here.", 13.0, false, true, 28.0, y, w-56.0);
                 y+=36.0;
             }
             self.workspace_rule(panel,w,y+12.0);
@@ -553,7 +553,9 @@ impl Manager {
                     "denied" => "Denied",
                     _ => "Unavailable",
                 };
-                let scope = if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
+                let scope = if grant.request.starts_with("direct-") || grant.request.starts_with("owner-tool-direct-") {
+                    "DIRECT · command and children receive the real secret"
+                } else if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
                 let name = s.policy.outbound.as_ref().and_then(|r| r.binding_name(&grant.host))
                     .map(|n| format!("Resource {n}  ·  ")).unwrap_or_default();
                 let detail = format!("{state}  ·  {scope}  ·  Expires {}\n{name}GET https://{}", ops::when(grant.expires as u64), grant.host);
@@ -656,7 +658,8 @@ impl Manager {
                 {
                     match g.state.as_str() {
                         "requested" => {
-                            button("Allow GET once", "allow", 138.0, true);
+                            let direct = g.request.starts_with("direct-") || g.request.starts_with("owner-tool-direct-");
+                            button(if direct {"Send secret once"} else {"Allow GET once"}, "allow", 152.0, true);
                             button("Deny", "deny", 65.0, true);
                         }
                         "approved" | "in_use" => button("Revoke HTTPS", "revoke", 129.0, true),

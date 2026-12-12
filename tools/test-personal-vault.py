@@ -212,6 +212,30 @@ class Handoff(unittest.TestCase):
             receive.terminal(self.data)
             cmd.assert_called_once_with(["wc", "-c"], input=b"demo-only", timeout=90)
 
+    def test_terminal_direct(self):
+        for mode in (":env TEST_TOKEN", ":file .npmrc"):
+            saved = []
+            def check(args, *, env, timeout):
+                self.assertEqual(args, ["tool"])
+                if mode.startswith(":file"):
+                    p = Path(env["HOME"])/".npmrc"
+                    self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(p.read_text(), "demo-only")
+                    saved.append(p)
+                else:
+                    self.assertEqual(env["TEST_TOKEN"], "demo-only")
+                return MagicMock(returncode=0)
+            with tempfile.TemporaryDirectory() as ram:
+                original = tempfile.TemporaryDirectory
+                with patch("builtins.input", side_effect=[mode, "tool", "run"]), \
+                        patch.object(receive.subprocess, "run", side_effect=check) as cmd, \
+                        patch.object(receive.tempfile, "TemporaryDirectory", side_effect=lambda dir: original(dir=ram)):
+                    receive.terminal(self.data)
+                    self.assertTrue(cmd.called)
+            self.assertTrue(all(not p.exists() for p in saved))
+        with patch("builtins.input", side_effect=[":file ../invalid"]):
+            self.assertRaises(ValueError, receive.terminal, self.data)
+
     def test_no_browser_use_without_confirmation(self):
         with patch("builtins.input", return_value=""), patch("sys.stdout", new_callable=io.StringIO), \
                 patch.object(receive, "paste") as paste:

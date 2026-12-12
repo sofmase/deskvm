@@ -77,6 +77,10 @@ type options struct {
 const defaultGuestIP = "192.168.127.2"
 
 func main() {
+    if len(os.Args)==4 && os.Args[1]=="workspace-connect" {
+        if err:=workspaceConnect(os.Args[2],os.Args[3]);err!=nil{os.Exit(1)}
+        return
+    }
     if len(os.Args)==2 && os.Args[1]=="workspace-https" {
         if err:=workspaceHTTPS();err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1)}
         return

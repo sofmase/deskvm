@@ -181,7 +181,7 @@ impl Outbound {
         Ok(())
     }
 }
-fn valid_host(host: &str) -> bool {
+pub(super) fn valid_host(host: &str) -> bool {
     let Some((_, suffix)) = host.rsplit_once('.') else {
         return false;
     };

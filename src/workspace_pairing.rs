@@ -145,7 +145,7 @@ impl Manager {
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Connect a local harness"));
-            dialog.setInformativeText(&ns("Choose one or several Git folders. Multiple folders use their latest commits. Review files and limits before granting access."));
+            dialog.setInformativeText(&ns("Choose Git folders. Multiple folders use their latest commits."));
             dialog.addButtonWithTitle(&ns("Review files"));
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Choose folder…"));
@@ -514,11 +514,102 @@ impl Manager {
         }
     }
 
+    fn direct_editor(&self, policy: &crate::sandbox::WorkspacePolicy) -> Option<String> {
+        let Some(route) = &policy.outbound else {
+            self.alert("Add a resource first", "Enter a gateway, a resource name and the local proxy port.");
+            return None;
+        };
+        let names:Vec<_>=route.bindings.iter().map(|b| b.name.as_str()).collect();
+        if names.is_empty() {return None;}
+        let dialog = NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns("Direct access"));
+        dialog.setInformativeText(&ns("The command and its children can read and copy the actual secret."));
+        let content = flipped(self.mtm(), rect(0.,0.,580.,258.));
+            let heading = |title: &str, y: f64| {
+                let l = label(title, 12.0, false, false, self.mtm());
+                l.setFrame(rect(0.0, y + 3.0, 160.0, 22.0));
+                content.addSubview(&l);
+            };
+            let field = |title: &str, value: &str, tag: isize, y: f64| {
+                heading(title, y);
+                let f = NSTextField::textFieldWithString(&ns(value), self.mtm());
+                f.setTag(tag);
+                f.setFrame(rect(165.0, y, 410.0, 24.0));
+                content.addSubview(&f);
+                f
+            };
+            let choice = |title: &str, values: &[&str], selected: usize, tag: isize, y: f64| {
+                heading(title, y);
+                let p = NSPopUpButton::initWithFrame_pullsDown(
+                    NSPopUpButton::alloc(self.mtm()),
+                    rect(160.0, y - 2.0, 420.0, 28.0),
+                    false,
+                );
+                for value in values {
+                    p.addItemWithTitle(&ns(value));
+                }
+                p.selectItemAtIndex(selected as isize);
+                p.setTag(tag);
+                content.addSubview(&p);
+                p
+            };
+        let resource = choice("Resource", &names, 0, 2020, 0.);
+        let command = field("Exact command", "", 2021, 36.);
+        command.setPlaceholderString(Some(&ns("Executable and arguments, separated by spaces")));
+        let delivery = choice("Deliver as", &["Environment variable","Temporary file in home"],0,2022,72.);
+        let target = field("Variable or file", "", 2023, 108.);
+        let template = field("File template", "", 2024, 144.);
+        template.setPlaceholderString(Some(&ns(r"Optional · {{secret}} for the value and \n for a new line")));
+        let connect = field("Destinations", "", 2025, 180.);
+        connect.setPlaceholderString(Some(&ns("Optional hostnames, separated by commas")));
+        let consent = choice("On each run", &["Ask me","Allow automatically"],0,2026,216.);
+        dialog.setAccessoryView(Some(&content));
+        dialog.window().setInitialFirstResponder(Some(&command));
+        dialog.addButtonWithTitle(&ns("Add rule"));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        loop {
+            if dialog.runModal()!=1000 {return None;}
+            let mut rules=route.tools.clone();
+            let mut draft=policy.clone();
+            let r=draft.outbound.as_mut()?;
+            let file=delivery.indexOfSelectedItem()==1;
+            let name=target.stringValue().to_string().trim().to_owned();
+            let layout=template.stringValue().to_string();
+            if !file && !layout.is_empty() {
+                self.alert("Choose file delivery", "Templates apply only to temporary files.");
+                continue;
+            }
+            let hosts:Vec<String>=connect.stringValue().to_string().split(',').map(str::trim)
+                .filter(|v|!v.is_empty()).map(str::to_owned).collect();
+            for h in &hosts { if !r.hosts.contains(h){r.hosts.push(h.clone());} }
+            let argv:Vec<_>=command.stringValue().to_string().split_ascii_whitespace().map(str::to_owned).collect();
+            let selection=resource.indexOfSelectedItem() as usize;
+            use crate::sandbox::tool::{Direct,Tool,Approval};
+            let d=Direct{ resource:names.get(selection)?.to_string(), env:(!file).then_some(name.clone()),
+                file:file.then_some(name), path_env:None, template:(!layout.is_empty()).then(||layout.replace("\\n","\n")) };
+            let approval=if consent.indexOfSelectedItem()==0 { Approval::Ask }else{ Approval::Automatic };
+            if let Some(existing)=rules.iter_mut().find(|t| t.argv==argv) {
+                if existing.direct.is_empty() || existing.approval!=approval || existing.connect!=hosts {
+                    self.alert("This command already has a rule","Use the same destinations and approval, or edit the rule in Advanced.");
+                    continue;
+                }
+                existing.direct.push(d);
+            } else {
+                rules.push(Tool { argv, approval, connect: hosts, direct:vec![d], endpoints: Default::default(),
+                    routes: Default::default(), binaries:Default::default(), json_links:Default::default() });
+            }
+            r.tools=rules.clone();
+            if let Err(e)=draft.validate(){self.alert("Check Direct access",&e); continue;}
+            return serde_json::to_string(&rules).ok();
+        }
+    }
+
     fn edit_resources(&self, setup: &mut PairingSetup) -> bool {
+        let mut advanced = false;
         let mut values: [String; 4] = Default::default();
         if let Some(route) = &setup.policy.outbound {
             values[0] = route.hosts[0].split('/').next().unwrap_or("").to_owned();
-            values[1] = route.hosts.iter().map(|entry| {
+            values[1] = route.hosts.iter().filter(|h|h.contains('/')).map(|entry| {
                 let alias = entry.rsplit('/').next().unwrap_or("");
                 match route.binding_name(entry) {
                     Some(name) if name != alias => format!("{name}={alias}"),
@@ -531,10 +622,10 @@ impl Manager {
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Development resources"));
-            dialog.setInformativeText(&ns("Map names to gateway resources. Add optional tool rules to run ordinary commands with automatic or owner-approved reads. Never paste tokens or vault details."));
+            dialog.setInformativeText(&ns("Use resource names only. Never paste credentials."));
             let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 176.0));
             let mut fields = Vec::new();
-            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "packages=ui-kit, status=dev-ready"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1"), ("Tool rules", "Optional JSON array from the development guide")].iter().enumerate() {
+            for (i, (title, hint)) in [("Gateway", "Hostname"), ("Resources", "Names or name=alias, separated by commas"), ("Proxy port", "Local CONNECT proxy"), ("Tool rules", "JSON array")].iter().take(if advanced {4} else {3}).enumerate() {
                 let y = 35.0 * i as f64;
                 let caption = label(title, 13.0, true, false, self.mtm());
                 caption.setFrame(rect(0.0, y + 3.0, 102.0, 22.0));
@@ -546,29 +637,41 @@ impl Manager {
                 content.addSubview(&field);
                 fields.push(field);
             }
-            let hint = label("Separate names with commas. Clear all fields for offline only.", 12.0, false, true, self.mtm());
+            let count=serde_json::from_str::<Vec<serde_json::Value>>(&values[3]).map(|r|r.len()).unwrap_or_default();
+            let help=if advanced {"Clear all four fields to return to offline mode.".to_owned()} else {format!("Tool rules · {count}    /    Advanced for editing and executable imports")};
+            let hint = label(&help, 12.0, false, true, self.mtm());
             hint.setFrame(rect(0.0, 142.0, 558.0, 22.0));
             content.addSubview(&hint);
             dialog.setAccessoryView(Some(&content));
             dialog.window().setInitialFirstResponder(Some(&fields[0]));
             dialog.addButtonWithTitle(&ns("Review resources"));
             dialog.addButtonWithTitle(&ns("Cancel"));
-            dialog.addButtonWithTitle(&ns("Import executable…"));
+            dialog.addButtonWithTitle(&ns("Add Direct…"));
+            dialog.addButtonWithTitle(&ns(if advanced {"Basic"} else {"Advanced…"}));
+            if advanced {dialog.addButtonWithTitle(&ns("Import executable…"));}
             let action = dialog.runModal();
-            if !matches!(action,1000|1002) {return false;}
+            if !matches!(action,1000|1002|1003|1004) {return false;}
             for (v, f) in values.iter_mut().zip(fields) {
                 *v = f.stringValue().to_string().trim().to_owned();
             }
+            if action == 1003 {advanced = !advanced; continue;}
             let mut draft = setup.policy.clone();
             let validated = draft.development_resources(&values[0], &values[1], &values[2]).and_then(|_| {
                 if !values[3].is_empty() {
                     let route = draft.outbound.as_mut().ok_or("Tool rules need a gateway and resources.")?;
                     route.tools = serde_json::from_str(&values[3]).map_err(|_| "Check the tool rules JSON array.")?;
+                    for host in route.tools.iter().flat_map(|t|&t.connect) {
+                        if !route.hosts.contains(host){ route.hosts.push(host.clone()); }
+                    }
                 }
                 draft.validate()
             });
             if let Err(e)=validated {self.alert("Check the development resources", &e);continue;}
             if action==1002 {
+                if let Some(data)=self.direct_editor(&draft){values[3]=data;}
+                continue;
+            }
+            if action==1004 {
                 let pins:std::collections::BTreeSet<_>=draft.outbound.iter().flat_map(|r|&r.tools)
                     .flat_map(|t| t.binaries.values()).collect();
                 if pins.is_empty(){self.alert("No pinned executables","Add a guest executable name and SHA-256 under binaries in Tool rules first.");continue;}
@@ -611,8 +714,24 @@ impl Manager {
             ));
         }
         if let Some(route) = &setup.policy.outbound {
-            list.push_str("\nOffline by default. Explicit reads require approval.\n");
+            list.push_str("\nNetwork access · Explicit reads require approval.\n");
             for t in &route.tools {
+                if !t.direct.is_empty() {
+                    let decision=match t.approval {
+                        crate::sandbox::tool::Approval::Automatic=>"Automatic · every matching run",
+                        crate::sandbox::tool::Approval::Ask=>"Confirm each credential before launch",
+                    };
+                    list.push_str(&format!("\nDIRECT · {} · {decision}\nThe command and its children can read and copy real secrets.\n",t.argv.join(" ")));
+                    for d in &t.direct {
+                        if let Some(key)=&d.env {list.push_str(&format!("{} → environment {key}\n",d.resource));}
+                        if let Some(file)=&d.file {
+                            list.push_str(&format!("{} → temporary ~/{file}  {}\n",d.resource,d.path_env.as_deref().unwrap_or("")));
+                            if let Some(text)=&d.template { list.push_str(&format!("Template: {text:?}\n")); }
+                        }
+                    }
+                    for host in &t.connect { list.push_str(&format!("CONNECT {host}:443 · all paths and methods\n")); }
+                    continue;
+                }
                 let mode = match t.approval {
                     crate::sandbox::tool::Approval::Automatic => "Automatic reads · no prompt",
                     crate::sandbox::tool::Approval::Ask => "Ask before the first read of each path",

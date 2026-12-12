@@ -3,63 +3,49 @@ use super::*;
 use personal::profiles::{self, Guidance};
 
 impl Screen<'_> {
-    pub(super) fn option(
-        &mut self,
-        y: f64,
-        title: &str,
-        detail: &str,
-        button: &str,
-        action: Action,
-    ) {
-        self.line(y);
-        self.text(25., y + 15., 560., title, 16., true, false);
-        self.text(25., y + 45., 581., detail, 13., false, true);
-        self.button(622., y + 25., 186., button, action);
+    pub(super) fn starters(&mut self, top: f64) {
+        for (i, (title, detail, action)) in [
+            (
+                "New Browser…",
+                "Separate sign-in and files",
+                Action::Browser,
+            ),
+            ("New Terminal…", "Persistent Linux shell", Action::Terminal),
+            ("New Service Check…", "One enrolled service", Action::Check),
+            (
+                "Browse Profiles…",
+                "Saved configurations",
+                Action::Catalog(0),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = top + i as f64 * 66.;
+            self.line(y);
+            self.button(20., y + 17., 192., title, action);
+            self.text(233., y + 21., 550., detail, 14., false, true);
+        }
     }
 }
 
 impl Manager {
     pub(super) fn new_workspace(&self) {
-        let mut s = Screen::new(
-            self,
-            "New workspace",
-            "Choose a task. You can save the setup as a profile and reuse it later.",
-        );
-        s.button(646., 15., 162., "My Workspaces", Action::List(0));
-        s.option(
-            81.,
-            "Administer a site",
-            "Open Firefox with a separate login and a dedicated Dock shortcut.",
-            "New Browser…",
-            Action::Browser,
-        );
-        s.option(
-            167.,
-            "Use a Linux terminal",
-            "Keep this shell and its files on a separate disk. Connect a vault when needed.",
-            "New Terminal…",
-            Action::Terminal,
-        );
-        s.option(
-            253.,
-            "Run a shared service check",
-            "Ask for one health result. The operator must enroll this workspace separately.",
-            "New Service Check…",
-            Action::Check,
-        );
-        s.option(
-            339.,
-            "Develop a feature with an agent",
-            "Choose Git folders and limits. Approve private package reads when needed.",
-            "Agent Workspaces…",
-            Action::AgentProjects,
-        );
-        s.option(
-            425.,
-            "Reuse a team setup",
-            "Review a profile from a colleague or build one locally without starting a VM.",
-            "Browse Profiles…",
-            Action::Catalog(0),
+        let mut s = Screen::new(self, "New workspace", "");
+        s.button(646., 15., 162., "Workspaces", Action::List(0));
+        s.text(24., 75., 500., "Personal", 16., true, false);
+        s.starters(110.);
+        s.text(24., 399., 500., "Agent", 16., true, false);
+        s.line(433.);
+        s.button(20., 451., 192., "Agent Workspaces…", Action::AgentProjects);
+        s.text(
+            233.,
+            455.,
+            550.,
+            "Isolated project copies and connections",
+            14.,
+            false,
+            true,
         );
         s.commit(None);
     }
@@ -70,9 +56,9 @@ impl Manager {
         let mut s = Screen::new(
             self,
             "Workspace profiles",
-            "Personal setups saved on this Mac. Sharing a profile sends the setup only, without a login or a grant.",
+            "Profiles share settings only. Sign-ins and access stay separate.",
         );
-        s.button(640., 14., 168., "My Workspaces", Action::List(0));
+        s.button(640., 14., 168., "Workspaces", Action::List(0));
         s.primary(19., 81., 146., "Import Profile…", Action::Import);
         s.button(
             174.,
@@ -91,26 +77,16 @@ impl Manager {
         s.button(482., 81., 145., "New Check…", Action::NewProfile("check"));
         s.button(637., 81., 171., "Agent Workspaces…", Action::AgentProjects);
         if rows.is_empty() {
-            s.option(
-                129.,
-                "Create a profile for repeat work",
-                "Describe the task, when to use the workspace and when to stop.",
-                "Browser Profile…",
-                Action::NewProfile("browser"),
-            );
-            s.option(
-                225.,
-                "Have a file from a colleague?",
-                "Review the app, site, resources and version. Saving never starts the workspace.",
-                "Review File…",
-                Action::Import,
-            );
-            s.option(
-                321.,
-                "Already have a personal app?",
-                "Choose Details, then Save to Profiles. The new copy starts with a fresh disk.",
-                "My Workspaces",
-                Action::List(0),
+            s.line(129.);
+            s.text(24., 212., 696., "No saved profiles", 19., true, false);
+            s.text(
+                24.,
+                248.,
+                716.,
+                "Import a profile or save a workspace from Details.",
+                14.,
+                false,
+                true,
             );
         }
         for (i, t) in rows.iter().skip(start).take(PAGE).enumerate() {
@@ -137,15 +113,7 @@ impl Manager {
                         t.site()
                     }
                 });
-            s.text(
-                24.,
-                y + 31.,
-                554.,
-                &format!("{}  ·  {hint}", &pin[..10]),
-                12.,
-                false,
-                true,
-            );
+            s.text(24., y + 31., 554., hint, 12., false, true);
             s.button(
                 585.,
                 y + 14.,
@@ -164,10 +132,7 @@ impl Manager {
             24.,
             511.,
             522.,
-            &format!(
-                "{} saved  ·  For an agent profile, choose Agent Workspaces.",
-                rows.len()
-            ),
+            &format!("{} saved", rows.len()),
             12.,
             false,
             true,
@@ -185,8 +150,8 @@ impl Manager {
         let mut t = match original {
             Some(t) => t.next_revision()?,
             None => match kind {
-                "browser" => Template::browser("Admin Browser", None),
-                "terminal" => Template::terminal("Operations", None),
+                "browser" => Template::browser("Browser", None),
+                "terminal" => Template::terminal("Terminal", None),
                 "check" => Template::terminal("Service Check", Some(("", ""))),
                 _ => return Err("Choose a supported personal profile.".into()),
             },

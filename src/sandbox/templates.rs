@@ -172,7 +172,11 @@ impl Profile {
             route.hosts.clone_from(&self.https_hosts);
             route.bindings.retain(|b| self.https_hosts.contains(&b.destination));
             // A narrower profile can never acquire only part of a command's authority.
-            route.tools.retain(|t| t.routes.values().all(|r| route.bindings.iter().any(|b| &b.name == r)));
+            route.tools.retain(|t| {
+                t.connect.iter().all(|h| self.https_hosts.contains(h)) &&
+                t.routes.values().chain(t.direct.iter().map(|d|&d.resource))
+                    .all(|r| route.bindings.iter().any(|b| &b.name == r))
+            });
         }
         policy.validate()?;
         Ok(policy)

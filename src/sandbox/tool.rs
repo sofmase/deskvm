@@ -16,10 +16,30 @@ pub(crate) enum Approval {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Direct {
+    pub resource: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Tool {
     pub argv: Vec<String>,
     pub approval: Approval,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<Direct>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binaries: BTreeMap<String, String>,
@@ -49,6 +69,89 @@ fn path(s: &str) -> bool {
         })
 }
 
+fn direct_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    (1..=80).contains(&key.len())
+        && key.as_bytes()[0].is_ascii_alphabetic()
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(
+            upper.as_str(),
+            "PATH"
+                | "HOME"
+                | "LANG"
+                | "SHELL"
+                | "ENV"
+                | "BASH_ENV"
+                | "NODE_OPTIONS"
+                | "NODE_EXTRA_CA_CERTS"
+                | "SSL_CERT_FILE"
+                | "CURL_CA_BUNDLE"
+                | "TMPDIR"
+                | "IFS"
+                | "PS4"
+                | "BASHOPTS"
+                | "SHELLOPTS"
+        )
+        && !upper.ends_with("PROXY")
+        && !["PYTHON", "LD_", "DESKVM_", "DYLD_"]
+            .iter()
+            .any(|p| upper.starts_with(p))
+}
+
+fn validate_direct(t: &Tool, route: &Outbound) -> Result<(), String> {
+    if !t.endpoints.is_empty()
+        || !t.routes.is_empty()
+        || !t.json_links.is_empty()
+        || t.direct.len() > 8
+        || t.connect.len() > 16
+    {
+        return Err("Keep Direct separate from mediated reads. Use up to 8 credentials and 16 destination hosts.".into());
+    }
+    let mut hosts = BTreeSet::new();
+    for host in &t.connect {
+        if !super::policy::valid_host(host) || !hosts.insert(host) || !route.hosts.contains(host) {
+            return Err(
+                "Direct needs each named CONNECT destination in the reviewed host list.".into(),
+            );
+        }
+    }
+    let mut names = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    for binding in &t.direct {
+        route.resolve_resource(&binding.resource)?;
+        if !sources.insert(&binding.resource)
+            || binding.env.is_some() == binding.file.is_some()
+            || (binding.env.is_some() && (binding.path_env.is_some() || binding.template.is_some()))
+        {
+            return Err(
+                "Give each Direct source exactly one environment variable or temporary file."
+                    .into(),
+            );
+        }
+        for name in binding.env.iter().chain(&binding.path_env) {
+            if !direct_key(name) || !names.insert(name) {
+                return Err("Choose distinct, safe credential environment variable names.".into());
+            }
+        }
+        if let Some(file) = &binding.file {
+            if !simple(file.strip_prefix('.').unwrap_or(file)) || !files.insert(file) {
+                return Err(
+                    "Choose a distinct filename such as .npmrc inside the temporary home.".into(),
+                );
+            }
+        }
+        if let Some(text) = &binding.template
+            && (text.matches("{{secret}}").count() != 1
+                || text.len() > 4096
+                || text.chars().any(|c| c.is_control() && c != '\n'))
+        {
+            return Err("Use one {{secret}} marker in the temporary file template.".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(route: &Outbound) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut files = BTreeMap::new();
@@ -71,7 +174,12 @@ pub(super) fn validate(route: &Outbound) -> Result<(), String> {
         {
             return Err("Specify a unique exact argument list starting with a tool name.".into());
         }
-        if t.routes.is_empty()
+        if !t.direct.is_empty() {
+            validate_direct(t, route)?;
+        } else if !t.connect.is_empty() {
+            return Err("CONNECT destinations require an explicit Direct rule.".into());
+        }
+        if (t.routes.is_empty() && t.direct.is_empty())
             || t.routes.len() > 32
             || t.routes
                 .iter()
@@ -79,7 +187,7 @@ pub(super) fn validate(route: &Outbound) -> Result<(), String> {
         {
             return Err("Map each exact tool path to an approved resource in this profile.".into());
         }
-        if t.endpoints.is_empty()
+        if (t.endpoints.is_empty() && t.direct.is_empty())
             || t.endpoints.len() > 8
             || t.endpoints.iter().any(|(key, v)| {
                 !(1..=80).contains(&key.len())
@@ -232,6 +340,34 @@ mod tests {
     use super::*;
     use crate::sandbox::WorkspacePolicy;
     use serde_json::json;
+
+    #[test]
+    fn direct_requires_reviewed_sources_and_isolated_targets() {
+        let mut p = WorkspacePolicy::default();
+        p.development_resources("gateway.example.org", "asset=sample", "8080")
+            .unwrap();
+        let mut r = p.outbound.unwrap();
+        let base = json!({"argv":["tool","action"],"direct":[{"resource":"asset","env":"TEST_TOKEN"}],"approval":"ask"});
+        r.tools = vec![serde_json::from_value(base.clone()).unwrap()];
+        assert!(validate(&r).is_ok());
+        for change in [
+            json!({"direct":[{"resource":"other","env":"TEST_TOKEN"}]}),
+            json!({"direct":[{"resource":"asset","env":"PATH"}]}),
+            json!({"direct":[{"resource":"asset","file":"../file"}]}),
+            json!({"direct":[{"resource":"asset","file":".npmrc","env":"TEST_TOKEN"}]}),
+            json!({"direct":[{"resource":"asset","file":".npmrc","template":"missing marker"}]}),
+            json!({"direct":[{"resource":"asset","file":"x","path_env":"HOME"}]}),
+            json!({"connect":["other.example.org"]}),
+            json!({"routes":{"/file":"asset"}}),
+        ] {
+            let mut rule = base.clone();
+            rule.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            r.tools = vec![serde_json::from_value(rule).unwrap()];
+            assert!(validate(&r).is_err(), "accepted {change}");
+        }
+    }
 
     #[test]
     fn validate_exact_tool_grants_and_deny_misconfigured_access() {

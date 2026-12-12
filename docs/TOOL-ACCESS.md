@@ -1,4 +1,6 @@
-# Run an ordinary command with access on first use
+# Mediated reads for a configured tool
+
+Use this mode for a reviewed set of responses. For ordinary dependencies that change over time, see [Direct](DIRECT.md) for per-command delivery via a temporary file or environment variable. Direct gives trusted workload code access to the real value. [Brokered substitution](BROKERED-DESIGN.md) remains a proposal.
 
 Ask your paired agent to install the dependencies and test a feature. It runs `yarn install`. The first private package request reaches an operator service, which uses a credential from the configured source. The agent receives the package. It never needs a separate fetch step or a token in chat.
 
@@ -19,7 +21,7 @@ This is an open source preview for standard, paired Linux workspaces. The starte
 
 1. Prepare a [reviewed project and standard connection](DEVELOPMENT.md). For the example put `package.json` at the project root. Use a writable profile. Provide a staging package named `private-widget` and the exact dependency version. Leave the working copy free of credentials.
 2. Configure the [operator service](../integrations/access/DEVELOPMENT.md) with two fixed reads, `widget-index` for the package JSON and `widget-file` for its tarball. Pin the original bytes for each using SHA-256. Set the actor, expiry, target, credential header, source and record independently. The same record can serve both reads. The service resolves it per upstream read. Only operator-controlled definitions contain record references.
-3. In **Connections → Review files → Resources…**, enter your gateway, proxy port and `index=widget-index, archive=widget-file`. Paste the following array under **Tool rules** after replacing both digest placeholders. Choose **Import executable…** once per tool. Review the names, automatic reads, file hashes, links and destinations. Save the template or grant a new connection. Editing a template does not change earlier connections.
+3. In **Connections → Review files → Resources…**, enter your gateway, proxy port and `index=widget-index, archive=widget-file`. Paste the following array under **Advanced… → Tool rules** after replacing both digest placeholders. Choose **Import executable…** once per tool. Review the names, automatic reads, file hashes, links and destinations. Save the template or grant a new connection. Editing a template does not change earlier connections.
 4. For CLI setup, put the same array in `ceiling.outbound.tools` in [the template example](DEVELOPMENT.md). Set `hosts` and the selected profile's `https_hosts` to the two exact `GATEWAY/deskvm/v1/ALIAS` destinations. In `bindings` map `index` and `archive` to those destinations. Use `workspace template preview`, `save` and `pair`. Narrow profiles drop the entire rule if even one destination is missing.
 
 ```json

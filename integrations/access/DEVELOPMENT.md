@@ -2,6 +2,20 @@
 
 This optional open source reference service runs under the operator's account on a separate machine. A [configured tool](../../docs/TOOL-ACCESS.md) can trigger an exact read during its ordinary work. A developer can also request a fixed resource by name. The service checks the authenticated principal, resolves only the configured records at request time and performs one configured HTTPS GET. The Mac receives the approved result. The service keeps provider authentication material. See the [workspace guide](../../docs/DEVELOPMENT.md) for the developer experience.
 
+## Enable Direct delivery
+
+The default application denies Direct requests. Enable only in a separate trusted deployment where the named principal is entitled to receive the actual credential. Add `deskvm_channel.py` from the packaged access directory (the same source as `guest/personal-vault/channel.py`) alongside the service modules. Install a reviewed Python `cryptography` package with X25519 and AES-GCM support. Use `application(root, allow_direct=True)`. The same configured Keeper and Bitwarden readers or registered `sources` resolve the value.
+
+Follow the private directory, authenticated `REMOTE_USER` and independent TLS requirements below. Preserve the request's `DeskVM-Recipient` public key header through the gateway. Reject duplicate headers. Never use it to authenticate a caller. Have the trusted gateway establish identity independently, strip caller-supplied identity headers and avoid request/response logging. The included loopback proxy and a hostname alone do not authenticate an actor. A deployment requiring a client identity mechanism unsupported by the current host helper needs an authenticated operator integration before use.
+
+Create a separate `team-read.json` in the private root. Use an enrolled record ID and a Unix expiry within 90 days. Zero deliberately denies delivery.
+
+```json
+{"version":3,"mode":"direct","source":"keeper","record":"staging-id","actors":["developer"],"expires_at":0}
+```
+
+The operator supplies a short, nonempty string that fits the encrypted envelope. The command requests it at launch. The service checks the policy, reads the credential, encrypts to the fresh recipient, rechecks expiry and logs an outcome without recording the value. The guest authenticates the envelope context using the gateway alias. Any authorized actor with a key they control can obtain this credential. This flow has no proof of hardware or workspace identity. See the [Direct guide](../../docs/DIRECT.md) and [separate Brokered proposal](../../docs/BROKERED-DESIGN.md).
+
 ## Try a local fixture
 
 ```sh

@@ -49,6 +49,7 @@ def run(lib):
     marker = "synthetic-only-not-a-token"
     service = lib.root / "operator"
     service.mkdir(mode=0o700)
+    direct = lib.args.direct
     for alias, body in files.items():
         policy = service / (alias + ".json")
         policy.write_bytes(dump(dict(version=2, actors=["tester"], expires_at=int(time.time())+900,
@@ -62,6 +63,34 @@ def run(lib):
         return files[config["target"].rsplit("/", 1)[-1]]
 
     app = dev.application(service, sources={"test": lambda _, ref: seen_refs.append(ref) or marker}, get=origin)
+
+    if direct:
+        import deskvm_channel
+        source = {"test": lambda _, ref: seen_refs.append(ref) or marker}
+        record = service / "access.json"
+        record.write_bytes(dump(dict(version=3, mode="direct", actors=["tester"],
+                                     source="test", record="token", expires_at=int(time.time())+900)))
+        record.chmod(0o600)
+        app = dev.application(service, sources=source, allow_direct=True)
+        pub = deskvm_channel.Recipient({"purpose":"deskvm-direct-v1", "alias":"access"}).public
+        for who, public, endpoint in (("other", pub, app), ("tester", "", app), ("tester", "0"*64, app),
+                                      ("tester", pub, dev.application(service, sources=source))):
+            status = []
+            list(endpoint(dict(REMOTE_USER=who, REQUEST_METHOD="GET", PATH_INFO=dev.PREFIX+"access",
+                               HTTP_DESKVM_RECIPIENT=public), lambda code, _: status.append(code)))
+            assert status != ["200 OK"] and not seen_refs
+
+    def origin_request(host, path, headers):
+        if host == HOST:
+            assert path == dev.PREFIX+"access" and "authorization" not in headers
+            status = []
+            body = b"".join(app(dict(REMOTE_USER="tester", REQUEST_METHOD="GET", PATH_INFO=path,
+                                     HTTP_DESKVM_RECIPIENT=headers["deskvm-recipient"]),
+                                 lambda code, _: status.append(code)))
+            assert status == ["200 OK"] and marker.encode() not in body and len(body)==8312
+            return body
+        assert host=="example.org" and headers.get("authorization") == "Bearer "+marker
+        return files[{"/private-widget":"metadata", "/releases/blob.tgz":"blob"}[path]]
 
     def resource(path):
         status = []
@@ -96,6 +125,13 @@ except urllib.error.HTTPError as err:
     raise SystemExit(7)
 raise SystemExit(8)
 """)
+    if direct:
+        (repo / "check.py").write_text("""import os, pathlib
+key = os.environ["TEST_TOKEN"]
+assert key and not (pathlib.Path.home()/".npmrc").exists()
+print(key)
+print(pathlib.Path.home())
+""")
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c",
                  "user.email=fixture@example.invalid", "commit", "-qm", "Example"]):
         subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
@@ -110,7 +146,7 @@ raise SystemExit(8)
         tools[name] = cli("workspace", "template", "import-tool", file, digest)["sha256"]
         if name == "yarn":
             assert cli("api","workspace","template","import-tool",file,digest)["exit_code"] == 0
-    with proxy(lib.root, resource) as (port, pem, requests, _, _):
+    with proxy(lib.root, resource, handler=origin_request if direct else None) as (port, pem, requests, _, _):
         bindings = [dict(name=k, destination=HOST+dev.PREFIX+k) for k in files]
         hosts = [b["destination"] for b in bindings]
         check = ["python3", "check.py"]
@@ -125,6 +161,15 @@ raise SystemExit(8)
             dict(argv=["printenv", "SERVICE"], approval="automatic",
                  endpoints={"SERVICE": "/read"}, routes={"/read": "check"}),
         ]
+        if direct:
+            hosts = [HOST+dev.PREFIX+"access", "example.org"]
+            bindings = [dict(name="registry", destination=hosts[0])]
+            rules = [
+                dict(argv=["yarn","install"], binaries=tools, approval="automatic", connect=["example.org"],
+                     direct=[dict(resource="registry", file=".npmrc", path_env="npm_config_userconfig",
+                                  template="registry=https://example.org/\n//example.org/:_authToken={{secret}}\nalways-auth=true\n")]),
+                dict(argv=check, approval="ask", direct=[dict(resource="registry", env="TEST_TOKEN")]),
+            ]
         route = dict(hosts=hosts, bindings=bindings, tools=rules, proxy=f"127.0.0.1:{port}", trusted_ca=pem)
         recipe = lib.root / "tools.json"
         recipe.write_bytes(dump(dict(name="Development", environment="Debian arm64",
@@ -134,7 +179,11 @@ raise SystemExit(8)
         key = lib.root / "paired.key"
         cli("workspace", "template", "pair", version, "dev", "Developer", "feature", key)
         public = lib.rpc(key, "workspace_profile", project="feature")["policy"]
-        assert public["tools"] == [dict(argv=t["argv"], approval=t["approval"]) for t in rules]
+        expected = [dict(argv=t["argv"], approval=t["approval"]) for t in rules]
+        if direct:
+            for row, rule in zip(expected, rules):
+                row.update(mode="direct", connect=rule.get("connect", []))
+        assert public["tools"] == expected
         s = lib.rpc(key, "acquire", project="feature", request_id="start", conversation="alpha",
                     profile="approved_https", ttl_seconds=360)
         scope = dict(session=s["session"], run=s["run"])
@@ -147,8 +196,9 @@ raise SystemExit(8)
             r = lib.rpc(key, "exec", **scope, operation=op, argv=argv, timeout=30)
             assert marker not in json.dumps(r)
             return r
-        assert command("failed",rules[2]["argv"])["exit_code"]==7
-        assert command("env", rules[3]["argv"])["stdout"].strip() == "http://127.0.0.1:4873/read"
+        if not direct:
+            assert command("failed",rules[2]["argv"])["exit_code"]==7
+            assert command("env", rules[3]["argv"])["stdout"].strip() == "http://127.0.0.1:4873/read"
         assert command("other", ["printenv", "SERVICE", "YARN_REGISTRY"])["exit_code"] != 0
         assert not requests and not seen_refs
         assert not lib.rpc(key, "reconnect", session=scope["session"],run=scope["run"])["workspace"].get("network")
@@ -162,12 +212,46 @@ raise SystemExit(8)
                 assert discovered["policy"]["tools"] == public["tools"]
                 args = dict(lease=scope, operation="install", argv=["yarn","install"], timeout=30)
                 await harness.call("execute_in_workspace", chat="different", denied=True, **args)
-                assert not seen_refs
+                assert seen_refs == (["token"] if direct else [])
                 result = await harness.call("execute_in_workspace", **args)
                 assert marker not in json.dumps(result)
                 return result
+        if direct:
+            with ThreadPoolExecutor(1) as pool:
+                for decision in ("deny", "cancel", "allow"):
+                    job = pool.submit(command, decision, check)
+                    pending = until(current, lambda w: (w.get("network") or {}).get("state")=="requested", seconds=15)
+                    assert not seen_refs
+                    req = pending["network"]["request"]
+                    assert req.startswith("direct-")
+                    if decision == "cancel":
+                        lib.rpc(key, "cancel", **scope, operation=decision)
+                        job.result(timeout=25)
+                        continue
+                    lib.rpc(None,"network_decision",session=s["session"],version=s["version"],request=req,decision=decision)
+                    result=job.result(timeout=25)
+                    assert (result["exit_code"]==0)==(decision=="allow"), result
+            assert seen_refs == ["token"]
+            lines = result["stdout"].strip().splitlines()
+            assert lines[0]=="[redacted]" and lines[1].startswith("/tmp/")
+            assert command("absent", ["test","!","-e",lines[1]])["exit_code"]==0
+            assert command("clean", ["printenv","TEST_TOKEN"])["exit_code"]!=0
+            print("PASS Direct env, deny, cancel, explicit use, literal redaction and cleanup")
         install = asyncio.run(via_mcp())
         print("Yarn outcome", install["exit_code"], "reads", seen_refs)
+        if direct:
+            assert install["exit_code"] == 0, install
+            assert requests[-2:] == ["/private-widget","/releases/blob.tgz"]
+            assert seen_refs == ["token","token"]
+            assert command("install",["yarn","install"])["stdout"]==install["stdout"]
+            assert seen_refs == ["token","token"]
+            assert command("result", ["cat", "node_modules/private-widget/index.js"])["stdout"].strip()=="module.exports = 42"
+            assert command("cleanup", ["sh","-c",'test ! -e .npmrc && test -z "$npm_config_userconfig"'])["exit_code"]==0
+            assert marker not in (service/"reads.jsonl").read_text()
+            assert not (repo/"node_modules").exists()
+            print("PASS Direct Yarn over TLS with temporary .npmrc, no package paths in policy, no second delivery on replay")
+            lib.rpc(None,"end",session=s["session"],version=s["version"])
+            return
         assert install["exit_code"] == 0 and seen_refs == ["metadata", "blob"], install
         assert command("install", ["yarn", "install"])["stdout"] == install["stdout"]
         assert command("use", ["node","-p","require('private-widget')"])["stdout"].strip()=="42"
@@ -215,6 +299,7 @@ raise SystemExit(8)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--direct", action="store_true")
     for arg in ("binary", "template", "node", "yarn"):
         parser.add_argument("--" + arg, type=Path, required=True)
     with tempfile.TemporaryDirectory(prefix="dvm-tools-", dir="/private/tmp") as root:

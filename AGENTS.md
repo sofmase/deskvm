@@ -4,6 +4,9 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 
 ## Rules for agents
 
+**Capture steering before switching tasks.** Read [WORK.md](WORK.md) first.
+Give each new outcome a stable ID, acceptance check, next step and owner there, including requests received mid-task. Keep earlier items open when interrupted. Record a replacement ID for changes of direction. Do not publish sensitive context. Before handoff, update evidence and gaps, run `python3 tools/work_board.py` and report changed IDs, open work and the verified release separately. Never infer acceptance from a commit or a green build. Keep the engineering log below in sync.
+
 > **Standing release authorization for all DeskVM agents (2026-12-12).**
 > The owner authorizes normal pushes of completed, tested DeskVM changes to
 > GitHub `main` and publication of verified DeskVM releases, including the tag,
@@ -106,6 +109,7 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
+- Codex · main · 2026-12-12 · Direct command delivery, explicit guest network policy and Brokered design from abbbf0e. Owns dev.36 including generic workspace navigation and the delivery ledger.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -115,6 +119,8 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
 ### Owner decisions
+- **Workspace UX and tracking** (2026-12-12). Keep the product generic. Move explanations out of default screens, preserve Quick Launch, advanced options and explicit security decisions. Track every change of scope with visible acceptance evidence.
+- **Secrets** (2026-12-12). Implement Direct now. Design the Brokered proxy separately. Environment setup selects the source, when and how to deliver, and whether to ask. Ordinary tool users should never select individual package files.
 - **Ordinary commands** (2026-12-12). “הוא פשוט מריץ yarn install וזה אמור לעבוד”. The environment defines credential source, timing, delivery and approvals. A matching tool should work without a separate resource request from the agent.
 - **Provider-neutral workspace definitions** (2026-12-12). “זה פשוט חלק מהגדרת הסביבה שום דבר לא צריך להיות ספציפי לספק מסויים”. Tools and sign-in are environment choices. Describe access through named resources and policy. Keep vendor code in optional adapters, outside the workspace contract.
 - **Development workspaces** (2026-12-12). An agent should choose a task workspace across repositories. Resolve only credentials needed for the operation, never persist development tokens in macOS tools, and retire the workspace after review. Keep Quick Launch, Mac app shortcuts and advanced VM controls. An on-call engineer's permission to delegate Write is distinct from approval of a change. Keep organization assignment and fleet control for later.
@@ -209,6 +215,9 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- For Direct, test the explicit recipient header, an authenticated operator fixture and a real tool. A successful mediated read alone exercises none of the Direct delivery path. Keep placeholders and proxy substitution out of shipped claims until NET-02.
+- Workspace labels can come from user data. Inspect a fresh empty state and populated state separately. Never rename a saved profile to remove an example from product copy.
 
 - **Ordinary tool commands.** The base Debian image has no Yarn or Node. Verify the extracted ARM64 executable and standalone script separately. The private loopback exists only during a matching job. A lockfile with an external tarball URL will not automatically use a local registry. Test first use, cache reuse, failure and control transitions. Use the Deep Agents interpreter for the network regression check.
 
@@ -504,6 +513,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+
+- `checked locally (2026-12-12)` Track requests through review and release in WORK.md. Simplify the native workspace list, creation, profiles and connection flow. Preserve shortcuts, advanced controls and authority checks.
+
+- `checked locally (2026-12-12)` Direct guest env and file delivery plus the scoped Brokered proxy design.
 
 - `done (2026-12-12)` Run ordinary tool commands with lazy reads, owner-reviewed automatic or per-use access and pinned tool files. Follow up with staging identity, registry and lockfile compatibility.
 - `done (2026-12-12)` Provider-neutral bindings in the paired workspace and self-hosted reader. Environment setup owns CLI sign-in. Validate the chosen connectors and identity layer in staging.

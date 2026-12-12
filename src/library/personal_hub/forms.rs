@@ -71,7 +71,7 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         let Some(v) = form(
             m,
             "New service check",
-            "The alias belongs inside the guest. Use names supplied by the service operator. Creating this terminal grants no access.",
+            "Use the enrolled guest alias. Creation alone grants no access.",
             &[
                 ("Workspace name", "Service Check"),
                 ("Guest SSH alias", ""),
@@ -85,8 +85,8 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         let Some(v) = form(
             m,
             "New dedicated terminal",
-            "Create a Linux terminal with its own disk and Mac shortcut.",
-            &[("Workspace name", "Operations")],
+            "Separate disk and Mac shortcut.",
+            &[("Workspace name", "Terminal")],
         ) else {
             return Ok(());
         };
