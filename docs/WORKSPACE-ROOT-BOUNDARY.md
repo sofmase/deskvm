@@ -19,7 +19,7 @@ All fixture roots were retired. The app rebuild and all 59 Rust tests passed; th
 
 The first network probe used a non-working invented gateway; it was superseded and is not isolation proof. Review also required proxy ingress/error capture before validation, a meaningful sibling positive control, acknowledged UDP and an observation boundary, and cleanup/reporting for setup failures. Controlled missing-LAN, malformed-proxy and missing-template faults verify those reporting paths.
 
-This does not yet establish clipboard behavior, malicious export boundaries, stale input after takeover, browser-specific root behavior, IPv6 or every possible network attachment/configuration. Existing fixtures may provide parts of that evidence, but the completion audit must map them explicitly before closing the full gate. No production escape was discovered by this study.
+The command tests do not cover browser devices or input. The Offline Firefox checks below add evidence for that profile. IPv6, arbitrary modified display traffic and other network configurations remain outside these results.
 
 ## Reproduction
 
@@ -35,3 +35,22 @@ python3 tools/test-workspace-root-boundary.py \
 Repeat with `--prepared` for the prepared Offline path. The test touches only its generated library and local canaries. The network proxy serves test TLS data locally; it does not send origin requests to the internet. The host resolves the approved test hostname as in the normal broker path.
 
 The [test fixture](../tools/test-workspace-root-boundary.py) writes the results to the requested output file. Remaining work stays in [Phase 3 completion](PHASE-3-COMPLETION.md).
+
+## Offline Firefox and owner actions
+
+The [owner fixture](../tools/test_workspace_owner.py) runs a one-shot observer as root during provisioning of its disposable VM. It adds a file link, directory link and ordinary file to a synthetic project. It uses the same packaged app and harness transport as a normal managed workspace.
+
+Two isolated runs on `255b0f5` confirmed that the managed bridge reported `clipboard=none`, with no named virtio console port. Firefox copied and pasted a generated selection locally while the Mac pasteboard change count stayed fixed. The test never retrieved or replaced the Mac clipboard contents. A concurrent change invalidates the observation.
+
+Review rejected the two links. After their removal, only the owner exported the exact single-file patch to a new file. The existing destination and the original Git tree stayed unchanged. Takeover, return and Keep blocked obsolete input, observation and writes. Keeping the VM also rejected harness requests carrying the current version. End retired the VM and released capacity.
+
+Run with the same command and desktop images used above, the matching Firefox runtime and a new output file.
+
+```sh
+python3 -B tools/test_workspace_owner.py --repo . \
+  --binary target/release/deskvm.app/Contents/MacOS/deskvm \
+  --template /absolute/path/to/base.qcow2 \
+  --desktop-template /absolute/path/to/desktop.qcow2 \
+  --browser-pack /absolute/path/to/workspace-browser-v2.tar \
+  --output /absolute/path/to/new-owner-report.json
+```
