@@ -46,6 +46,10 @@ def check(binary, image):
         print("PASS native Connections controls, no owner decision sent", flush=True)
         assert "error" in json.loads(command("api", "workspace", "owner", ok=False))
         api("hardware", "Absent", ok=False)
+        assert api("login").endswith("off")
+        assert api("certs") == ""
+        assert api("workspace", "template", "list") == []
+        print("PASS isolated login, certificate and template discovery", flush=True)
         if image:
             (root / ".cache").mkdir(exist_ok=True)
             subprocess.run(["/bin/cp", "-c", image, root / ".cache/deskvm-debian13-desktop-v2-arm64.qcow2"], check=True)
@@ -59,6 +63,24 @@ def check(binary, image):
             assert api("ports", name, "off")["autoforward"] is False
             assert json.loads(command("ports", name, "on"))["autoforward"] is True
             assert "VM console" in api("logs", name)["logs"]
+            # The packaged network helper selects WARP by default for general-purpose VMs.
+            network = api("network", name)
+            assert network.splitlines()[0] in ("mode=warp", "mode=off"), network
+            assert "state=vm not running" in network, network
+            assert api("display", name, "fast") == "saved"
+            assert api("hardware", name)["display_scale"] == 1
+            assert api("display", name, "sharp") == "saved"
+            assert api("hardware", name)["display_scale"] == 2
+            assert api("audio", name) in ("VirtIO audio", "Waiting for the guest sound session")
+            assert api("snapshots", name) == ""
+            folder = root / "home" / "Example"
+            folder.mkdir()
+            share = api("share", name, str(folder), "--ro")
+            assert share.startswith("shared as /mnt/mac/"), share
+            assert api("unshare", name, share.rsplit("/", 1)[1]) == "ok"
+            assert "cloned" in api("clone", name, "TestCopy")
+            assert "TestCopy" in api("list")
+            print("PASS display settings, audio/network state, snapshots, read-only folder and disk clone", flush=True)
             assert "firefox" in api("mac-options", name)
             api("mac-options", "Absent", ok=False)
             api("mac-idle", name, "invalid", ok=False)
