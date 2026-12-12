@@ -120,6 +120,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
 ### Owner decisions
+- **Start with the person** (2026-12-12). “תחשוב על ה user journeys מעיניים של משתמש אנושי”. Explain what the person can do, what changes and where they resume across the product.
 - **Workspace UX and tracking** (2026-12-12). Keep the product generic. Move explanations out of default screens, preserve Quick Launch, advanced options and explicit security decisions. Track every change of scope with visible acceptance evidence.
 - **Secrets** (2026-12-12). Implement Direct now. Design the Brokered proxy separately. Environment setup selects the source, when and how to deliver, and whether to ask. Ordinary tool users should never select individual package files.
 - **Ordinary commands** (2026-12-12). “הוא פשוט מריץ yarn install וזה אמור לעבוד”. The environment defines credential source, timing, delivery and approvals. A matching tool should work without a separate resource request from the agent.
@@ -216,6 +217,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- Keep the project review alert's Cancel and Grant access responses distinct from inline controls. Use separate response codes from 1002 for auxiliary actions, and only route a sender belonging to the current modal. Exercise cancel, selection and changes to files before accepting an access UI change.
 
 - Use shared status probes for the local vault activation. An exclusive probe could look like an active owner to another reader. Check the live owner and the file identity as well. Run concurrent reads after closing the owner.
 - Brokered authenticates one supported GET at a time. Test a metadata lookup and a tarball read. A lockfile pinned to the original URL may skip the configured registry. Never silently downgrade to Direct.
@@ -519,6 +522,7 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
+- `done (2026-12-12)` Task-first Library, access and agent journeys.
 - `done (2026-12-12)` Local Brokered reads, owner history, setup reuse and vault status checks (NET-02/03, AUD-01, SET-01 and OPS-05). No hosted service.
 
 - `done (2026-12-12)` OPS-02, OPS-03, OPS-04, DIR-04, DIR-06, DIR-07 and MAINT-01. Local Direct for one lease and network module refresh. Physical, staging and live overlay verification remain open.
@@ -807,6 +811,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12 · fb37a52 · dev.41 candidate**. UX-08/09. The Library starts with browser, terminal or coding tasks. Returning users see one list, explicit review, project pairing, app and task vault paths, and separate setup management. Quick Launch, VM settings and owner decisions remain available. Updated docs, capability routes, skill, plugin mirror and mod wording. CLI, MCP and owner permissions are unchanged.
+  - Local evidence includes 123 release Rust tests, both plugin hosts, installer repeat checks, interface inventory, native project review and isolated AppKit navigation. Private test windows covered 920 × 560 and 1120 × 720, keyboard switching, invalid site retry, cancellation and the vault route with synthetic data. No owner VM or account used.
+  - See WORK.md for the release receipt and remaining human walkthroughs, live vault checks and organizational work.
 
 - **2026-12-12 · a5f977e · dev.40 candidate**. NET-02/03, AUD-01, SET-01 and OPS-05. Added a per-command placeholder endpoint, per-read approval and TLS authentication inside the vault VM. Owners can review activity and draft, export and compare setup versions. Updated the native screens, CLI, owner API, scoped paired guidance, skills, Claude mod, Codex hook and docs. Agent access stays on profile and ordinary execution. No owner authority added to MCP.
   - Verified build and signature, 122 release Rust tests including concurrent receipt probes, Go checks, 51 interface rows, both plugin hosts, issuer, broker, vault, service and board tests. Isolated native pairing and two-VM synthetic integration verified dynamic Yarn metadata and archive, three header methods, refusal, transfer, history, reconnect boundaries, portable settings and stale pins. No production targets. A transient stale activation assertion prompted the lock change. Four consecutive suites passed afterward.
