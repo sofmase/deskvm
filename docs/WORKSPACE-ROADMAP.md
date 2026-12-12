@@ -1,0 +1,69 @@
+# DeskVM workspace roadmap
+
+**One Mac, two browsers.** Open GitLab Owner from the Dock. Use the ordinary GitLab website inside a dedicated Linux VM. Switch back to your everyday browser with Command-Tab. The first workflow needs no GitLab integration, colleague, agent, vault or cloud account.
+
+A workspace is the foundation. A template describes how to create it. A grant lets someone use one particular record through a controlled operation. Teams can adopt these pieces independently.
+
+## The delivery order
+
+| Step | User outcome | Open source scope | Next evidence |
+|---|---|---|---|
+| 1 · Personal apps | I recognize my admin window and know where my files go. | Dedicated browser, local disk, Dock shortcut and visible label. | Compare with a browser profile on two Mac teams. |
+| 2 · Templates | Ten colleagues start with the same setup and sign in separately. | Reviewed JSON, terminal and browser presets, image pin and fresh VM creation. | Roll out a revised definition and measure manual work. |
+| 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Customer-run check service, conditional approval, policy changes and audit export. | Verify one staging vault and an independent approval device. |
+| 4 · Organization | A platform lead can see who still uses an outdated setup. | Future optional management service. No cloud work in this release. | Validate a recurring problem and a paid pilot. |
+
+The first three steps have local preview implementations. The remaining work below separates usability, integration and production assurance. These are product milestones, independent of the agent sandbox phases in the repository.
+
+## 1 · Personal apps
+
+**Try it.** Choose **Quick Launch → New Dedicated Browser…**. Name it **GitLab Owner**, leave the site empty for the walkthrough and choose **Create & Open**. Pin the shortcut if useful. Open it twice, switch windows and locate a test download. The browser, files and sign-in state belong to the guest. See the [personal workspace guide](PERSONAL-WORKSPACES.md).
+
+**Technical design.** Reuse Mac Apps, the Debian image and the existing per-machine launcher. Store a versioned personal definition with the VM. Exclude dedicated workspaces from implicit Quick Launch selection. Omit the SPICE clipboard and Mac folder devices, filter Apps clipboard traffic in both directions and leave automatic port forwarding off. Block the usual clone, full export and snapshot paths. A personal workspace remains persistent. Closing its window does not revoke a web session.
+
+**Tradeoff.** A [browser profile](https://support.mozilla.org/en-US/kb/profile-management) already separates browsing state. The VM also separates execution, the guest filesystem and installed tools. The Mac still owns the disk, administration, display and input. Keep a required dedicated device. [GitLab roles](https://docs.gitlab.com/user/permissions/) follow the identity and inherited membership. A second window cannot downgrade a privileged account.
+
+**Pilot gate.** Platform engineering and security should compare DeskVM with a browser profile and the existing approved workflow. Use two teams of five, alternate order and include cold setup, warm return, incorrect-window use and misplaced downloads. Stop on any unexplained boundary crossing. Seek three voluntary users per team on at least three separate days in week two. These are proposed criteria. No customer results are claimed.
+
+## 2 · Templates
+
+**Try it.** Save the setup from **Mac Apps → Save Workspace Template…** and open it under **Use Workspace Template…**. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation.
+
+**Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
+
+**Update path.** Generate a new revision, review the changes and provision alongside the existing workspace. Verify the new environment before retiring the old one. The template never carries forward an authenticated session. Test a second machine, repeated labels, a changed digest, a missing image and recovery after an interrupted launch. Add signed distribution and versioned tool packages only after testing who will maintain them.
+
+**Pilot gate.** Have a second team import a setup without editing code. Record time to first usable window, support requests, stale versions and exceptions. If a shared file and existing endpoint tools solve the rollout problem, keep that workflow.
+
+## 3 · Shared access
+
+**Try it.** A vault owner shares a workspace for a particular monitoring record. A colleague checks service health directly. The colleague’s separately enrolled agent needs the owner’s approval for each check. Run the [offline demo and setup guide](../integrations/access/README.md).
+
+**Technical design.** Bind the share, target, exact record, revision, template digest, named owner, principal and lifetime on a customer-controlled service. An SSH forced command identifies the caller. A durable single-use claim precedes dispatch. The service checks expiry, revocation and the record value again. It performs one fixed read and returns a bounded result. Policy replacement invalidates outstanding requests. A crash can leave an uncertain outcome. Inspect the service before trying a fresh request.
+
+**Limits.** A digest identifies a definition. It does not attest to the running machine. The operator assigns delegation. Per-use approval covers this service only. The local audit journal cannot reconstruct activity in an unrestricted CLI or browser. Keeper and Bitwarden adapters require independent staging verification. Keep write actions in approved pipelines.
+
+**Pilot gate.** Security should verify distinct requester and approver devices, credential enrollment, service egress, rotation, audit reconciliation, clock behavior and recovery. Test simultaneous use, denial, expiry and revocation. Require zero unauthorized outcomes or secret values in exported evidence. Use an independent review before real credentials or production access.
+
+## 4 · Optional management
+
+A platform lead responsible for 100 browsers needs to distribute updates, identify outdated versions and resolve exceptions. Measure staff hours, missed updates and time to remove access. Seek a paid pilot for that work before building a hosted service. Keep authorization, record use and secrets under customer control.
+
+Potential extensions include group assignment through an identity provider such as Okta, signed update distribution, remote approval routing, network policy checks and filtered audit forwarding to systems such as Microsoft Sentinel. Each requires its own compatibility test. No vendor integration is implied by this list.
+
+## Use cases by decision
+
+| Who | First useful workspace | Boundary or next decision |
+|---|---|---|
+| GitLab or GitHub administrator | Dedicated browser for a named admin identity | Identity and device policy remain external. |
+| DevOps engineer | Linux terminal for approved CLI tools | Prefer short-lived read roles. The cloud provider sets their scope. |
+| Engineer serving several clients | One VM per client from a common definition | Independently verify routing and sign-in for each client. |
+| Developer reviewing dependencies | A disposable project with limited files and no unrelated credentials | Keep untrusted builds outside administration workspaces. |
+| Developer working with an agent | A retained project with deliberate browser handoff | A separate agent workflow. Keep personal sessions out of it. |
+| Owner of a vault record | One shared service check with a named approver | Choose direct or conditional access separately for each person or agent. |
+| On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
+| Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |
+
+## Release checks
+
+Run `cargo test --release --locked`, `go test ./...` in `net`, and `python3 -m unittest discover -s integrations/access`. Build with `./build.sh`. Run `python3 tools/test-personal-workspaces.py target/release/deskvm.app/Contents/MacOS/deskvm` and supply `--image PATH` for the stopped-VM checks. Use a fresh isolated root and free ports for every live trial. Verify a visible browser window, clipboard settings, absence of the Mac folder device, reuse of the correct shortcut and a complete synthetic approval cycle. Never use company credentials for a demo.

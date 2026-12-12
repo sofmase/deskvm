@@ -3,6 +3,10 @@
 deskvm is a native macOS app (Rust + Apple Virtualization.framework) for Linux desktop VMs.
 It takes from the open-source tools, and tries to make each feature one click instead of a config file.
 
+## Personal workspaces and shared access
+
+The [workspace roadmap](docs/WORKSPACE-ROADMAP.md) starts with one dedicated browser on the Dock. It then covers reusable setup files and a self-hosted service that can approve a specific use of a vault record. All three work without a DeskVM account. Managed distribution is a later decision.
+
 ## What the others do, and what we take
 
 | Feature | Lima | UTM | Tart | OrbStack | deskvm |

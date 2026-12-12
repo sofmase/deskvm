@@ -41,6 +41,10 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
         &ns("Add to Applications & Spotlight"),
         mtm,
     ));
+    if Config::load(vm).is_ok_and(|c| c.personal.is_some()) {
+        owner.item(&menu, "Save Workspace Template…", Some(Action::SaveTemplate(vm.into())));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     let choices = options(vm);
     if choices.is_empty() {
         owner.item(
@@ -141,7 +145,7 @@ pub(crate) fn failed(vm: &str, msg: &str) {
     }
 }
 
-fn open(m: &Manager, key: &str) -> Result<(), String> {
+pub(super) fn open(m: &Manager, key: &str) -> Result<(), String> {
     let link = bundle::lookup(key).ok_or("This shortcut is no longer registered. Add it again in DeskVM.")?;
     let mut vms = list_vms()
         .into_iter()
@@ -254,7 +258,7 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
             }
             if matches!(app, debian::App::Firefox | debian::App::Dolphin) {
                 // A running, already provisioned desktop can be usable without SSH.
-                let reply = super::super::launch(vm, &p.app.command);
+                let reply = super::super::launch(vm, &personal::launch_command(vm, &p.app.id, &p.app.command));
                 if !reply.starts_with("launched") {
                     return Err(reply);
                 }
@@ -266,7 +270,7 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
         m.open_quick_app(app, false, Some(vm))?;
     } else {
         let cmd = current.as_ref().map_or(&p.app.command, |a| &a.command);
-        let result = super::super::launch(vm, cmd);
+        let result = super::super::launch(vm, &personal::launch_command(vm, &p.app.id, cmd));
         if !result.starts_with("launched") {
             return Err(result);
         }

@@ -23,6 +23,9 @@ echo "built: $(pwd)/target/release/deskvm"
 APP=target/release/deskvm.app.new
 rm -rf target/release/deskvm.app.new
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp -R skills "$APP/Contents/Resources/skills"
+mkdir -p "$APP/Contents/Resources/integrations/access"
+cp integrations/access/deskvm_access.py "$APP/Contents/Resources/integrations/access/"
 cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
 [ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

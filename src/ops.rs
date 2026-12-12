@@ -1008,6 +1008,7 @@ pub(crate) fn list_snapshots(cfg: &Config) -> Vec<Snapshot> {
 const SNAPSHOT_FILES: [&str; 3] = ["disk", "efi-vars", "vm.conf"];
 
 pub(crate) fn take_snapshot(cfg: &Config, label: &str) -> Result<(), String> {
+    if cfg.personal.is_some() { return Err("Personal workspaces keep sign-ins on their own disk. Use deskvm personal export to share only the setup.".into()); }
     let created = now_secs();
     let id = format!("{created}");
     let dir = snapshots_dir(cfg).join(&id);
@@ -1024,6 +1025,7 @@ pub(crate) fn take_snapshot(cfg: &Config, label: &str) -> Result<(), String> {
 
 /// Put the VM back to a snapshot. The current state is snapshotted first, so this can be undone.
 pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
+    if cfg.personal.is_some() { return Err("Personal workspaces keep sign-ins on their own disk. Use deskvm personal export to share only the setup.".into()); }
     let dir = snapshots_dir(cfg).join(id);
     if !dir.join("disk").exists() {
         return Err("that snapshot is gone".into());
@@ -1074,6 +1076,7 @@ fn copy_chrome_keyring(src: &Path, dest: &Path) -> Result<(), String> {
 
 /// A new VM from a stopped one: same disk (APFS clone), new MAC, SSH port, machine id and hostname.
 pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
+    if src.personal.is_some() { return Err("Personal workspaces keep sign-ins on their own disk. Use deskvm personal export to share only the setup.".into()); }
     if !valid_name(new_name) {
         return Err("use letters, digits, - or _ for the name".into());
     }
@@ -1160,6 +1163,7 @@ pub(crate) fn ensure_guest_mount(cfg: &Config) -> Result<(), String> {
 /// SSH key, Chrome keyring key and settings. Private-network keys and state stay behind (sign in again after
 /// import); snapshots and logs are not included.
 pub(crate) fn export_vm(cfg: &Config, dest: &Path) -> Result<(), String> {
+    if cfg.personal.is_some() { return Err("Personal workspaces keep sign-ins on their own disk. Use deskvm personal export to share only the setup.".into()); }
     if crate::suspend_file_exists(&cfg.name) {
         return Err(format!("{} is suspended: resume it and shut it down first", cfg.name));
     }

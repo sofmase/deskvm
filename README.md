@@ -21,6 +21,14 @@ one click instead of a config file.
 - **Suspend and resume**: quitting saves running VMs' memory; the next start resumes.
 - Disk caching is Cached + Fsync, as in Lima: the default corrupts ext4 on Apple silicon.
 
+## One Mac, two browsers
+
+Choose **Quick Launch → New Dedicated Browser…**, name it **GitLab Owner** and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
+
+Use [personal workspaces](docs/PERSONAL-WORKSPACES.md) to create a browser or terminal, save a versioned setup and let each colleague sign in independently. For limited access to a specific monitoring record, try the optional [self-hosted check service](integrations/access/README.md) with synthetic data. Run `deskvm skill show` for the bundled agent instructions.
+
+See the [workspace roadmap](docs/WORKSPACE-ROADMAP.md) for design decisions, current limits and pilot criteria.
+
 ## Install on macOS
 
 Download `deskvm-<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/sofmase/deskvm/releases),

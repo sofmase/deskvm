@@ -10,6 +10,7 @@ pub(crate) const CHROME_KEYRING_FILE: &str = "guest/chrome-keyring";
 pub(crate) const IMAGE: &str = "deskvm-debian13-desktop-v2-arm64.qcow2";
 /// Where the image is published; Quick Launch downloads it the first time it is needed.
 pub(crate) const IMAGE_URL: &str = "https://github.com/sofmase/deskvm/releases/download/debian-template-4/deskvm-debian13-desktop-v2-arm64.qcow2";
+pub(crate) fn desktop_image_sha256() -> &'static str { IMAGE_SHA256 }
 pub(crate) const IMAGE_SHA256: &str = "2e2758ad55d98004c1afa05fd4fcd56676d689bbe1236f7277e9e0b6bcd7da0b";
 const IMAGE_SIZE: u64 = 895_942_656;
 // The base and standalone KWin session are lighter than the optional full Plasma desktop.

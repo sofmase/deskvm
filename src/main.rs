@@ -11,6 +11,9 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod personal;
+mod personal_access;
+mod personal_skill;
 mod audio;
 mod certs;
 mod cli;
@@ -130,6 +133,7 @@ struct Config {
     mac_audio: bool,
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
     autostart: bool,
+    personal: Option<personal::Template>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -171,7 +175,15 @@ impl Config {
         let get = |k: &str, d: &str| kv.get(k).cloned().unwrap_or_else(|| d.to_string());
         let disk_len = std::fs::metadata(dir.join("disk")).map(|m| m.len()).unwrap_or(0);
         let display_scale = if get("display_scale", "2") == "1" { 1 } else { 2 };
+        let personal = kv.get("personal_v1").map(|s| personal::Template::parse(s)).transpose()?;
+        if dir.join(".personal-v1").try_exists().map_err(|e| e.to_string())? != personal.is_some() {
+            return Err("Incomplete personal workspace settings. Recreate it from the reviewed template.".into());
+        }
+        if personal.is_some() && (!get("shares", "").is_empty() || get("autoforward", "1") != "0" || get("distro", "") != "debian") {
+            return Err("Personal workspaces require Debian, no shared folders and no automatic port forwarding.".into());
+        }
         Ok(Config {
+            personal,
             name: name.to_string(),
             cpus: get("cpus", "4").parse().unwrap_or(4),
             memory_gib: get("memory_gib", "8").parse().unwrap_or(8),
@@ -208,12 +220,15 @@ impl Config {
     }
 
     fn save(&self) -> std::io::Result<()> {
+        if self.personal.is_some() && (self.autoforward || !self.shares.is_empty()) {
+            return Err(std::io::Error::other("Mac folders and automatic port forwarding are off for personal workspaces."));
+        }
         let shares: Vec<String> = self
             .shares
             .iter()
             .map(|s| format!("{}|{}|{}", s.name, if s.read_only { "ro" } else { "rw" }, s.path.display()))
             .collect();
-        let text = format!(
+        let mut text = format!(
             "# deskvm settings for {name}\ncpus={cpus}\nmemory_gib={mem}\nmac={mac}\nip={ip}\nnetwork={net}\nssh_port={port}\nwidth={w}\nheight={h}\nssh_user={user}\ndesktop={desktop}\ndistro={distro}\nautoforward={af}\nshares={shares}\npending_hostname={ph}\nfullscreen={fs}\ndisplay_scale={ds}\noverlay={ov}\noverlay_url={ou}\noverlay_paused={op}\ngames={gm}\nmac_audio={ma}\nautostart={au}\n",
             name = self.name,
             cpus = self.cpus,
@@ -239,6 +254,9 @@ impl Config {
             ma = if self.mac_audio { 1 } else { 0 },
             au = if self.autostart { 1 } else { 0 },
         );
+        if let Some(t) = &self.personal {
+            text.push_str(&format!("personal_v1={}\n", t.json()));
+        }
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, self.dir.join("vm.conf"))
@@ -773,6 +791,10 @@ fn guest_password_hash_uses_linux_compatible_salt() {
 }
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
+    create_with_template(name, cpus, memory_gib, disk_gib, desktop, distro, None)
+}
+
+fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str, template: Option<&personal::Template>) -> Result<(), String> {
     let is_omarchy = distro.eq_ignore_ascii_case("omarchy");
     let distro = if is_omarchy {
         "omarchy"
@@ -812,6 +834,11 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             omarchy::create(&disk, disk_gib, |message| set_progress(name, message))?;
         } else if distro == "debian" {
             let img = base_image(name, distro)?;
+            if let Some(t) = template {
+                set_progress(name, "verifying the workspace image");
+                t.verify_image(&img)?;
+                std::fs::write(dir.join(".personal-v1"), b"1\n").map_err(|e| e.to_string())?;
+            }
             set_progress(name, "preparing the template disk");
             let cache = vms_root().join(".cache/template-disks-v1");
             template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
@@ -838,19 +865,22 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
             ssh_user: if is_omarchy { "deskvm".into() } else { std::env::var("USER").unwrap_or_else(|_| "user".into()) },
             desktop: desktop.to_string(),
             distro: distro.to_string(),
-            autoforward: true,
+            personal: template.cloned(),
+            autoforward: template.is_none(),
             shares: Vec::new(),
             pending_hostname: String::new(),
             fullscreen: false,
             display_scale: 2,
-            overlay: if bundled_network { "warp".into() } else { String::new() },
+            overlay: if bundled_network && template.is_none() { "warp".into() } else { String::new() },
             overlay_url: String::new(),
             overlay_paused: false,
-            games: !is_omarchy,
-            mac_audio: !is_omarchy,
+            games: !is_omarchy && template.is_none(),
+            mac_audio: !is_omarchy && template.is_none(),
             autostart: false,
         };
-        cfg.save().map_err(|e| e.to_string())?;
+        if template.is_none() {
+            cfg.save().map_err(|e| e.to_string())?;
+        }
 
         set_progress(name, "writing first-boot settings");
         run(Command::new("ssh-keygen")
@@ -885,6 +915,10 @@ fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &
                 VZEFIVariableStoreInitializationOptions::empty(),
             )
             .map_err(|e| e.localizedDescription().to_string())?;
+        }
+        // Publish a personal VM to the Library only after its identity and seed are ready.
+        if template.is_some() {
+            cfg.save().map_err(|e| e.to_string())?;
         }
         Ok(())
     })();
@@ -1003,15 +1037,17 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         serial.setAttachment(Some(&log));
         let serial_ref: &VZSerialPortConfiguration = &serial;
         conf.setSerialPorts(&NSArray::from_slice(&[serial_ref]));
-        let console = VZVirtioConsoleDeviceConfiguration::new();
-        let port = VZVirtioConsolePortConfiguration::new();
-        port.setName(Some(&VZSpiceAgentPortAttachment::spiceAgentPortName()));
-        let spice = VZSpiceAgentPortAttachment::new();
-        spice.setSharesClipboard(true);
-        port.setAttachment(Some(&spice));
-        console.ports().setObject_atIndexedSubscript(Some(&port), 0);
-        let console_ref: &VZConsoleDeviceConfiguration = &console;
-        conf.setConsoleDevices(&NSArray::from_slice(&[console_ref]));
+        if cfg.personal.is_none() {
+            let console = VZVirtioConsoleDeviceConfiguration::new();
+            let port = VZVirtioConsolePortConfiguration::new();
+            port.setName(Some(&VZSpiceAgentPortAttachment::spiceAgentPortName()));
+            let spice = VZSpiceAgentPortAttachment::new();
+            spice.setSharesClipboard(true);
+            port.setAttachment(Some(&spice));
+            console.ports().setObject_atIndexedSubscript(Some(&port), 0);
+            let console_ref: &VZConsoleDeviceConfiguration = &console;
+            conf.setConsoleDevices(&NSArray::from_slice(&[console_ref]));
+        }
 
         // vsock, for seamless guest apps (src/apps.rs).
         let vsock = VZVirtioSocketDeviceConfiguration::new();
@@ -1032,13 +1068,15 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
                 shares.push(Retained::into_super(fs));
             }
         }
-        // Mac folders: one device, tag "deskvm", each folder a subdirectory of /mnt/mac.
-        let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(
-            VZVirtioFileSystemDeviceConfiguration::alloc(),
-            &ns("deskvm"),
-        );
-        fs.setShare(Some(&mac_folders_share(&cfg.shares)));
-        shares.push(Retained::into_super(fs));
+        if cfg.personal.is_none() {
+            // Mac folders: one device, tag "deskvm", each folder a subdirectory of /mnt/mac.
+            let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+                VZVirtioFileSystemDeviceConfiguration::alloc(),
+                &ns("deskvm"),
+            );
+            fs.setShare(Some(&mac_folders_share(&cfg.shares)));
+            shares.push(Retained::into_super(fs));
+        }
         // Settings for the guest to apply at boot, before the desktop starts (tag "deskvm-meta").
         let meta_dir = write_guest_settings(cfg)?;
         let meta = VZVirtioFileSystemDeviceConfiguration::initWithTag(
@@ -2339,6 +2377,14 @@ fn main() {
     }
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
+        "skill" => match personal_skill::run(&args[1..]) {
+            Ok(text) => println!("{text}"),
+            Err(e) => { eprintln!("deskvm skill: {e}"); exit(1); }
+        },
+        "personal" => match personal::cli(&args[1..]) {
+            Ok(text) => println!("{text}"),
+            Err(e) => { eprintln!("deskvm personal: {e}"); exit(1); }
+        },
         "gui" => run_gui(args.windows(2).find(|w| w[0] == "--start").map(|w| w[1].clone()), None),
         "install-cli" => match cli::install() {
             Ok(message) => println!("{message}"),
@@ -2596,7 +2642,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | install-cli | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | personal help | skill show | install-cli | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

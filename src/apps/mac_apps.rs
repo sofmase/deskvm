@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 mod bundle;
 mod launch;
 mod presenter;
+mod personal_ui;
+pub(crate) use personal_ui::{open_personal, personal_dialog, save_personal, save_template_dialog, reopen, personal_label, creating, preparing, skip_open, menu_command};
 use bundle::Identity;
 pub(crate) use bundle::catalog;
 pub(crate) use launch::{add, cancel, control, failed, focus_command, idle_toggle, menu, tick};
