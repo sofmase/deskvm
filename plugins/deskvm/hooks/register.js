@@ -1,4 +1,4 @@
-import { handoff, payload, profileNotice } from '../handoff.mjs'
+import { developmentNotice, handoff, payload, profileNotice } from '../handoff.mjs'
 
 // Session-local observations only. Never persist a question, answer, key or lease.
 export function register(on) {
@@ -15,11 +15,11 @@ export function register(on) {
     return next(e)
   })
 
-  on('tool.call', { tool: /^mcp__(?:plugin_deskvm_)?deskvm__(workspace_profile|run_in_vm|ask_workspace_human|workspace_decision|workspace_status)$/ }, async ($, e, next) => {
+  on('tool.call', { tool: /^mcp__(?:plugin_deskvm_)?deskvm__(acquire_workspace|workspace_profile|run_in_vm|ask_workspace_human|workspace_decision|workspace_status)$/ }, async ($, e, next) => {
     const reply = await next(e)
     const tool = e.tool.replace('mcp__plugin_deskvm_deskvm__', 'mcp__deskvm__')
-    if (tool === 'mcp__deskvm__workspace_profile') {
-      const notice = profileNotice(reply)
+    if (tool === 'mcp__deskvm__workspace_profile' || tool === 'mcp__deskvm__acquire_workspace') {
+      const notice = tool.endsWith('__workspace_profile') ? profileNotice(reply) : developmentNotice(e, reply)
       if (notice) $.ui.log(notice.message + '. ' + notice.hint)
       return reply
     }

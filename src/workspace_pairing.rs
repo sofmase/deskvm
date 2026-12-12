@@ -4,6 +4,8 @@ struct PairingSetup {
     label: String,
     project: String,
     repository: PathBuf,
+    #[serde(default)]
+    repositories: Vec<PathBuf>,
     revision: String,
     selection: Option<(String, String)>,
     policy: crate::sandbox::WorkspacePolicy,
@@ -28,6 +30,7 @@ impl Default for PairingSetup {
             label: "Local harness".into(),
             project: "My project".into(),
             repository: PathBuf::new(),
+            repositories: vec![],
             revision: "WORKTREE".into(),
             selection: None,
             policy: crate::sandbox::WorkspacePolicy {
@@ -142,7 +145,7 @@ impl Manager {
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns("Connect a local harness"));
-            dialog.setInformativeText(&ns("Choose a Git project and limits for its VM copies. You will review the included files before granting access."));
+            dialog.setInformativeText(&ns("Choose one or several Git folders. Multiple folders use their latest commits. Review files and limits before granting access."));
             dialog.addButtonWithTitle(&ns("Review files"));
             dialog.addButtonWithTitle(&ns("Cancel"));
             dialog.addButtonWithTitle(&ns("Choose folder…"));
@@ -184,6 +187,11 @@ impl Manager {
                 2003,
                 64.0,
             );
+            let multiple = !draft.repositories.is_empty();
+            if multiple {
+                repository.setEditable(false);
+                repository.setStringValue(&ns(&format!("{} Git folders · Choose folder… to change selection", draft.repositories.len())));
+            }
             let source = choice(
                 "Starting files",
                 &["Saved tracked files", "Latest commit (HEAD)"],
@@ -191,6 +199,7 @@ impl Manager {
                 2004,
                 96.0,
             );
+            if multiple { source.setEnabled(false); }
             let access = choice(
                 "File access",
                 &["Writable copy", "Read-only files"],
@@ -279,7 +288,8 @@ impl Manager {
             draft = PairingSetup {
                 label: client.stringValue().to_string().trim().into(),
                 project: project.stringValue().to_string().trim().into(),
-                repository: PathBuf::from(repository.stringValue().to_string().trim()),
+                repository: if multiple { draft.repository.clone() } else { PathBuf::from(repository.stringValue().to_string().trim()) },
+                repositories: draft.repositories,
                 selection: None,
                 revision: if source.indexOfSelectedItem() == 0 {
                     "WORKTREE"
@@ -301,15 +311,17 @@ impl Manager {
                 },
             };
             if answer == 1002 {
-                let panel = NSOpenPanel::openPanel(self.mtm());
-                panel.setCanChooseFiles(false);
-                panel.setCanChooseDirectories(true);
-                panel.setAllowsMultipleSelection(false);
-                panel.setMessage(Some(&ns("Choose the Git repository to copy into the VM")));
-                if panel.runModal() == NSModalResponseOK {
-                    if let Some(path) = panel.URL().and_then(|u| u.path()) {
-                        draft.repository = PathBuf::from(path.to_string());
+                match crate::sandbox::projects::bundle::choose(self.mtm()) {
+                    Ok(paths) => {
+                        draft.repository = paths[0].clone();
+                        draft.repositories.clear();
+                        if paths.len() > 1 {
+                            draft.revision = "HEAD".into();
+                            draft.repositories = paths;
+                        }
                     }
+                    Err(e) if !e.contains("canceled") => self.alert("Choose Git folders", &e),
+                    _ => (),
                 }
                 continue;
             }
@@ -369,6 +381,10 @@ impl Manager {
                         setup.policy = policy;
                         review
                     })
+                }
+                None if !setup.repositories.is_empty() => {
+                    crate::sandbox::projects::bundle::preview(&setup.repositories).and_then(|(packed, review)|
+                        crate::sandbox::templates::preview_with_policy(&setup.project, &setup.policy, packed, review))
                 }
                 None => crate::sandbox::templates::project_preview(
                     &setup.project,
@@ -498,6 +514,52 @@ impl Manager {
         }
     }
 
+    fn edit_resources(&self, setup: &mut PairingSetup) -> bool {
+        let mut values = [String::new(), String::new(), String::new()];
+        if let Some(route) = &setup.policy.outbound {
+            values[0] = route.hosts[0].split('/').next().unwrap_or("").to_owned();
+            values[1] = route.hosts.iter().map(|entry| entry.rsplit('/').next().unwrap_or(""))
+                .collect::<Vec<_>>().join(", ");
+            values[2] = route.proxy.port().to_string();
+        }
+        loop {
+            let dialog = NSAlert::new(self.mtm());
+            dialog.setMessageText(&ns("Development resources"));
+            dialog.setInformativeText(&ns("Use your operator’s authenticated gateway. Enter resource names only. The agent sees these names and asks before each read. Keep tokens and vault details out of this form."));
+            let content = flipped(self.mtm(), rect(0.0, 0.0, 560.0, 137.0));
+            let mut fields = Vec::new();
+            for (i, (title, hint)) in [("Gateway", "gateway.example.org"), ("Resources", "ui-kit, dev-status"), ("Proxy port", "Local CONNECT proxy port on 127.0.0.1")].iter().enumerate() {
+                let y = 35.0 * i as f64;
+                let caption = label(title, 13.0, true, false, self.mtm());
+                caption.setFrame(rect(0.0, y + 3.0, 102.0, 22.0));
+                content.addSubview(&caption);
+                let field = NSTextField::textFieldWithString(&ns(&values[i]), self.mtm());
+                field.setFrame(rect(104.0, y, 454.0, 24.0));
+                field.setTag(2015 + i as isize);
+                field.setPlaceholderString(Some(&ns(hint)));
+                content.addSubview(&field);
+                fields.push(field);
+            }
+            let hint = label("Separate names with commas. Clear all three fields to return to offline only.", 12.0, false, true, self.mtm());
+            hint.setFrame(rect(0.0, 106.0, 558.0, 22.0));
+            content.addSubview(&hint);
+            dialog.setAccessoryView(Some(&content));
+            dialog.window().setInitialFirstResponder(Some(&fields[0]));
+            dialog.addButtonWithTitle(&ns("Review resources"));
+            dialog.addButtonWithTitle(&ns("Cancel"));
+            if dialog.runModal() != 1000 {
+                return false;
+            }
+            for (v, f) in values.iter_mut().zip(fields) {
+                *v = f.stringValue().to_string().trim().to_owned();
+            }
+            match setup.policy.development_resources(&values[0], &values[1], &values[2]) {
+                Ok(()) => return true,
+                Err(e) => self.alert("Check the development resources", &e),
+            }
+        }
+    }
+
     fn review_pairing(&self, mut setup: PairingSetup, review: serde_json::Value) {
         let mut list = format!("Harness: {}\nProject: {}\n", setup.label, setup.project);
         if let Some(g) = &setup.policy.guidance {
@@ -517,7 +579,12 @@ impl Manager {
             ));
         }
         if let Some(route) = &setup.policy.outbound {
-            list.push_str(&format!("\nOffline by default. The harness may request a single HTTPS GET to {} with your approval each time.\nCONNECT proxy: {}. No shared folders or clipboard.\n", route.hosts.join(", "), route.proxy));
+            list.push_str("\nOffline by default. You decide each HTTPS read.\n");
+            for entry in &route.hosts {
+                let scope = if entry.contains('/') { "Only this resource" } else { "Any path on this host" };
+                list.push_str(&format!("{scope} · https://{entry}\n"));
+            }
+            list.push_str(&format!("CONNECT proxy: {}. No shared folders or clipboard.\n", route.proxy));
             if !route.trusted_ca.is_empty() {
                 list.push_str(&format!(
                     "Additional CA (PEM SHA-256): {}\n",
@@ -570,6 +637,9 @@ impl Manager {
             if setup.policy.guidance.is_some() && !setup.policy.read_only {
                 list.push_str("\nGuidance applies only to work. The extra read-only inspect profile has no guidance.\n");
             }
+            if setup.policy.outbound.is_some() && !setup.policy.read_only {
+                list.push_str("\nResource requests apply to work only. The extra inspect profile stays offline.\n");
+            }
             let profiles = if setup.policy.read_only {
                 "inspect (read-only)"
             } else {
@@ -589,7 +659,7 @@ impl Manager {
         }
         let dialog = NSAlert::new(self.mtm());
         dialog.setMessageText(&ns("Review harness access"));
-        dialog.setInformativeText(&ns("This harness can read these files and guest results, and may send them to its model provider. Unsaved editor changes and untracked files are excluded. Each VM gets its own copy. The grant remains until you revoke it; each VM has the selected lifetime limit."));
+        dialog.setInformativeText(&ns("This harness can read these files and guest results, and may send them to its model provider. Unsaved editor changes and untracked files are excluded. Each VM gets its own copy. The connection lasts until revoked. Each VM has its own time limit."));
         dialog.setAccessoryView(Some(&self.pairing_text(&list, 330.0)));
         dialog.addButtonWithTitle(&ns("Grant access"));
         dialog.addButtonWithTitle(&ns("Cancel"));
@@ -599,10 +669,16 @@ impl Manager {
         if setup.selection.is_none() {
             let action = if setup.policy.guidance.is_some() { "Edit guidance…" } else { "Add guidance…" };
             dialog.addButtonWithTitle(&ns(action));
+            if !setup.policy.lightweight {
+                dialog.addButtonWithTitle(&ns("Resources…"));
+            }
         }
         let answer = dialog.runModal();
-        if setup.selection.is_none() && answer == (if can_save { 1003 } else { 1002 }) {
-            if self.edit_profile(&mut setup) {
+        let guidance = if can_save { 1003 } else { 1002 };
+        let resources = !setup.policy.lightweight && answer == guidance + 1;
+        if setup.selection.is_none() && (answer == guidance || resources) {
+            let changed = if resources { self.edit_resources(&mut setup) } else { self.edit_profile(&mut setup) };
+            if changed {
                 // Recompute both the file review and template digest after an edit.
                 self.preview_pairing(setup);
             } else {
@@ -628,12 +704,11 @@ impl Manager {
                     let (policy, _) = crate::sandbox::templates::selection(version, profile)?;
                     return sessions::pair_local(&setup.label, &setup.project, id, &policy);
                 }
-                crate::sandbox::projects::prepare(
-                    &setup.repository,
-                    &setup.revision,
-                    Some(id),
-                    &[],
-                )?;
+                if setup.repositories.is_empty() {
+                    crate::sandbox::projects::prepare(&setup.repository, &setup.revision, Some(id), &[])?;
+                } else {
+                    crate::sandbox::projects::bundle::prepare(&setup.repositories, Some(id))?;
+                }
                 if save {
                     let reviewed = review["save_template"]["version"]
                         .as_str()

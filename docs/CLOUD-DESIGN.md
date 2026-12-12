@@ -4,6 +4,12 @@
 
 A teammate shares a task they already know how to perform. Another employee opens it on a Mac or asks an agent for help. The customer controls which resource can be used. A published definition contains no credentials. This design extends the [local workflows](WORKSPACE-PROFILES.md) and keeps a self-hosted installation useful without a subscription.
 
+## What stays local
+
+The [development preview](DEVELOPMENT.md) runs with a local catalog of profiles, reviewed Git copies and optional per-read approvals. Each named development resource maps to a fixed service operation on customer infrastructure. An operator can grant a pinned artifact or a numeric status read. Personal logins, the separate health-check service and the development gateway have different access rules.
+
+The first managed feature would distribute signed profile versions and assignments to eligible groups. Map a resource name to a versioned operator policy and bind every service decision to a principal, purpose, tenant, operation and expiry. The current local grant cannot prove this to a remote operator. Validate assignment removal and policy rollback before introducing organizational write approvals. No vault record value belongs in the catalog.
+
 ## A shift on call
 
 1. The platform team defines two profiles for Payments. *Investigation* permits reads of selected logs and metrics. *Response* permits requesting one supported recovery operation. These are separate runtimes with separate privileges. There is no token upgrade in the investigation shell.
@@ -12,7 +18,7 @@ A teammate shares a task they already know how to perform. Another employee open
 4. “Roll back if I confirm.” Response opens for ten minutes. It receives the incident reference and a reviewed summary only. The agent proposes one change to Payments from 2.14.3 to 2.14.2. The responder sees the trusted destination, expected version, actor, purpose and expiry on an independent channel.
 5. The customer executor checks the policy again, claims the exact request once and calls the provider. A changed target or version needs a new decision. If the outcome is unknown, reconcile with the provider before trying again. A denial leaves the read path intact. Routine releases stay in CI/CD.
 
-Durations and names are examples. This scenario requires controls beyond the current self-hosted health check. It is unsuitable for production until independently reviewed and authorized.
+Durations and names are examples. This scenario requires controls beyond the current self-hosted health check and named development reads. It is unsuitable for production until independently reviewed and authorized.
 
 ## Domain model and authority
 

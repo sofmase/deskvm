@@ -2507,6 +2507,10 @@ fn main() {
                 Err(error) => { eprintln!("{error}"); exit(1); }
             }
         }
+        "debian-image" => match debian::image_command(&args[1..]) {
+            Ok(result) => println!("{result}"),
+            Err(e) => { eprintln!("{e}"); exit(1); }
+        },
         "quick-app" => match args.get(1).and_then(|n| debian::App::parse(n)) {
             Some(app) => run_gui(None, Some(app), None),
             None => {
@@ -2777,7 +2781,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

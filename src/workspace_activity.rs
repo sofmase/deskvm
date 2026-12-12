@@ -550,21 +550,15 @@ impl Manager {
                     "denied" => "Denied",
                     _ => "Unavailable",
                 };
-                text(
-                    &format!(
-                        "{}  ·  GET https://{}:443  ·  Expires {}",
-                        state,
-                        grant.host,
-                        ops::when(grant.expires as u64)
-                    ),
-                    12.0,
-                    true,
-                    false,
-                    29.0,
-                    y,
-                    w - 60.0,
-                );
-                y += 22.0;
+                let scope = if grant.host.contains('/') { "Only this resource" } else { "Any path on this host" };
+                let detail = format!("{state}  ·  {scope}  ·  Expires {}\nGET https://{}", ops::when(grant.expires as u64), grant.host);
+                let field = NSTextField::wrappingLabelWithString(&ns(&detail), self.mtm());
+                let width = w - 60.0;
+                let height = field.cell().map(|cell| cell.cellSizeForBounds(rect(0.0, 0.0, width, 10000.0)).height.ceil()).unwrap_or(44.0).max(38.0);
+                field.setFrame(rect(29.0, y, width, height));
+                field.setToolTip(Some(&ns(&detail)));
+                panel.content.addSubview(&field);
+                y += height + 5.0;
                 text(
                     &format!("Operation {}", grant.operation),
                     12.0,

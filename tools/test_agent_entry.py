@@ -43,7 +43,11 @@ async def check(binary, env, source, observe):
         profile = await tool("deskvm_capabilities", feature="profile")
         assert profile["authority"] == "paired" and "workspace_profile" not in catalog["tools"]
         assert (await tool("deskvm_capabilities", feature="light"))["id"] == "light"
-        for arg in [{"profile": "approved_https"}, {"approve": True}, {"path": "/"}, {"ttl_seconds": 0}]:
+        acquire = next(t for t in (await s.list_tools()).tools if t.name == "acquire_workspace")
+        assert "development" in acquire.inputSchema["properties"]["source"]["enum"]
+        assert (await tool("deskvm_capabilities", feature="development-reads"))["authority"] == "paired"
+        for arg in [{"source": "development", "roots": ["/"]}, {"source": "development", "approve": True},
+                    {"profile": "approved_https"}, {"approve": True}, {"path": "/"}, {"ttl_seconds": 0}]:
             assert (await s.call_tool("acquire_workspace", {"request_id": "blocked", **arg})).isError
         assert not (Path(env["DESKVM_ROOT"]) / ".workspaces").exists()
         print(f"PASS discovery, {len(tools)} tools, {len(catalog['features'])} capabilities, no setup writes", flush=True)
@@ -151,8 +155,15 @@ def main():
     Path(env["HOME"]).mkdir()
     try:
         if options.image:
-            (scratch / ".cache").mkdir()
-            subprocess.run(["/bin/cp", "-c", options.image, scratch / ".cache"], check=True)
+            assets = json.loads(subprocess.check_output([binary, "debian-image", "list"], env=env))
+            result = json.loads(subprocess.check_output(
+                [binary, "api", "debian-image", "import", options.image], env=env, timeout=60))
+            assert result["exit_code"] == 0 and result["output"] in assets, result
+            image = result["output"]["file"]
+            if options.live:
+                assert ("desktop" in image) == (options.live == "demo"), "Use desktop for demo or base for empty"
+            assert (scratch / ".cache" / image).is_file()
+            print("PASS installed official Debian image through the owner API", flush=True)
         asyncio.run(check(binary, env, options.live, options.observe))
     finally:
         # AppKit can leave a stale socket inode. Wait on the actual Library

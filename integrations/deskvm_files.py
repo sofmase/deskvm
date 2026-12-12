@@ -40,3 +40,36 @@ if not path.resolve().is_relative_to(root) or path.resolve() == root or path.is_
     sys.exit('invalid_path')
 (path.parent / ('.deskvm-upload-' + sys.argv[2])).unlink(missing_ok=True)
 """
+
+
+# No model-provided URL or destination. A fresh file lives outside /workspace
+# so that review and patch export do not include a fetched archive by default.
+_RESOURCE = """
+import hashlib, json, os, subprocess, sys, tempfile
+url, expected = sys.argv[1:]
+result = subprocess.run(['/usr/local/bin/deskvm-get', url], capture_output=True)
+if result.returncode:
+    sys.exit('Resource unavailable. Check the request in DeskVM.')
+body = result.stdout
+if not 0 < len(body) <= 4194304 or hashlib.sha256(body).hexdigest() != expected:
+    sys.exit('Unexpected resource size or SHA-256. Nothing staged.')
+fd, name = tempfile.mkstemp(dir='/tmp', prefix='deskvm-resource-')
+try:
+    with os.fdopen(fd, 'wb') as out:
+        out.write(body)
+except OSError:
+    os.unlink(name)
+    sys.exit('Could not stage resource.')
+print(json.dumps(dict(path=name, bytes=len(body), sha256=expected)))
+"""
+
+
+def resource_command(grant, request_id, sha256):
+    """Build a guest command exclusively from the approved grant and reviewed digest."""
+    import re
+    if (not grant or grant["request"] != request_id or grant["state"] not in ("approved", "in_use", "completed")
+            or not re.fullmatch(r"[a-z0-9.-]+/deskvm/v1/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", grant["host"])):
+        raise ValueError("A matching approved resource is required.")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("Supply the reviewed SHA-256.")
+    return ["/usr/bin/python3", "-I", "-c", _RESOURCE, "https://" + grant["host"], sha256]

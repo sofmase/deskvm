@@ -154,7 +154,7 @@ async def check(lib):
         print("PASS: discovery excluded on disposable server, refused wrong project and returned legacy limits before launch", flush=True)
         tools = (await harness.client.list_tools()).tools
         names = {tool.name for tool in tools}
-        assert len(names) == 23 and {"workspace_profile", "workspace_command_output", "report_workspace_task", "acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer", "park_workspace", "resume_workspace", "cancel_workspace_resume"} <= names
+        assert len(names) == 24 and {"fetch_workspace_resource", "workspace_profile", "workspace_command_output", "report_workspace_task", "acquire_workspace", "ask_workspace_human", "observe_workspace_window", "offered_workspaces", "accept_workspace_offer", "park_workspace", "resume_workspace", "cancel_workspace_resume"} <= names
         assert not any("owner" in name or "pair" in name for name in names)
         assert all("key" not in tool.inputSchema.get("properties", {}) for tool in tools)
         first, second = await asyncio.gather(

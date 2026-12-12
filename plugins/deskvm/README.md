@@ -11,6 +11,14 @@ Run one command in a clean Linux guest, or keep a project open while a person ta
 
 These are observations of calls in the chat. Check DeskVM for current ownership and deadlines. Neither extension polls in the background, opens a link, grants access, answers for a person or runs a guest on installation. The plugins monitor `deskvm`, including its plugin namespace in Claude Code. They ignore other servers and ordinary terminal commands.
 
+## Develop across repositories
+
+Ask “Use DeskVM Development to change the API and dashboard together. I'll choose the Git folders. Stop before exporting.” On an updated app, the native starter accepts `source=development` for an offline copy. Both hooks emit a fixed notice without folder names or file contents. Reinstall from the updated catalog and open a new chat for skill and hook updates.
+
+A separately paired adapter can request an exact resource and use `fetch_workspace_resource` with a reviewed digest. The bundled offline starter does not receive these tools. See the [development guide](https://github.com/sofmase/deskvm/blob/main/docs/DEVELOPMENT.md).
+
+If automatic Debian download is unavailable, use **VMs → Install Debian Image…** with the matching release file. The [offline setup guide](https://github.com/sofmase/deskvm/blob/main/docs/DEBIAN-IMAGES.md) lists both files. No GitHub token belongs in chat.
+
 ## Start from DeskVM
 
 With DeskVM in Applications, choose **Agent workspaces → Connections → Set up agents…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.

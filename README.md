@@ -1,10 +1,12 @@
 # DeskVM
 
-Give each task its own workspace on an Apple silicon Mac. Open a dedicated browser for admin work, let a coding agent test an approved project copy, or request a specific service check without receiving its key.
+Use a dedicated workspace on your Mac for the parts of a job that need access. Keep the GitLab Owner session in its own browser. Give a coding agent the repositories for one feature. When a test needs a private package, let the agent request that package through your own service. The provider token stays on the service.
 
 | I want to… | Start here |
 | --- | --- |
 | Ask my agent to run a task in Linux | [Connect Codex or Claude Code](docs/AGENT-START.md) and try the offline demo |
+| Build a feature across repositories | [Choose development folders](docs/DEVELOPMENT.md) and review their latest commits together |
+| Let a test read a private package | [Configure a named read](integrations/access/DEVELOPMENT.md) and approve it from Run details |
 | Keep an admin login separate | [Create a dedicated browser](docs/PERSONAL-WORKSPACES.md) and sign in only there |
 | Share a setup with a teammate | [Save a profile](docs/WORKSPACE-PROFILES.md) with the purpose and limits. The recipient creates a fresh workspace |
 | Use one login or share one health result | [Deliver a personal login](docs/PERSONAL-VAULTS.md) or [enroll an independent service check](integrations/access/README.md) |
@@ -20,6 +22,8 @@ A profile describes the task. Access policy decides who may do what. Sharing a p
 Launch DeskVM from Applications, choose Codex or Claude Code and open a fresh chat. Ask “Use DeskVM to run uname -sm in Linux” or “Start the DeskVM handoff demo and let me open Firefox first.” The plugin includes the native MCP server and skill. Scratch work needs no project or key. You review a commit before any local files enter a workspace. [Getting started](docs/AGENT-START.md)
 
 ## Try it on your Mac
+
+**First launch with private GitHub access.** Anonymous image downloads can return 404 while the repository is private. Download the [matching Debian image](docs/DEBIAN-IMAGES.md) with your authorized account and choose **VMs → Install Debian Image…**. The app verifies the pinned SHA-256 locally. No GitHub login is required by DeskVM.
 
 1. Open the Apple silicon DMG, drag **deskvm.app** to **Applications**, and launch it. The release notes give the signing status for each build.
 2. Choose **Quick Launch → Terminal**. DeskVM downloads Debian on first use and opens a shell in the guest.
@@ -55,6 +59,8 @@ This starts a disposable Debian guest. It runs offline, has no Mac directory mou
 For repeated offline tasks, try `deskvm sandbox run --light -- uname -sm`. The first run prepares a clean disk. Later runs start a fresh one-CPU, 1 GiB VM from it. For project work, [Light with Firefox on demand](docs/GUIDE.md#light-workspaces) starts the browser only when you or the agent first view the page.
 
 For work that spans several turns, ask for a retained workspace. Use the built-in demo, approve a copy of your commit, or pair a reusable project. For example, an agent can change a checkout page, open it in Firefox, and ask you which receipt to use. In **Agent workspaces**, select its chat, take control, make the choice, and return it with a note. The agent can continue with the same files and browser window. You can also [keep the VM for yourself](docs/GUIDE.md#leave-time-for-a-person-to-finish) and review its patch before deletion. Forks start independent guests from an approved disk baseline. [Retained workspace setup](docs/GUIDE.md#retained-workspaces-over-mcp)
+
+For a feature spanning two repositories, ask “Use DeskVM Development to change the API and dashboard. Let me choose the folders. Run local tests and show me the patch.” The built-in path starts offline. On a paired standard VM, **Resources…** can enable [one approved read at a time](docs/DEVELOPMENT.md). A separate authenticated gateway can return a pinned artifact or a development metric. No transparent package-manager login or production write access is included.
 
 Working with multiple agents? [Save a project template](docs/WORKSPACE-TEMPLATES.md) to give a reviewer read-only files and a builder a writable copy of the same version. Each gets its own VM and permissions.
 

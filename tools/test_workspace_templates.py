@@ -239,6 +239,122 @@ for vm in (fork,reopened):
         print("PASS: independent removal, frozen connection, Deep Agents reconnect, read-only fork and cleanup")
 
 
+def check_development(lib):
+    import sys
+    from test_development import sample
+    sys.path.insert(0, str(lib.binary.parents[1] / "Resources/integrations/access"))
+    import deskvm_development as dev
+    service = lib.root / "operator"
+    service.mkdir(mode=0o700)
+    dev.sample(service)
+    looked_up = []
+
+    def lookup(_, policy):
+        looked_up.append(policy["record"])
+        return "synthetic-marker"
+
+    app = dev.application(service, lookup=lookup)
+
+    def resource(path):
+        status = []
+        body = app({"REMOTE_USER": "tester", "REQUEST_METHOD": "GET", "PATH_INFO": path},
+                   lambda code, _: status.append(code))
+        assert status == ["200 OK"]
+        return b"".join(body)
+
+    def cli(*args):
+        p = lib.cli(*args)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    roots = [lib.root / "api", lib.root / "web"]
+    for repo in roots:
+        sample(repo)
+    pin = cli("project", "bundle-preview", *roots)["baseline"]
+    cli("project", "bundle-save", pin, *roots)
+    guide = (Path(__file__).resolve().parents[1] / "docs/DEVELOPMENT.md").read_text()
+    spec = lib.root / "feature.json"
+    spec.write_text(guide.split("```json\n", 1)[1].split("\n```", 1)[0])
+    version = cli("workspace", "template", "preview", pin, spec)["version"]
+    cli("workspace", "template", "save", pin, spec, version)
+    example = cli("workspace", "template", "pair", version, "work", "Editor", "feature", lib.root / "feature.key")
+    assert len(example["policy"]["outbound"]["hosts"]) == 2
+    lib.rpc(None, "revoke", client=example["client"])
+    assert not looked_up
+    with proxy(lib.root, resource) as (port, pem, seen, _, _):
+        dest = HOST + dev.PREFIX + "sample"
+        route = dict(hosts=[dest], proxy=f"127.0.0.1:{port}", trusted_ca=pem)
+        recipe = lib.root / "development.json"
+        recipe.write_text(json.dumps(dict(name="Build", environment="Debian 13",
+                              ceiling=dict(outbound=route), profiles=[dict(name="dev", https_hosts=[dest])])))
+        version = cli("workspace", "template", "preview", pin, recipe)["version"]
+        cli("workspace", "template", "save", pin, recipe, version)
+        key = lib.root / "dev.key"
+        cli("workspace", "template", "pair", version, "dev", "Developer", "feature", key)
+        assert lib.rpc(key, "workspace_profile", project="feature")["policy"]["https_destinations"] == [dest]
+        s = lib.rpc(key, "acquire", project="feature", request_id="start", conversation="alpha",
+                    profile="approved_https", ttl_seconds=240)
+        scope = dict(session=s["session"], run=s["run"])
+        s = until(lambda: lib.rpc(key, "reconnect", **scope)["workspace"],
+                  lambda x: x["phase"] not in ("preparing", "queued"), seconds=115)
+        assert s["phase"] == "ready", s.get("detail")
+        scope["version"] = s["version"]
+
+        def command(op, script, grant=None):
+            return lib.rpc(key, "exec", **scope, operation=op, argv=["sh", "-c", script],
+                           timeout=20, network_grant=grant)
+
+        assert command("files", "cat api/file web/file")["stdout"] == "apiweb"
+        assert not seen and not looked_up
+        for i, suffix in enumerate(["-sibling", "?extra", ""]):
+            op = f"get{i}"
+            grant = f"req{i}"
+            req = dict(**scope, request_id=grant, operation=op, seconds=90)
+            assert "outside" in lib.rpc(key, "request_network", host=HOST, denied=True, **req)
+            assert lib.rpc(key, "request_network", host=dest, **req)["state"] == "requested"
+            assert lib.rpc(None, "network_decision", session=s["session"], version=s["version"],
+                           request=grant, decision="allow")["state"] == "approved"
+            assert not seen and not looked_up
+            result = command(op, f"deskvm-get https://{dest}{suffix}", grant)
+            if suffix:
+                assert result["exit_code"] != 0 and not seen and not looked_up, result
+                # Mismatches stop before any GET. Explicitly retire the unused grant.
+                assert lib.rpc(None, "network_decision", session=s["session"], version=s["version"],
+                               request=grant, decision="revoke")["state"] == "revoked"
+            else:
+                assert result["stdout"] == dev.FIXTURE.decode(), result
+                assert seen == [dev.PREFIX + "sample"] and looked_up == ["demo"]
+                assert "synthetic-marker" not in json.dumps(result)
+        async def mcp_read():
+            from test_retained_mcp import connect, settings
+            params = settings(lib, key, "feature")
+            params.args[0] = str(lib.binary.parents[1] / "Resources/integrations/mcp/deskvm_mcp.py")
+            async with connect(params) as harness:
+                args = dict(lease=scope, request_id="file", sha256=hashlib.sha256(dev.FIXTURE).hexdigest())
+                await harness.call("fetch_workspace_resource", **args, denied=True)
+                await harness.call("request_workspace_https", lease=scope, request_id="file",
+                                   operation="stage", host=dest)
+                await harness.call("fetch_workspace_resource", **args, denied=True)
+                assert len(looked_up) == 1
+                lib.rpc(None, "network_decision", session=s["session"], version=s["version"],
+                        request="file", decision="allow")
+                fetched = await harness.call("fetch_workspace_resource", **args)
+                assert fetched["exit_code"] == 0, fetched
+                info = json.loads(fetched["stdout"])
+                assert info["sha256"] == args["sha256"] and info["bytes"] == len(dev.FIXTURE)
+                assert info["path"].startswith("/tmp/deskvm-resource-")
+                assert dev.FIXTURE.decode().strip() not in json.dumps(fetched)
+                assert await harness.call("fetch_workspace_resource", **args) == fetched
+                assert len(looked_up) == 2
+
+        import asyncio
+        asyncio.run(mcp_read())
+        lib.rpc(key, "release", **scope)
+        until(lambda: lib.rpc(None, "capacity"), lambda r: r["used_vms"] == 0)
+        print("PASS: approved MCP staging, metadata-only result and replay without a second lookup")
+        print("PASS: two repositories, immutable review, exact path, one lazy lookup, projected output")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "template", "deepagents-python"):
@@ -249,6 +365,7 @@ if __name__ == "__main__":
         try:
             lib.start()
             check(lib)
+            check_development(lib)
         finally:
             if lib.process and lib.process.poll() is None:
                 try:

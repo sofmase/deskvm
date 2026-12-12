@@ -3,6 +3,7 @@ use super::sessions::digest;
 use super::*;
 pub(super) mod review;
 pub(crate) use review::manifest;
+pub(crate) mod bundle;
 mod working;
 use flate2::{Compression, write::GzEncoder};
 use serde::Serialize;
@@ -290,10 +291,13 @@ pub(super) fn preview(
 }
 
 pub(crate) fn cli(args: &[String]) -> Result<(), String> {
+    if matches!(args.first().map(String::as_str), Some("bundle-preview" | "bundle-save")) {
+        return bundle::cli(args);
+    }
     let (repo,rev,reviewed,paths)=match args {
         [cmd,repo,rev,paths @ ..] if cmd=="preview"=>(repo,rev,None,paths),
         [cmd,repo,rev,id,paths @ ..] if cmd=="save"=>(repo,rev,Some(id),paths),
-        _=>return Err("usage: deskvm project preview REPO REV [PATH ...] | save REPO REV REVIEWED_BASELINE [PATH ...]".into())
+        _=>return Err("usage: deskvm project preview REPO REV [PATH ...] | save REPO REV REVIEWED_BASELINE [PATH ...] | bundle-preview ROOT... | bundle-save REVIEWED_BASELINE ROOT...".into())
     };
     let review = prepare(Path::new(repo), rev, reviewed.map(String::as_str), paths)?;
     println!(

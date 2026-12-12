@@ -119,10 +119,26 @@ def check(lib):
     modal("Review files")
     answer("Cancel")
     no_grant()
-    fill(light=True)
+    assert "Resources…" not in fill(light=True)["buttons"]
     answer("Cancel")
     no_grant()
-    fill(source=1)
+    bare = fill(source=1)
+    assert "Resources…" in bare["buttons"]
+    answer("Resources…")
+    modal("Review resources")
+    answer("Cancel")
+    assert "Offline" in "\n".join(modal("Grant access")["text"])
+    for names, expected in [(("gw.example.org", "package,repo", "8642"), True),
+                            (("", "", ""), False)]:
+        answer("Resources…")
+        entry = modal("Review resources")
+        for tag, val in enumerate(names, 2015):
+            ui("field", window=entry["window"], tag=tag, value=val)
+        answer("Review resources")
+        text = "\n".join(modal("Grant access")["text"])
+        for term in ("https://gw.example.org/deskvm/v1/package", "https://gw.example.org/deskvm/v1/repo",
+                     "127.0.0.1:8642"):
+            assert (term in text) == expected, text
     answer("Cancel")
     no_grant()
     fill()

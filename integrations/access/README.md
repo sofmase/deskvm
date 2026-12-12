@@ -4,6 +4,8 @@ A vault owner can give a person or a delegated agent a workspace for a specific 
 
 This is an open source preview. A normal browser keeps its ordinary site privileges. Use the service only for mediated checks. Arbitrary requests, write operations, broad CLI credentials and shared browser logins are outside this protocol.
 
+For an agent that needs a pinned package, repository archive or numeric development metric, use the separate [development read service](DEVELOPMENT.md). It has a different policy, principal and approval path. Keep its root and credentials separate. No employee consent or health-check approval automatically grants a development read.
+
 ## Try it without an account
 
 With Python 3.9 or newer, run these commands from the repository. The script also ships in `deskvm.app/Contents/Resources/integrations/access/`.

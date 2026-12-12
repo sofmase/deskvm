@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
+mod offline;
+pub(crate) use offline::{import_image, image_command};
 
 const QUICK_INSTALLER: &str = include_str!("../guest/debian-desktop/install-quick-app.sh");
 const CHROME_LAUNCHER: &str = include_str!("../guest/debian-desktop/deskvm-chrome.sh");
@@ -275,6 +277,9 @@ fn download(part: &std::path::Path, template: &Template, progress: impl Fn(&str)
         if matches!(status.code(), Some(33 | 36)) {
             std::fs::remove_file(part).map_err(|e| format!("Could not reset the Debian download: {e}"))?;
             return Err("The server could not resume the Debian download. Try again to start a fresh download.".into());
+        }
+        if matches!(status.code(), Some(22 | 56)) && ["401", "403", "404"].iter().any(|s| err.contains(s)) {
+            return Err(format!("Debian download unavailable. Get {} from the authorized GitHub release and use VMs → Install Debian Image… or deskvm debian-image import FILE. See deskvm debian-image list for links.", template.file));
         }
         return Err(format!("Could not download the Debian image (try again; it resumes): {}", err.trim()));
     }

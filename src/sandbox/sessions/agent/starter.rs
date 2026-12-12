@@ -88,29 +88,47 @@ fn library() -> Result<()> {
 
 // The current directory comes from the trusted process. No model-supplied path,
 // revision, policy or approval flag is accepted.
-fn review(chat: &str, firefox: bool) -> Result<String> {
+fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
     use crate::ns;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
         NSAlert, NSApplication, NSApplicationActivationPolicy, NSFont, NSTextView,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
-    let repo = std::env::current_dir()
-        .and_then(|p| p.canonicalize())
-        .map_err(|e| e.to_string())?;
-    let preview = projects::prepare(&repo, "HEAD", None, &[]).map_err(
-        |_| "Cannot review the current Git commit. Open DeskVM Connections to check the project.",
-    )?;
-    if preview["repository"].as_str() != repo.to_str() {
-        return Err(
-            "Start the harness at the Git root. A subfolder cannot share its parent.".into(),
-        );
-    }
     let mtm = MainThreadMarker::new().ok_or("Project review requires the Mac UI.")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let (roots, preview, description) = if development {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let roots = projects::bundle::choose(mtm)
+            .map_err(|_| "Development selection canceled or invalid. Stop this request.")?;
+        let preview = projects::bundle::prepare(&roots, None).map_err(
+            |_| "Cannot review these Git roots. Check names, commits and combined size.",
+        )?;
+        let details = field(&preview, "repository")?.to_owned();
+        (roots, preview, details)
+    } else {
+        let repo = std::env::current_dir()
+            .and_then(|p| p.canonicalize())
+            .map_err(|e| e.to_string())?;
+        let preview = projects::prepare(&repo, "HEAD", None, &[]).map_err(|_| {
+            "Cannot review the current Git commit. Open DeskVM Connections to check the project."
+        })?;
+        if preview["repository"].as_str() != repo.to_str() {
+            return Err(
+                "Start the harness at the Git root. A subfolder cannot share its parent.".into(),
+            );
+        }
+        let details = format!("Folder {repo:?}\nCommit {}", preview["commit"]);
+        (vec![repo], preview, details)
+    };
     let dialog = NSAlert::new(mtm);
-    dialog.setMessageText(&ns("Share this commit with the agent?"));
+    dialog.setMessageText(&ns(if development {
+        "Share these development files with this chat?"
+    } else {
+        "Share this commit with the agent?"
+    }));
     dialog.setInformativeText(&ns("DeskVM will give this chat a writable copy of the listed files. Files and command results may reach the model provider. Your Mac files stay unchanged. Manage or revoke access in Agent workspaces → Connections."));
     let tools = if firefox {
         "Commands, files and Firefox on demand"
@@ -118,8 +136,8 @@ fn review(chat: &str, firefox: bool) -> Result<String> {
         "Commands and files"
     };
     let mut list = format!(
-        "Chat {chat:?}\nFolder {:?}\nCommit {}\nLight · offline · 1 CPU · 1 GiB · up to 1 hour\n{tools} · 60 seconds per command\nNo shared folders or clipboard\n\nIncluded files ({} bytes)\n",
-        repo, preview["commit"], preview["bytes"]
+        "Chat {chat:?}\n{description}\nLight · offline · 1 CPU · 1 GiB · up to 1 hour\n{tools} · 60 seconds per command\nNo shared folders or clipboard\n\nIncluded files ({} bytes)\n",
+        preview["bytes"]
     );
     for file in preview["files"].as_array().ok_or("Missing file list.")? {
         list.push_str(&format!("{}  ({} bytes)\n", file["path"], file["bytes"]));
@@ -136,15 +154,23 @@ fn review(chat: &str, firefox: bool) -> Result<String> {
     view.setString(&ns(&list));
     dialog.setAccessoryView(Some(&scroll));
     dialog.addButtonWithTitle(&ns("Cancel"));
-    dialog.addButtonWithTitle(&ns("Share commit"));
+    dialog.addButtonWithTitle(&ns(if development {
+        "Share development copy"
+    } else {
+        "Share commit"
+    }));
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
     if dialog.runModal() != 1001 {
         return Err("Project sharing declined. Stop this request.".into());
     }
     let id = field(&preview, "baseline")?;
-    projects::prepare(&repo, "HEAD", Some(id), &[])
-        .map_err(|_| "Could not capture the reviewed commit. Review the project again.")?;
+    if development {
+        projects::bundle::prepare(&roots, Some(id))
+    } else {
+        projects::prepare(&roots[0], "HEAD", Some(id), &[])
+    }
+    .map_err(|_| "Could not capture the reviewed commit. Review the project again.")?;
     Ok(id.into())
 }
 
@@ -160,8 +186,11 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
         "preview" => ("Web preview", true),
         "demo" => ("Handoff demo", true),
         "project" => ("Reviewed commit", false),
+        "development" => ("Development", false),
         "web_project" => ("Reviewed web commit", true),
-        _ => return Err("Choose empty, preview, demo, project or web_project.".into()),
+        _ => {
+            return Err("Choose empty, preview, demo, project, development or web_project.".into());
+        }
     };
     let ttl = input
         .get("ttl_seconds")
@@ -201,7 +230,9 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
             ..Default::default()
         };
         let base = match source {
-            "project" | "web_project" => review(chat, firefox)?,
+            "project" | "web_project" | "development" => {
+                review(chat, firefox, source == "development")?
+            }
             _ => projects::starter(source == "demo")?,
         };
         pair_client(

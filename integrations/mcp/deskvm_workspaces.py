@@ -13,7 +13,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from deskvm_files import ABORT, FILE
+from deskvm_files import ABORT, FILE, resource_command
 
 
 class Workspace(BaseModel):
@@ -305,10 +305,19 @@ def register(app: FastMCP, binary: Path, key: Path, project: str, conversation_f
                          event=dict(type="key", code=code, pressed=pressed))
 
     @app.tool(structured_output=True)
+    async def fetch_workspace_resource(lease: Lease, request_id: Identifier, sha256: str,
+                                       ctx: Context) -> dict[str, Any]:
+        """Stage one approved /deskvm/v1/ artifact in guest /tmp using a reviewed SHA-256. Returns file metadata on stdout. No extraction. Use the same request and digest on retry."""
+        state = (await checked(ctx, lease))["workspace"]
+        grant = state.get("network")
+        argv = resource_command(grant, request_id, sha256)
+        return await execute(ctx, lease, grant["operation"], argv, None, network_grant=request_id)
+
+    @app.tool(structured_output=True)
     async def request_workspace_https(lease: Lease, request_id: Identifier, operation: Identifier,
                                       host: str, ctx: Context,
                                       seconds: Annotated[int, Field(ge=1, le=300)] = 120) -> dict[str, Any]:
-        """Ask the Mac owner for one HTTPS GET allowed by the paired profile. After approval use the matching operation and grant in execute_in_workspace with deskvm-get."""
+        """Ask the Mac owner for one HTTPS GET. Copy the exact https_destinations entry, including /deskvm/v1/NAME when present, from workspace_profile. Request it only at the step that needs it. After approval prefer fetch_workspace_resource for a pinned artifact. For a numeric result use the matching operation and grant in execute_in_workspace with deskvm-get."""
         await checked(ctx, lease)
         return await rpc("request_network", **lease.model_dump(), request_id=request_id,
                          operation=operation, host=host, seconds=seconds)

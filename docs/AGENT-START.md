@@ -2,6 +2,10 @@
 
 **Choose a workspace.** Start empty, try the sample project or review files to copy. An existing paired connection can offer read-only profile discovery with purpose and stop conditions. A [personal workspace](WORKSPACE-PROFILES.md) remains separate. Only its owner controls login and access decisions.
 
+## Before the first guest
+
+If GitHub requires sign-in, [install the pinned images](DEBIAN-IMAGES.md) from the Mac menu first. Choose **base** for commands, reviewed commits and Development, or **desktop** for Firefox and the built-in demo. No token belongs in a prompt.
+
 ## One-time host connection
 
 Open DeskVM in Applications. On a standard first launch DeskVM offers the coding agents it detects. Choose **Add to Codex** or **Add to Claude Code**. Later, use **Agent workspaces → Connections → Set up agents…**. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.
@@ -19,8 +23,11 @@ DeskVM checks for the supported CLIs in `~/.local/bin`, `/opt/homebrew/bin`, `/u
 | `demo` | Built-in choice page and receipt | On first view | The person enters and confirms the choice |
 | `project` | Current repository's reviewed HEAD | No | Review files and select Share commit |
 | `web_project` | Same reviewed HEAD | On first view | Review files and select Share commit |
+| `development` | Latest committed files from 1–12 selected Git roots, each in a separate directory | No | Choose folders, inspect commits and select Share development copy |
 
-The native adapter accepts no model-supplied Mac path or approval switch. Start project requests from the root of a Git checkout. Check the repository, exact commit, included and omitted files. Only the reviewed copy is writable. The original stays on the Mac. The handoff demo never needs a Git folder. Each request creates an independent connection, visible and revocable in **Connections**. The approved snapshot and connection outlive the VM. The owner can revoke access. Use the paired adapter for reusable templates, per-project guidance where offered, copies, custom resources and preapproved destinations.
+For a feature across projects, ask “Use DeskVM Development for the dashboard and API, run the tests and let me review the patch.” The [development guide](DEVELOPMENT.md) also covers paired resource requests. The starter cannot choose local paths, read a vault, or request network access.
+
+The native adapter accepts no model-supplied Mac path or approval switch. Start `project` and `web_project` requests from a Git root. With `development` the owner selects the roots in the chooser. Check the repository, exact commit, included and omitted files. Only the reviewed copy is writable. The original stays on the Mac. The handoff demo never needs a Git folder. Each request creates an independent connection, visible and revocable in **Connections**. The approved snapshot and connection outlive the VM. The owner can revoke access. Use the paired adapter for reusable templates, per-project guidance where offered, copies, custom resources and eligible destinations. Each outbound read requires a fresh decision.
 
 The built-in defaults are one CPU, 1 GiB RAM, 60 seconds per guest command, 45 minutes of agent access and deletion at one hour. Supply a shorter lifetime for small jobs. Leave time for inspection. VM networking, host folder sharing and clipboard integration are off. The Mac may download the pinned Debian image. A browser-enabled package prepares its verified runtime on first demand. A lean package can instead use **Connections → Install runtime…**.
 

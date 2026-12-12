@@ -38,6 +38,32 @@ impl Default for WorkspacePolicy {
     }
 }
 impl WorkspacePolicy {
+    /// The native editor offers only named resources on one gateway. A complete
+    /// template can additionally declare a separate whole-host HTTPS policy.
+    pub(crate) fn development_resources(&mut self, host: &str, names: &str, port: &str) -> Result<(), String> {
+        if host.is_empty() && names.is_empty() && port.is_empty() {
+            self.outbound = None;
+            return Ok(());
+        }
+        if self.lightweight || !valid_host(host) {
+            return Err("Choose a standard workspace and the exact gateway DNS name without a scheme, port or path.".into());
+        }
+        let port = port.parse::<u16>().ok().filter(|p| *p > 0)
+            .ok_or("Enter the CONNECT proxy port on 127.0.0.1.")?;
+        let mut hosts = Vec::new();
+        for alias in names.split(',').map(str::trim) {
+            let entry = format!("{host}/deskvm/v1/{alias}");
+            if hosts.contains(&entry) || hosts.len() >= 32 {
+                return Err("Enter up to 32 distinct resource names.".into());
+            }
+            hosts.push(entry);
+        }
+        let route = Outbound { hosts, proxy: ([127, 0, 0, 1], port).into(), trusted_ca: String::new() };
+        route.validate()?;
+        self.outbound = Some(route);
+        Ok(())
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if let Some(guidance) = &self.guidance {
             guidance.validate()?;
@@ -69,15 +95,37 @@ pub(crate) struct Outbound {
     pub trusted_ca: String,
 }
 impl Outbound {
+    /// Only a reviewed plain DNS grant covers more than one path.
+    pub(crate) fn permits(&self, grant: &str, host: &str, path: &str) -> bool {
+        self.hosts.iter().any(|entry| entry == grant)
+            && match grant.split_once('/') {
+                Some((domain, resource)) => {
+                    domain == host && path.strip_prefix('/') == Some(resource)
+                }
+                None => host == grant,
+            }
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !self.proxy.ip().is_loopback() || self.proxy.port() == 0 {
             return Err("Choose the intended Mac loopback CONNECT proxy and port.".into());
         }
         if self.hosts.is_empty()
             || self.hosts.len() > 32
-            || self.hosts.iter().any(|h| !valid_host(h))
+            || self.hosts.iter().any(|entry| {
+                let Some((host, path)) = entry.split_once('/') else {
+                    return !valid_host(entry);
+                };
+                !valid_host(host)
+                    || self.hosts.iter().any(|other| other == host)
+                    || !path.strip_prefix("deskvm/v1/").is_some_and(|alias| {
+                        (1..=64).contains(&alias.len())
+                            && alias.as_bytes()[0].is_ascii_alphanumeric()
+                            && alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+            })
         {
-            return Err("Choose up to 32 exact public DNS host names.".into());
+            return Err("Use up to 32 exact DNS names or HOST/deskvm/v1/NAME resources. Keep a resource host separate from whole-host access.".into());
         }
         if !self.trusted_ca.is_empty()
             && (self.trusted_ca.len() > 16384
@@ -121,6 +169,30 @@ fn valid_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_resource_is_bound_to_both_policy_and_grant() {
+        let alias = "gw.example.org/deskvm/v1/packages";
+        let mut r = Outbound {
+            hosts: vec![alias.into(), "gw.example.org/deskvm/v1/logs".into(), "example.net".into()],
+            proxy: "127.0.0.1:8080".parse().unwrap(),
+            trusted_ca: String::new(),
+        };
+        r.validate().unwrap();
+        assert!(r.permits(alias, "gw.example.org", "/deskvm/v1/packages"));
+        assert!(r.permits("example.net", "example.net", "/anything"));
+        for path in ["/", "/deskvm/v1/packages?x", "/deskvm/v1/logs", "//deskvm/v1/packages"] {
+            assert!(!r.permits(alias, "gw.example.org", path));
+        }
+        assert!(!r.permits("gw.example.org", "gw.example.org", "/deskvm/v1/packages"));
+        assert!(!r.permits(alias, "example.net", "/deskvm/v1/packages"));
+        for invalid in ["", "/", "/deskvm/v1/", "/deskvm/v1/a/b", "/other/x", "/deskvm/v1/x?y",
+                        "/deskvm/v1/%2f", "/deskvm/v1/.", "/deskvm/v1/*"] {
+            r.hosts.push(format!("gw.example.org{invalid}"));
+            assert!(r.validate().is_err());
+            r.hosts.pop();
+        }
+    }
 
     #[test]
     fn light_is_explicit_offline_and_backward_compatible() {

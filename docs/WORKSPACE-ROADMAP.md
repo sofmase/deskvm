@@ -1,16 +1,16 @@
 # DeskVM workspace roadmap
 
-**Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works with an approved copy. A service can perform one fixed check for the team and keep the credential. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
+**Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works on reviewed copies of one or more repositories. An operator service can return a pinned dependency, one metric or a health result while keeping provider credentials on the service. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
 
-Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
+For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
 
 ## The delivery order
 
 | Step | User outcome | Open source scope | Next evidence |
 |---|---|---|---|
 | 1 · Personal apps | I recognize my admin window and know where my files go. | Dedicated browser, local disk, Dock shortcut, visible label and optional access to one personal login. | Compare with a browser profile on two Mac teams. |
-| 2 · Reusable profiles | Ten colleagues start with the same setup and sign in separately. | Local catalog, guided revisions, paired project discovery, pinned setups and fresh instances. | Roll out a revised definition and measure manual work. |
-| 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Customer-run check, optional employee consent, owner approval, withdrawal and event history. | Verify one staging vault and an independent approval device. |
+| 2 · Reusable profiles | Ten colleagues start with the same setup and sign in separately. | Local catalog, guided revisions, multi-repository copies, paired discovery and pinned setups. | Roll out a revised definition and measure manual work. |
+| 3 · Shared access | A colleague or an agent checks one service without receiving its monitoring key. | Self-hosted check with optional employee consent and owner review. Separate development reads with one local approval each. | Verify one staging vault and an independent approval device. |
 | 4 · Organization | A platform lead can see who still uses an outdated setup. | Future optional management service. No cloud work in this release. | Validate a recurring problem and a paid pilot. |
 
 The first three steps have local preview implementations. The remaining work below separates usability, integration and production assurance. These are product milestones, independent of the agent sandbox phases in the repository.
@@ -41,7 +41,11 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 **Pilot gate.** Have a second team import a setup without editing code. Record time to first usable window, support requests, stale versions and exceptions. If a shared file and existing endpoint tools solve the rollout problem, keep that workflow.
 
+**Develop a feature.** Ask an agent to update the API and dashboard. Review both committed folders once. Run local tests offline. For a paired job, request a pinned package only at the installation step and a development metric only if diagnostics require it. Review the patch before releasing the VM. [Development guide](DEVELOPMENT.md)
+
 ## 3 · Shared access
+
+**Development resources.** An operator can offer a pinned file or numeric reading through an authenticated gateway. A Mac owner approves one exact read. Keep this path separate from the self-hosted health-check approval queue. Neither path delegates a general vault session. Verify a real staging gateway, record scoping, expiry, denial, logging and revocation before a pilot. A complete private dependency install, normal Git CLI authentication and production actions remain future work.
 
 **Try it.** Choose **New Workspace… → New Service Check…** and draft an access policy in **Details…**. A vault owner can grant the person direct access to a health check and require a separate decision for their enrolled agent. The operator publishes the reviewed policy. Requesters use **Requests…** and the owner uses **Approvals… → Record Owner** in an independent terminal. For a delegated check, the policy can require **My Agent** consent first. The owner must still approve. The [offline demo and setup guide](../integrations/access/README.md) covers onboarding, history and revocation.
 
@@ -69,7 +73,7 @@ Potential extensions include group assignment through an identity provider such 
 | DevOps engineer | Linux terminal for approved CLI tools | Prefer short-lived read roles. The cloud provider sets their scope. |
 | Engineer serving several clients | One VM per client from a common definition | Independently verify routing and sign-in for each client. |
 | Developer reviewing dependencies | A disposable project with limited files and no unrelated credentials | Keep untrusted builds outside administration workspaces. |
-| Developer working with an agent | A retained project with deliberate browser handoff | A separate agent workflow. Keep personal sessions out of it. |
+| Developer working with an agent | Reviewed repository copies and a package requested at test time | Keep provider tokens on an operator service. Review the patch before releasing the guest. |
 | Owner of a vault record | One shared service check with a named approver | People can use direct or conditional access. Delegated checks require owner approval and can also require consent. |
 | On-call engineer | A scoped read during an incident | Routine changes stay in CI/CD. Emergency execution needs a separately reviewed path. |
 | Platform administrator | A versioned fleet of workspaces | Validate the cost of distribution, offboarding and audit before cloud investment. |
@@ -83,6 +87,8 @@ Choose [Light](GUIDE.md#light-workspaces) for an offline command or a project wi
 Measure time to the first command separately from time to a successful browser click. The current browser path still needs the Debian desktop image. The next comparison should trim its dependencies and measure cold download, memory and compatibility before changing the default.
 
 ## Release checks
+
+Run [the development checks](INTERFACES.md) for changed commits, alias limits, denied reads, one-use approvals and temporary file staging. The fixture uses a simulated authenticated identity. Test a customer gateway separately.
 
 Follow the [interface checklist](INTERFACES.md) and run `python3 tools/check_interfaces.py`. Check both host installations with `python3 tools/test_harness_plugins.py --hosts --binary target/release/deskvm.app/Contents/MacOS/deskvm`. A passed automated run still leaves human handoff, live provider authentication and organization controls to verify independently.
 

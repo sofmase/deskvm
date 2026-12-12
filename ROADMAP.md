@@ -6,6 +6,12 @@ DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs
 
 [Local profiles](docs/WORKSPACE-PROFILES.md), [chat onboarding](docs/AGENT-START.md), [personal vaults](docs/PERSONAL-VAULTS.md) and [self-hosted checks](integrations/access/README.md) work without a DeskVM cloud account. The optional service can ask for employee consent before owner approval of a delegated check. Team assignment and broader policies remain proposals.
 
+## Development workspaces
+
+The [local development flow](docs/DEVELOPMENT.md) covers one feature across several reviewed commits, approval of an exact HTTPS resource, and optional operator-run reads. Each new resource is requested at the step that needs it. Keep regular publishing in CI/CD.
+
+The next local milestone is a complete dependency install against a controlled test registry with per-package limits and audit evidence. Validate compatibility, interrupted requests, retention and cold setups before enabling a team pilot. Keep broad CLI authentication, production changes and organizational distribution outside this preview. [Organization design](docs/CLOUD-DESIGN.md)
+
 ## What the others do, and what we take
 
 | Feature | Lima | UTM | Tart | OrbStack | deskvm |

@@ -4,6 +4,8 @@
 
 Pick an existing login for one use in a dedicated browser or terminal. DeskVM creates a separate Debian VM called **DeskVM Vault** for the provider client and the record picker. The Mac coordinates a delivery between two local VMs. Use a trusted Mac and test data. No browser extension, DeskVM cloud account or enterprise secrets service is required.
 
+For an agent requesting a private build input, configure a [named development read](DEVELOPMENT.md) on an operator service. Never pair the agent with a personal vault or pass a login through the chat.
+
 ## Try it without an account
 
 1. Choose **Quick Launch → Manage Workspaces… → New Workspace… → New Terminal…**. Create a dedicated terminal.

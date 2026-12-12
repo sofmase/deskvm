@@ -2,6 +2,16 @@
 
 A person should be able to ask for a result in an existing agent workflow. The first ordinary Linux task should not require creating a key, copying a project path, describing a resource profile or identifying a chat.
 
+## Development review
+
+| Task | Mac control | Owner CLI | Agent |
+| --- | --- | --- | --- |
+| Install a release image | VMs → Install Debian Image… | `debian-image list` and `debian-image import FILE`, also via `api` | Hand off to the owner. No image path or account is accepted by MCP |
+| Copy several commits | Connect a harness → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
+| Request a named input | Standard VM → Review files → Resources… then Run details | `workspace template preview`, `workspace call` and `workspace owner` | Paired `workspace_profile`, `request_workspace_https`, then `fetch_workspace_resource` with a trusted digest or one approved command |
+
+The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model cannot choose local folders, supply a provider record, or approve a read through these tools.
+
 ## Before editing
 
 1. Read [AGENTS.md](../AGENTS.md), the owner decisions and the current claims. Identify one user task and who may perform each action.
@@ -38,12 +48,14 @@ cargo test --release --locked
 ./build.sh
 APP=target/release/deskvm.app/Contents/MacOS/deskvm
 python3 tools/test_harness_plugins.py --hosts --binary "$APP"
+python3 tools/test_development.py "$APP"
+python3 -m unittest discover -s integrations/access
 python3 tools/test_agent_library.py "$APP"
 python3 tools/test_agent_entry.py "$APP"
 python3 tools/test_agent_entry.py "$APP" --live empty
 python3 tools/test_agent_entry.py "$APP" --live demo --observe
 ```
 
-Use the MCP SDK test environment for the last three commands. The app itself needs no Python installation for the built-in MCP path. Supply `--image` with the correct pinned QCOW2 for an offline test. The desktop image also enables the native test’s extra stopped-VM checks. Use `DESKVM_BROWSER_PACK=/absolute/path/to/workspace-browser-v2.tar ./build.sh` to include the verified Firefox runtime. Release testing of browser onboarding must use the packaged runtime. If absent, test and record the unavailable path.
+Use the MCP SDK test environment for the adapter tests. The app itself needs no Python installation for the built-in MCP path. Supply `--image` with the correct pinned QCOW2 for an offline test. Use the desktop image for `--live demo` and the base image for `--live empty`. The desktop image also enables the native test’s extra stopped-VM checks. Use `DESKVM_BROWSER_PACK=/absolute/path/to/workspace-browser-v2.tar ./build.sh` to include the verified Firefox runtime. Release testing of browser onboarding must use the packaged runtime. If absent, test and record the unavailable path.
 
 For every changed feature, include success, refusal, error, cancellation or stale control, and reconnect where applicable. Verify the actual packaged artifacts. State what was exercised directly, what was inspected statically and what remains open. A test that observes a browser image does not count as physical keyboard input, a returned decision or patch export. Apply the same checklist when reviewing or merging a contributor's change.

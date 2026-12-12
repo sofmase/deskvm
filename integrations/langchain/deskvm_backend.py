@@ -20,7 +20,7 @@ from langchain_core.tools import tool
 
 # Source checkouts keep the common helper one directory above the adapter.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from deskvm_files import FILE as _FILE
+from deskvm_files import FILE as _FILE, resource_command
 
 
 class RunStopped(RuntimeError):
@@ -270,23 +270,33 @@ class DeskVMSandbox(BaseSandbox):
 
         @tool(return_direct=True)
         def request_https_access(host: str) -> dict:
-            """Ask the Mac owner to allow one HTTPS GET to this exact public hostname."""
+            """Ask the Mac owner to allow one HTTPS GET to this exact profile destination, including /deskvm/v1/NAME if present."""
             request_id = operation_id()
             operation = hashlib.sha256(f"deskvm-get:{request_id}".encode()).hexdigest()
             return self.request_https(request_id, operation, host)
 
         @tool
         def fetch_approved_text(request_id: str, path: str) -> dict:
-            """Fetch text from an approved host. Supply an absolute path and its request ID."""
+            """Fetch text from an approved host. Supply its request ID. For a named resource pass the exact /deskvm/v1/NAME path."""
             grant = self.status()["workspace"].get("network")
             if grant is None or grant["request"] != request_id:
                 raise ValueError("No matching network request in this workspace.")
+            host, _, fixed = grant["host"].partition("/")
+            if fixed and path != "/" + fixed:
+                raise ValueError("Use the exact approved resource path.")
             if not path.startswith("/") or path.startswith("//") or "#" in path:
                 raise ValueError("Choose an absolute path on the approved host.")
             return self.run_approved(request_id, grant["operation"],
-                                     ["/usr/local/bin/deskvm-get", f"https://{grant['host']}{path}"])
+                                     ["/usr/local/bin/deskvm-get", f"https://{host}{path}"])
 
-        return [request_https_access, fetch_approved_text]
+        @tool
+        def fetch_workspace_resource(request_id: str, sha256: str) -> dict:
+            """Stage a named resource in guest /tmp after approval. Use its reviewed SHA-256."""
+            grant = self.status()["workspace"].get("network")
+            argv = resource_command(grant, request_id, sha256)
+            return self.run_approved(request_id, grant["operation"], argv)
+
+        return [request_https_access, fetch_approved_text, fetch_workspace_resource]
 
     def browser_tools(self):
         """Expose only this workspace's managed Firefox window to the harness."""

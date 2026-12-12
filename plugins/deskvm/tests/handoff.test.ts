@@ -112,3 +112,15 @@ test('paired scope emits only a fixed notice and never persists guidance', async
   expect(messages[0]).not.toContain('PRIVATE')
   expect((await $.command.run(status)).text).not.toContain('PRIVATE')
 })
+
+test('the development copy uses a fixed message without repository data', async ($, on) => {
+  const messages: string[] = []
+  on('ui.log', ($, e) => { messages.push(e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: JSON.stringify({
+    ...scope, phase: 'queued', profile: 'offline', repository: 'PRIVATE'
+  }) }))
+  await $.tool.call({ tool: 'mcp__deskvm__acquire_workspace', source: 'development' })
+  expect(messages.length).toBe(1)
+  expect(messages[0]).toContain('offline development copy')
+  expect(messages[0]).not.toContain('PRIVATE')
+})

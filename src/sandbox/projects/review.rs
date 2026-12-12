@@ -54,6 +54,14 @@ fn unpack(source: impl Read) -> Result<Files, String> {
     Ok(files)
 }
 
+pub(super) fn entries(
+    bytes: &[u8],
+) -> Result<impl Iterator<Item = (String, bool, Vec<u8>)> + use<>, String> {
+    Ok(unpack(bytes)?
+        .into_iter()
+        .map(|(path, file)| (path, file.executable, file.data)))
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {

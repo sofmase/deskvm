@@ -65,7 +65,9 @@ def check():
     authority = {row["id"]:row["authority"] for row in features}
     for name in ("vault", "check", "handoff", "projects"):
         expect(authority.get(name) == "human", f"Preserve the human decision for {name}")
-    for name in ("connections", "results", "recovery", "folders", "certificates", "network"):
+    expect(authority.get("development") == "human", "Keep the Mac file review in development")
+    expect(authority.get("development-reads") == "paired", "Keep resource reads off the offline starter")
+    for name in ("connections", "results", "recovery", "folders", "certificates", "network", "debian-image"):
         expect(authority.get(name) == "owner", f"Preserve owner control for {name}")
     owner = read("src/sandbox/sessions.rs").split("enum OwnerCommand {", 1)[1].split("\n}", 1)[0]
     actions = {re.sub(r'(?<!^)(?=[A-Z])', '_', a).lower()
@@ -90,6 +92,10 @@ def check():
                  "cancel_workspace_resume", "release_workspace"}
     expect(permitted == tools, f"Review changes to agent permissions {sorted(permitted ^ tools)}")
     expect(read(skill) == read(plugin + skill), "Sync both skill copies")
+    for token in ("development", "fetch_workspace_resource", "/deskvm/v1/"):
+        expect(token in read(skill), f"Skill needs development guidance for {token}")
+    for filename in ("codex/hooks.json", "hooks/register.js"):
+        expect("acquire_workspace" in read(plugin + filename), f"Missing development notice in {filename}")
     for token in ("deskvm_capabilities", "acquire_workspace", "ask_workspace_human", "workspace_decision",
                   "report_workspace_task", "web_project", "workspace_profile"):
         expect(token in read(skill), f"Skill needs {token}")

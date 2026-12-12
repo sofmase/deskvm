@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -37,6 +38,19 @@ def check(binary, image):
                 break
             assert proc.poll() is None
             time.sleep(.1)
+        def menu(action):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(10)
+                sock.connect(str(root / ".deskvm.sock"))
+                sock.sendall((action + "\n").encode())
+                sock.shutdown(socket.SHUT_WR)
+                return sock.makefile().read()
+
+        assert "Install Debian Image…" in menu("menu")
+        quick = menu("quickmenu")
+        for name in ("Quick Launch", "Manage Workspaces…", "New Dedicated Browser…", "Terminal", "Firefox"):
+            assert name in quick, quick
+        print("PASS offline installer menu and existing Quick Launch entries", flush=True)
         command("activity")
         ui("section", index=2)
         view = ui("inspect")
@@ -51,8 +65,13 @@ def check(binary, image):
         assert api("workspace", "template", "list") == []
         print("PASS isolated login, certificate and template discovery", flush=True)
         if image:
-            (root / ".cache").mkdir(exist_ok=True)
-            subprocess.run(["/bin/cp", "-c", image, root / ".cache/deskvm-debian13-desktop-v2-arm64.qcow2"], check=True)
+            choices = api("debian-image", "list")
+            assert len(choices) == 2
+            bad = root / "incomplete"
+            bad.write_bytes(b"fixture")
+            api("debian-image", "import", bad, ok=False)
+            assert api("debian-image", "import", image) == choices[1]
+            assert json.loads(command("debian-image", "import", image)) == choices[1]
             name = "InterfaceTest"
             api("create", name, "--distro", "debian", "--disk", "20", "--cpus", "1", "--memory", "2")
             assert name in api("list")

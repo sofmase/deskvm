@@ -1,5 +1,7 @@
 # Personal workspaces
 
+If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
+
 Give a browser or terminal its own Linux VM, Dock identity and local disk. Keep using the ordinary website or CLI. DeskVM does not require an account, a GitLab token or an agent.
 
 ## Open an admin browser

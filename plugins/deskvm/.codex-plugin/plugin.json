@@ -1,13 +1,13 @@
 {
   "name": "deskvm",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "mcpServers": "./.mcp.json",
   "description": "Run Linux commands and follow workspace handoffs on an Apple silicon Mac.",
   "hooks": "./codex/hooks.json",
   "interface": {
     "displayName": "DeskVM",
     "shortDescription": "Linux guests and human handoff on Apple silicon",
-    "longDescription": "Start a private Light VM, try a handoff or review a project copy. See when the Mac owner needs to take control and check their decision before continuing.",
+    "longDescription": "Start a private Light VM, try a handoff or review copies of one or more repositories. See when the Mac owner needs to take control and check their decision before continuing.",
     "developerName": "Udi Romano",
     "category": "Productivity",
     "websiteURL": "https://github.com/sofmase/deskvm",

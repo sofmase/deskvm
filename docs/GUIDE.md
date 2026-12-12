@@ -1,5 +1,7 @@
 # DeskVM guide
 
+If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
+
 **Choose the task.** Use [My Workspaces](WORKSPACE-PROFILES.md) to open a dedicated app or save a profile, [Agent workspaces](AGENT-START.md) to work on a project copy, and the Library for general-purpose VMs. Each has different controls. For a shared health result, see [service checks](../integrations/access/README.md).
 
 Install and run personal VMs, configure connections and use the workspace tools from your own harness.
@@ -467,7 +469,13 @@ An owner can set limits while pairing. Add a JSON policy file after the baseline
 
 The Mac applies the CPU, memory, command and session limits. The guest mounts the project read-only for each command if requested. Takeover and baseline forks inherit these restrictions. Unknown policy fields or invalid limits reject pairing. Existing clients keep the default writable offline configuration.
 
+### Develop across repositories
+
+[Development workspaces](DEVELOPMENT.md) combine the reviewed commits of several folders. The built-in MCP source is offline. Standard paired projects can also request a pinned package or a development metric. You can review resources and code together, then decide each read separately.
+
 ### Approve a guest HTTPS request from Activity
+
+A destination like `gateway.example.org/deskvm/v1/ui-kit` allows only that path. An entry such as `example.com` allows any path on the host. Never use a whole-host entry for a resource gateway. Use the [named resource flow](DEVELOPMENT.md) to stage a verified artifact in guest storage. Named resources are available under **Review files → Resources…** for standard paired VMs.
 
 Offline is the default. To give a retained workspace the option to request an outbound read, pair its client with a policy listing exact public hostnames and your designated loopback HTTP CONNECT proxy. Replace the example address with the port of your own configured proxy.
 

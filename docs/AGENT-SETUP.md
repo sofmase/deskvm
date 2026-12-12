@@ -36,6 +36,10 @@ Point DeskVM at the directory your harness scans for skills. It creates `deskvm/
 deskvm skill install --dir ./.agents/skills
 ```
 
+## Development access
+
+The bundled starter can request an offline `development` copy across repositories. Install the updated plugin in each host and start a new chat to pick up the new skill and hooks. On an existing paired connection, use `workspace_profile` first. Only an eligible standard connection can request a named resource. `fetch_workspace_resource` stages approved bytes in guest storage and reports the digest. [End-to-end example](DEVELOPMENT.md)
+
 ## Optional paired Python integration
 
 The app includes its MCP and Deep Agents adapters in `deskvm.app/Contents/Resources/integrations/`. For the Python MCP adapter, use a Python environment with `mcp==1.30.0`. In the Library’s connection settings, copy the `mcp_script` path and use the displayed arguments for that chat. The guide below includes a complete configuration.

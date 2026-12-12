@@ -4,6 +4,8 @@ For dedicated browser, terminal and service check setups, use [personal profiles
 
 A template gives several agents the same starting files, guest image and limits. Give a reviewer a read-only copy and a builder a writable copy. Each gets an independent VM. An edit to your Mac checkout after review only enters a new version if you approve it again.
 
+For a feature that spans several repositories, follow [Develop a feature across repositories](DEVELOPMENT.md). The combined baseline includes each folder name and commit. The native picker supports several Git roots in one selection. A single folder retains the working-tree option.
+
 ## Decide whether a profile fits the job
 
 A **profile** describes a job and the limits on its copies. A **template** pins the starting files and environment for one version. The **access policy** determines who can use a profile and under what conditions. A **workspace** is one running or saved instance.
@@ -20,11 +22,12 @@ For example, a reviewer can check a checkout flow with fixture data. If a test a
 
 1. Open **Agent workspaces → Connections → Connect a harness…**. Choose your Git folder, project name, tracked files or latest commit, tools, resources and time limits.
 2. Select **Review files**. Choose **Add guidance…** to enter the three lines above. Each line accepts up to 160 characters. Keep passwords, keys and sensitive details out of these fields. The harness can see them before starting a VM and may send them to its model provider.
+   On a standard workspace, choose **Resources…** in the file review to declare a gateway, resource names and local proxy port. Each exact destination appears in the next review. The selected profile can request those reads. If you save a writable template, the generated extra read-only profile stays offline. Editing resources changes the version. Light stays offline.
 3. Select **Review changes**. Check the new file list, guidance, limits and version. **Edit guidance…** lets you revise the notes or clear all three fields. **Save template** keeps a reusable version without issuing a connection key. **Grant access** pairs this harness directly. Cancel the review to leave the project unsaved.
 4. To reuse a saved version, open **Connect a harness…**. Enter the new harness and project names and choose **Use template…**. Choose the saved name, profile and version. The template supplies the files and limits, replacing the folder and limits in the form.
 5. Choose **Review template**. Check the version, environment, dependencies, file access, network destinations and deadlines. **Grant access** issues a new private key. Configure the harness using its displayed settings. Revoking this connection is independent of other connections to the same template.
 
-The Library creates an **inspect** profile with read-only project files. If the project permits writes it also creates **work**, which permits writes to the guest copy. The guidance follows the selected file access. For a writable project it applies to **work** only. For a read-only project it applies to **inspect**. Use the CLI for distinct instructions on both profiles in the same version. Both native profiles are offline. A profile made with the CLI can include selected HTTPS destinations. You can review and connect those profiles in the same chooser.
+The Library creates an **inspect** profile with read-only project files. If the project permits writes it also creates **work**, which permits writes to the guest copy. The guidance follows the selected file access. For a writable project it applies to **work** only. For a read-only project it applies to **inspect**. Use the CLI for distinct instructions on both profiles in the same version. Native profiles start offline. A standard profile can request named resources after configuration. The CLI also supports selected whole-host HTTPS destinations. You can review and connect those profiles in the same chooser.
 
 Choose **New copies…** on the connection to review its version and create one or two private VMs. Give a copy to a specific chat when ready. The guest starts with the approved baseline and a new identity. Running processes, previous edits in another VM, installed packages, browser sessions, keys and temporary network grants stay out of the copy.
 

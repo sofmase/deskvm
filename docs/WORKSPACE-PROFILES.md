@@ -7,6 +7,7 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 | [My Workspaces](PERSONAL-WORKSPACES.md) | A reviewed browser, terminal or service check setup | Sign-in, disk, SSH enrollment, vault record and current session |
 | [Agent workspaces](AGENT-START.md) | A fresh offline environment or an approved copy of project files | The chat app, its credentials and its other tools remain on the Mac |
 | [Project templates](WORKSPACE-TEMPLATES.md) | A reviewed baseline and a bounded access profile for a paired project | An individual pairing and a lease for each run |
+| [Development](DEVELOPMENT.md) | A reviewed set of repositories and optional access to named build inputs or metrics | Each network read needs a new grant. Provider access lives on the operator service |
 | [Personal vault](PERSONAL-VAULTS.md) | A person can confirm delivery of one login in a dedicated VM | The destination can see or save the value. The Mac administers both VMs |
 | [Service check](../integrations/access/README.md) | An enrolled person or delegated agent can request one health result | The operator's service uses the key. Authorization and the record stay with that service |
 
@@ -48,6 +49,8 @@ deskvm profile remove REVIEWED_SHA256
 Start with the [chat demo](AGENT-START.md). For regular work, connect an approved project or a version of a [project template](WORKSPACE-TEMPLATES.md). Record the purpose, a trigger and a stop condition. For example, “Run the prepared payments tests. Use on test failures. Stop and show the diff before export.” Review the copy and limits separately. Keep secrets out of prompts and shared metadata.
 
 When available, the paired model calls `workspace_profile` with no arguments. It sees its project's guidance and reviewed limits. It cannot enumerate other connections or start work with that call. Treat text as untrusted context. The profile name does not restrict a shell, a network destination or a provider account. Select a read-only project or an approved write scope explicitly.
+
+For a feature touching the dashboard and API, ask the agent to request a Development copy. Choose both folders in the Mac review. When a private package or a development metric is needed, an explicitly paired job can request the corresponding named read. The profile describes what is available. Opening the workspace does not fetch provider records. [Configuration and limitations](DEVELOPMENT.md)
 
 ## Revisions and withdrawal
 

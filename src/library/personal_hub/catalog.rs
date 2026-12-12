@@ -49,8 +49,8 @@ impl Manager {
         );
         s.option(
             339.,
-            "Work with an agent",
-            "Choose an approved project copy. Personal apps and vaults remain private.",
+            "Develop a feature with an agent",
+            "Choose Git folders and limits. Approve private package reads when needed.",
             "Agent Workspaces…",
             Action::AgentProjects,
         );

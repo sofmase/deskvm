@@ -85,6 +85,14 @@ class Plugins(unittest.TestCase):
             self.assertEqual(specific["hookEventName"], "PostToolUse")
         return raw
 
+    def test_development_notice(self):
+        args = {"source": "development"}
+        state = dict(SCOPE, phase="preparing", profile="offline", detail="PRIVATE")
+        self.assertIn("offline development copy", self.feedback("acquire_workspace", args, state))
+        self.assertFalse(self.feedback("acquire_workspace", {}, state))
+        self.assertFalse(self.feedback("acquire_workspace", args, dict(state, profile="approved_https")))
+        self.assertFalse(self.feedback("acquire_workspace", args, state, error=True))
+
     def test_profile_is_only_a_notice(self):
         payload = {"project": "PRIVATE", "policy": {"read_only": True, "guidance": {"purpose": "PRIVATE"}}}
         self.assertIn("read-only", self.feedback("workspace_profile", {}, payload))

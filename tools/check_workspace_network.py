@@ -42,7 +42,7 @@ def certificates(root):
 
 
 @contextmanager
-def proxy(root):
+def proxy(root, resource=None):
     ctx,pem=certificates(root)
     requested=[];slow=threading.Event();closed=threading.Event()
     class Handler(StreamRequestHandler):
@@ -69,6 +69,10 @@ def proxy(root):
                     if path=="/slow":
                         slow.set()
                         if tls.recv(1)==b"":closed.set()
+                        return
+                    if resource is not None:
+                        body = resource(path)
+                        tls.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()+body)
                         return
                     if path=="/redirect":
                         tls.sendall(b"HTTP/1.1 302 Found\r\nLocation: https://localhost/\r\nContent-Length: 0\r\n\r\n")

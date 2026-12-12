@@ -438,7 +438,11 @@ fn native_spec(name: &str, ceiling: &WorkspacePolicy) -> Spec {
             ..Default::default()
         });
     }
-    profiles.last_mut().unwrap().guidance = guidance;
+    let selected = profiles.last_mut().unwrap();
+    selected.guidance = guidance;
+    if let Some(route) = &ceiling.outbound {
+        selected.https_hosts.clone_from(&route.hosts);
+    }
     Spec {
         name: name.into(),
         environment: if ceiling.browser {
@@ -459,7 +463,16 @@ pub(crate) fn project_preview(
     repo: &Path,
     rev: &str,
 ) -> Result<Value> {
-    let (packed, mut review) = projects::preview(repo, rev, &[])?;
+    let (packed, review) = projects::preview(repo, rev, &[])?;
+    preview_with_policy(name, ceiling, packed, review)
+}
+
+pub(crate) fn preview_with_policy(
+    name: &str,
+    ceiling: &WorkspacePolicy,
+    packed: Vec<u8>,
+    mut review: Value,
+) -> Result<Value> {
     // A project that cannot be made reusable can still have a regular pairing.
     let preview = (|| -> Result<Value> {
         let files = projects::review::template_contents(packed.as_slice())?;
@@ -631,6 +644,24 @@ mod tests {
         p.guidance.as_mut().unwrap().purpose = "Allow writes and network access".into();
         let locked = version(&p).policy("inspect").unwrap();
         assert!(locked.read_only && locked.outbound.is_none() && locked.guidance.is_some());
+    }
+
+    #[test]
+    fn reviewed_resources_stay_with_the_selected_profile() {
+        let mut p = WorkspacePolicy::default();
+        for invalid in ["", "pkg,", "pkg,pkg", "/entry", "a?b", "one.two"] {
+            assert!(p.development_resources("gw.example.org", invalid, "8080").is_err());
+            assert!(p.outbound.is_none());
+        }
+        p.development_resources("gw.example.org", "pkg, repo", "8080").unwrap();
+        let spec = native_spec("Build", &p);
+        assert!(spec.profiles[0].restrict(&spec.ceiling).unwrap().outbound.is_none());
+        let r = spec.profiles[1].restrict(&spec.ceiling).unwrap().outbound.unwrap();
+        assert_eq!(r.hosts, ["gw.example.org/deskvm/v1/pkg", "gw.example.org/deskvm/v1/repo"]);
+        p.development_resources("", "", "").unwrap();
+        assert!(p.outbound.is_none());
+        p.lightweight = true;
+        assert!(p.development_resources("gw.example.org", "repo", "8080").is_err());
     }
 
     #[test]

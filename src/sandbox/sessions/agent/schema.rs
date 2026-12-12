@@ -12,7 +12,7 @@ fn property(key: &str) -> Value {
             json!({"type":"object","properties":{"session":id,"run":id,"version":{"type":"integer","minimum":1}},"required":["session","run","version"],"additionalProperties":false})
         }
         "source" => {
-            json!({"type":"string","enum":["empty","preview","demo","project","web_project"],"default":"empty"})
+            json!({"type":"string","enum":["empty","preview","demo","project","web_project","development"],"default":"empty"})
         }
         "profile" => json!({"type":"string","enum":["offline"]}),
         "state" => {
@@ -40,7 +40,7 @@ pub(super) fn tools() -> &'static Vec<Value> {
     TOOLS.get_or_init(||[
         ("deskvm_capabilities","Find DeskVM features, owner actions, CLI routes, and available agent setup. Reads no VM data.","","feature"),
         ("run_in_vm","Run one command in a fresh offline Light VM. All files disappear on exit.","argv","timeout"),
-        ("acquire_workspace","Retain an offline Light VM. Default empty. preview adds Firefox. demo includes the choice page and receipt. project or web_project asks the Mac owner to share the current Git HEAD, with Firefox only for web_project. Reuse request_id for retries. Save session and run. Poll workspace_status. Default 45 min agent time, 60 min until deletion.","request_id","source profile ttl_seconds run_seconds"),
+        ("acquire_workspace","Retain an offline Light VM. Default empty. preview adds Firefox. demo includes the choice page and receipt. project or web_project asks the Mac owner to share the current Git HEAD, with Firefox only for web_project. For a feature across repositories use development. The owner selects and reviews Git roots. Each committed tree gets its own directory under /workspace. Reuse request_id for retries. Save session and run. Poll workspace_status. Default 45 min agent time, 60 min until deletion.","request_id","source profile ttl_seconds run_seconds"),
         ("workspace_status","Read current control, phase and events. Work only while ready and owned by agent. Stop on retained or expired.","workspace","after"),
         ("execute_in_workspace","Execute only in the retained Linux guest. Use stream for long jobs. Reuse operation and arguments on retry.","lease operation argv","timeout stream"),
         ("workspace_command_output","Read a streaming command until done. Save the returned cursor.","lease operation","cursor"),

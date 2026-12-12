@@ -74,8 +74,8 @@ impl Gate {
         let fetch: Fetch = serde_json::from_slice(&data).map_err(|_| "Invalid HTTPS request.")?;
         let scope = self.acquire(&fetch.ticket)?;
         let job = (|| {
-            if fetch.host != scope.grant.host || !self.route.hosts.contains(&fetch.host) {
-                return Err("Destination does not match the approved host.".into());
+            if !self.route.permits(&scope.grant.host, &fetch.host, &fetch.path) {
+                return Err("Destination does not match the approved host or resource.".into());
             }
             if !fetch.path.starts_with('/')
                 || fetch.path.starts_with("//")

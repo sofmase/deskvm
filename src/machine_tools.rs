@@ -161,9 +161,10 @@ fn valid_api(args: &[String]) -> bool {
             | "open" | "vaults" | "browser" | "create" | "shortcut" | "access",
             ..,
         ] => true,
+        ["debian-image", "list"] | ["debian-image", "import", _] => true,
         ["workspace", "install-browser-runtime", _]
         | ["workspace", "template", "list" | "show" | "preview", ..]
-        | ["project", "preview", ..] => true,
+        | ["project", "preview" | "bundle-preview" | "bundle-save", ..] => true,
         ["quick-app", _] => UnixStream::connect(socket_path()).is_ok(),
         ["ssh", _, _, ..] => true,
         [

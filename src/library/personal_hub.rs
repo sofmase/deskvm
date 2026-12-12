@@ -231,8 +231,8 @@ impl Manager {
             s.option(217., "Work in a terminal", "Use a dedicated Linux shell. Choose a login from your vault only when you need it.", "New Terminal…", Action::Terminal);
             s.option(
                 308.,
-                "Give an agent a project",
-                "Review the files, tools and time limit before the agent gets a working copy.",
+                "Develop a feature with an agent",
+                "Review one or more Git repositories. The agent works on copies in a separate VM.",
                 "Agent Workspaces…",
                 Action::AgentProjects,
             );

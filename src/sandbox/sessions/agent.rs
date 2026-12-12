@@ -192,7 +192,7 @@ fn invoke(chat: &str, tool: &str, input: &Value) -> Result<Value> {
     }
 }
 
-const HELP: &str = "deskvm capabilities [FEATURE]\ndeskvm agent tools\ndeskvm agent call TOOL --conversation CHAT   (JSON arguments on stdin)\ndeskvm agent install codex|claude\ndeskvm mcp [--conversation CHAT]\n\nUse acquire_workspace with source empty, preview, demo, project or web_project. Project access requires the Mac owner's review.";
+const HELP: &str = "deskvm capabilities [FEATURE]\ndeskvm agent tools\ndeskvm agent call TOOL --conversation CHAT   (JSON arguments on stdin)\ndeskvm agent install codex|claude\ndeskvm mcp [--conversation CHAT]\n\nUse acquire_workspace with source empty, preview, demo, project, web_project or development. Project access requires the Mac owner's review.";
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
     let a = args.iter().map(String::as_str).collect::<Vec<_>>();

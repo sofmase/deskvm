@@ -1540,6 +1540,7 @@ enum Action {
     Quit,
     Login,
     InstallCli,
+    DebianImage,
     Autostart(String),
 }
 
@@ -1666,6 +1667,33 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
                 alert.setMessageText(&ns("Could not change Open at login"));
                 alert.setInformativeText(&ns(&e));
                 alert.runModal();
+            }
+        }
+        Action::DebianImage => {
+            use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseDirectories(false);
+            panel.setCanChooseFiles(true);
+            panel.setAllowsMultipleSelection(false);
+            panel.setMessage(Some(&ns("Choose a DeskVM Debian image from GitHub. Use base for commands or desktop for browser and personal workspaces. DeskVM checks the release digest before installing.")));
+            panel.setPrompt(Some(&ns("Verify & Install")));
+            if panel.runModal() == NSModalResponseOK
+                && let Some(path) = panel.URL().and_then(|url| url.path())
+            {
+                let path = std::path::PathBuf::from(path.to_string());
+                std::thread::spawn(move || {
+                    let result = debian::import_image(&path);
+                    DispatchQueue::main().exec_async(move || {
+                        let alert = NSAlert::new(MainThreadMarker::new().unwrap());
+                        let (title, message) = match result {
+                            Ok(value) => ("Debian image ready", format!("Verified {}. You can retry the workspace now.", value["file"].as_str().unwrap_or_default())),
+                            Err(reason) => ("Could not install Debian", reason),
+                        };
+                        alert.setMessageText(&ns(title));
+                        alert.setInformativeText(&ns(&message));
+                        alert.runModal();
+                    });
+                });
             }
         }
         Action::InstallCli => {
@@ -1861,6 +1889,7 @@ impl AppsMenu {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login_item = self.item(menu, "Open deskvm at login", Some(Action::Login));
         login_item.setState(if login::enabled() { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        self.item(menu, "Install Debian Image…", Some(Action::DebianImage));
         self.item(menu, "Install Terminal Command", Some(Action::InstallCli));
         self.item(menu, "Open deskvm…", Some(Action::Library));
     }

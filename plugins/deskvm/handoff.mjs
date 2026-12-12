@@ -37,6 +37,17 @@ export function profileNotice(reply) {
   }
 }
 
+export function developmentNotice(input, reply) {
+  if (input?.source !== 'development') return
+  const data = payload(reply)
+  if (!scope(data) || data.profile !== 'offline' ||
+      !['queued', 'preparing', 'ready'].includes(data.phase)) return
+  return {
+    message: 'DeskVM · offline development copy',
+    hint: 'Wait for ready status. Check the reviewed folders in /workspace. Keep credentials out of the copy and ask the owner to review changes before release.'
+  }
+}
+
 export function handoff(tool, input, reply) {
   const ask = tool === 'mcp__deskvm__ask_workspace_human'
   if (!ask && tool !== 'mcp__deskvm__workspace_decision' && tool !== 'mcp__deskvm__workspace_status') return
