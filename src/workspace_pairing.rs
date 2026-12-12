@@ -219,6 +219,7 @@ impl Manager {
     fn pairing_form(&self,from_vault:bool) -> Option<PairingSetup> {
         let mut draft = PairingSetup::default();
         let mut advanced=false;
+        let mut configure_access=false;
         let browser_installed = sessions::browser_installed();
         let mut memory_choice = 0;
         let mut tool_choice = 0;
@@ -234,13 +235,20 @@ impl Manager {
         loop {
             let dialog = NSAlert::new(self.mtm());
             dialog.setMessageText(&ns(if from_vault {"1 of 3   ·   Choose project files"} else {"1 of 2   ·   Choose project files"}));
-            dialog.setInformativeText(&ns("Choose one or more Git folders. You’ll see what the agent can read before sharing anything."));
+            dialog.setInformativeText(&ns("Choose one or more Git folders. Review the copy before sharing."));
             dialog.addButtonWithTitle(&ns(if from_vault {"Choose tool access"} else {"Review files"}));
             dialog.addButtonWithTitle(&ns("Cancel"));
             let content = flipped(self.mtm(),rect(0.,0.,580.,if advanced {402.} else {218.}));
             self.pairing_option_button(&content,"Choose folder…",1002,429.,0.,151.);
             if !from_vault {self.pairing_option_button(&content,"Use template…",1003,0.,139.,151.);}
             self.pairing_option_button(&content,if advanced {"Hide advanced"}else{"Advanced…"},1004,if from_vault {0.} else {164.},139.,151.);
+            let access_now=unsafe{NSButton::checkboxWithTitle_target_action(&ns("Set up secrets and network"),None,None,self.mtm())};
+            if !from_vault{
+                access_now.setFrame(rect(334.,142.,245.,24.));
+                access_now.setState(if configure_access {1}else{0});
+                access_now.setTag(2011);
+                content.addSubview(&access_now);
+            }
             let heading = |title: &str, y: f64| {
                 let l = label(title, 12.0, false, false, self.mtm());
                 l.setFrame(rect(0.0, y + 3.0, 160.0, 22.0));
@@ -269,7 +277,7 @@ impl Manager {
                 content.addSubview(&p);
                 p
             };
-            let project = field("Project name", &draft.project, 2002, 36.0);
+            let project = field("Workspace name", &draft.project, 2002, 36.0);
             let repository = field(
                 "Git folder",
                 &draft.repository.to_string_lossy(),
@@ -357,9 +365,9 @@ impl Manager {
                     v.removeFromSuperview();
                 }
             }
-            let note = if from_vault {"Requires a paired MCP client. Multiple folders use their latest commits."} else if multiple {"Multiple folders use their latest commits. Originals stay on your Mac."}
-                else if advanced && !browser_installed {"For Firefox, install the runtime in Agent projects → Advanced."}
-                else {"Starts offline. You can add tool access during review."};
+            let note = if from_vault {"Choose tools and secrets next. Multiple folders use their latest commits."} else if multiple {"Multiple folders use their latest commits. Originals stay on your Mac."}
+                else if advanced && !browser_installed {"For Firefox, install the runtime in Agent connections → Advanced."}
+                else {"Offline by default. You can review all files before granting access."};
             let info=label(note,12.,false,true,self.mtm());
             info.setFrame(rect(2.,if advanced {379.} else {182.},573.,22.));
             content.addSubview(&info);
@@ -369,6 +377,7 @@ impl Manager {
             if answer == 1001 {
                 return None;
             }
+            configure_access=access_now.state()==1;
             tool_choice = browser.indexOfSelectedItem() as usize;
             memory_choice = memory.indexOfSelectedItem() as usize;
             let &(_, lightweight, firefox) = tools.get(tool_choice)?;
@@ -451,6 +460,14 @@ impl Manager {
                     "Choose an existing Git folder or enter its full path.",
                 );
                 continue;
+            }
+            if !from_vault && configure_access {
+                if draft.policy.lightweight {
+                    self.alert("Light runs offline","Choose standard tools in Advanced to connect a vault or allow HTTPS.");
+                    advanced=true;
+                    continue;
+                }
+                if !self.edit_resources(&mut draft,false){continue;}
             }
             return Some(draft);
         }
@@ -1333,7 +1350,7 @@ impl Manager {
         std::thread::spawn(move || {
             let result = (|| -> Result<serde_json::Value, String> {
                 if setup.policy.browser && !sessions::browser_installed() {
-                    return Err("The Firefox runtime is unavailable. Install it from Agent projects → Advanced…, then review the connection again.".into());
+                    return Err("The Firefox runtime is unavailable. Install it from Agent connections → Advanced…, then review the connection again.".into());
                 }
                 let id = review["baseline"]
                     .as_str()
@@ -1385,14 +1402,38 @@ impl Manager {
         });
     }
 
+    fn copy_chat_request(&self,name:&str,id:&str,https:bool){
+        let dialog=NSAlert::new(self.mtm());
+        dialog.setMessageText(&ns(&format!("Use {name} in chat")));
+        dialog.setInformativeText(&ns("Copy a request, add your task in Codex or Claude Code and confirm on this Mac. The request contains a workspace ID only. Each new instance needs your approval."));
+        dialog.addButtonWithTitle(&ns("Cancel"));
+        dialog.addButtonWithTitle(&ns("Copy offline request"));
+        if https{dialog.addButtonWithTitle(&ns("Copy with approved HTTPS"));}
+        let profile=match dialog.runModal(){1001=>"offline",1002 if https=>"approved_https",_=>return};
+        copy_text(&format!("Use DeskVM acquire_workspace with source workspace, workspace_id {id}, profile {profile} and a new request_id. Wait for my approval. My task is "));
+    }
+
     fn show_connection(&self, connection: &serde_json::Value) {
         let summary=NSAlert::new(self.mtm());
         summary.setMessageText(&ns("Project access"));
         let name=connection["project"].as_str().unwrap_or("Project");
-        summary.setInformativeText(&ns(&format!("{name}\n\nThis project requires a paired MCP client. Use Connection settings to finish setup in your agent. The regular chat plugin stays separate.\n\nOnce connected, start a task in chat. Open Workspaces to review requests or connect a vault. Revoke access in Agent projects.")));
+        let paired=connection["client_key"].is_string();
+        let chat=connection["label"]=="Chat workspace" && !paired;
+        let tip=if paired {"Use in chat with the DeskVM plugin, or choose Connection settings for a paired MCP client."}
+            else if chat {"Start another instance from the original chat. Disconnect here to revoke access."}
+            else {"Use the paired MCP client that created this connection."};
+        summary.setInformativeText(&ns(&format!("{name}\n\n{tip}")));
         summary.addButtonWithTitle(&ns("Done"));
-        summary.addButtonWithTitle(&ns("Connection settings…"));
-        if summary.runModal()!=1001 {return;}
+        if !chat {summary.addButtonWithTitle(&ns("Connection settings…"));}
+        if paired {summary.addButtonWithTitle(&ns("Use in chat…"));}
+        let selected=summary.runModal();
+        if paired && selected==1002 {
+            if let Some(client)=connection["client"].as_str(){
+                self.copy_chat_request(name,&sessions::workspace_id(client,name,None),connection["policy"]["outbound"].is_object());
+            }
+            return;
+        }
+        if chat || selected!=1001 {return;}
         let settings = serde_json::json!({
             "binary":std::env::current_exe().ok(), "client_key":connection["client_key"],
             "mcp_script": crate::cli::resource("integrations/mcp/deskvm_mcp.py"),
@@ -1403,7 +1444,7 @@ impl Manager {
         let dialog = NSAlert::new(self.mtm());
         dialog.setMessageText(&ns("Connection settings"));
         dialog.setInformativeText(&ns(if connection["client_key"].is_null() {
-            "This connection was configured outside Agent projects. Use its original key file with the DeskVM adapter and this library."
+            "This connection was configured outside Agent connections. Use its original key file with the DeskVM adapter and this library."
         } else {
             "In your MCP client, launch Python with -B, the mcp_script path, and mcp_args. Replace YOUR_CHAT_ID with this chat's stable ID. For multiple chats, omit --conversation and supply io.deskvm/conversation metadata on each call. Deep Agents uses its Client.conversation setting. Keep the key file private. Manage this connection in the Library."
         }));

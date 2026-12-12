@@ -19,6 +19,11 @@ const PAGE: usize = 6;
 #[derive(Clone)]
 enum Action {
     List(usize),
+    Instances(String,usize),
+    Fresh(String),
+    NewAgent,
+    Chat(String),
+    Plugin,
     VaultStart,
     VaultProject,
     Vaults(Option<String>),
@@ -31,6 +36,7 @@ enum Action {
     Filter(Filter),
     Run(String, String),
     History,
+    Activity,
     Reuse(String),
     Extras,
     Technical(String),
@@ -188,6 +194,7 @@ impl Manager {
         s.button(643.,14.,165.,"‹ Workspaces",Action::List(0));
         s.primary(19.,84.,137.,"Open",Action::Open(vm.into()));
         s.button(168.,84.,178.,"Mac Shortcut…",Action::Shortcut(vm.into()));
+        if t.current_image() {s.button(369.,84.,198.,"New instance…",Action::Fresh(t.digest()));}
         s.line(144.);
         s.text(24.,169.,744.,"Access",16.,true,false);
         if t.binding().is_some() {
@@ -207,7 +214,8 @@ impl Manager {
             if can_send {s.button(19.,235.,178.,"Use Secret…",Action::Vaults(Some(vm.into())));}
             if t.id()=="foot" {s.button(210.,235.,168.,"Approvals…",Action::Connect(vm.into()));}
         }
-        s.text(24.,283.,763.,"Files and sign-ins persist. Sign out at the provider when finished.",12.,false,true);
+        s.text(24.,278.,763.,"Standard outbound network · Clipboard and shared folders off",12.,false,true);
+        s.text(24.,301.,763.,"Files and sign-ins persist. Sign out at the provider when finished.",12.,false,true);
         if let Some(g)=&t.guidance {
             for (i,line) in [format!("Purpose   {}",g.purpose),format!("Use when   {}",g.use_when),format!("Stop when   {}",g.stop_when)].iter().enumerate() {
                 s.text(24.,333.+i as f64*25.,759.,line,13.,false,false);
@@ -290,6 +298,11 @@ impl Manager {
                 }
             }
             Action::New => self.new_workspace(),
+            Action::Instances(id,page) => self.instances(&id,page),
+            Action::Fresh(pin) => self.fresh(&pin)?,
+            Action::Chat(pin) => self.use_in_chat(&pin)?,
+            Action::Plugin => self.agent_setup(),
+            Action::NewAgent => {self.open_agent_section(LibraryPage::Connections); self.start_project(false);},
             Action::Filter(filter) => self.select_filter(filter),
             Action::Reuse(vm) => self.reuse(&vm, &personal::get(&vm)?),
             Action::Extras => self.more_starters(),
@@ -298,6 +311,7 @@ impl Manager {
                 self.alert("Workspace information", &format!("{}\n\nVM name  {vm}\nRevision  {}\nProfile SHA-256\n{}", t.summary(), t.revision(), t.digest()));
             }
             Action::Connections => self.open_agent_section(LibraryPage::Connections),
+            Action::Activity => self.show_activity(),
             Action::History => self.open_agent_section(LibraryPage::History),
             Action::Run(id, run) => {
                 let valid = sessions::workspace_shortcuts()

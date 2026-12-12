@@ -83,8 +83,8 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         Template::terminal(&v[0], Some((&v[1], &v[2])))
     } else {
         let dialog=NSAlert::new(m.mtm());
-        dialog.setMessageText(&ns("Open a Linux terminal"));
-        dialog.setInformativeText(&ns("Name the Mac shortcut. Files and tools stay in a separate VM. Shared folders and clipboard sync are off."));
+        dialog.setMessageText(&ns("New terminal workspace"));
+        dialog.setInformativeText(&ns("Enter a name. Your files and tools stay here between visits."));
         let name=NSTextField::textFieldWithString(&ns("Terminal"),m.mtm());
         name.setTag(2163);
         name.setFrame(rect(0.,0.,356.,25.));

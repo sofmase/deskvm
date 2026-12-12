@@ -38,7 +38,7 @@ export function profileNotice(reply) {
     ? ' Brokered uses a placeholder for approved GET requests. Never display it or switch to Direct. Leave approvals to the owner.'
     : ''
   const local = policy.local_vault === true
-    ? ' Before a vault command check local_vault_connected. If disconnected, ask the owner to open the matching task under Vaults → Existing tasks and choose Connect vault in Run details. Never select a record.'
+    ? ' Before a vault command check local_vault_connected. If disconnected, ask the owner to open the matching task under Settings → Secrets → Existing tasks and choose Connect vault in Run details. Never select a record.'
     : ''
   const resources = Array.isArray(policy.tools) && policy.tools.length > 0
     ? ' For a matching task run the exact reviewed tool command on approved_https. No separate resource request. Never ask for a token. Respect owner decisions.' + direct + broker + local
@@ -52,8 +52,20 @@ export function profileNotice(reply) {
 }
 
 export function developmentNotice(input, reply) {
-  if (input?.source !== 'development') return
   const data = payload(reply)
+  if (input?.source === 'workspace' || input?.setup) {
+    const saved = input.source === 'workspace'
+    if (!scope(data) || !['queued','preparing','ready'].includes(data.phase) ||
+        data.profile !== (input.profile ?? 'offline') ||
+        (saved ? !/^[0-9a-f]{64}$/.test(input.workspace_id ?? '') : data.profile !== 'offline')) return
+    return {
+      message: saved ? 'DeskVM · reviewed workspace instance' : 'DeskVM · chat workspace instance',
+      hint: 'Wait for ready and agent control. Follow the reviewed limits. Never request or print a credential. ' +
+        (saved ? 'Check local_vault_connected before a vault-backed command. A new instance needs a new Mac decision.'
+               : 'For another clean instance in this chat, reuse the exact setup and source with a new request ID and reuse set to the original request ID.')
+    }
+  }
+  if (input?.source !== 'development') return
   if (!scope(data) || data.profile !== 'offline' ||
       !['queued', 'preparing', 'ready'].includes(data.phase)) return
   return {
@@ -77,7 +89,7 @@ export function handoff(tool, input, reply) {
     return {
       run, version: result.version, waiting: true,
       message: 'Review in DeskVM  ' + url,
-      hint: 'Show this exact run link and yield. Viewing a workspace does not transfer control. Check workspace_decision with the same workspace and request ID before continuing.'
+      hint: 'Show this exact run link and yield. Opening the link does not transfer control. Ask for help on a trusted page only. Never ask for passwords in chat. Check workspace_decision with the same workspace and request ID before continuing.'
     }
   }
 
@@ -95,7 +107,7 @@ export function handoff(tool, input, reply) {
     if (decision.kind === 'returned') {
       return {
         run, version: lease.version, message: 'DeskVM control returned',
-        hint: 'Read the matching decision and note. Respect its scope. Use only the fresh lease and observe the window again before input.'
+        hint: 'Read the matching decision and note. Respect its scope. Use only the fresh lease and observe the window again before input. A signed-in session can carry authority. Stay within the agreed task.'
       }
     }
   }

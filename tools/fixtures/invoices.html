@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Review required</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4fa;color:#102739;font:17px system-ui}
+header{display:flex;align-items:center;background:#132c43;color:white;height:75px;padding:0 46px;gap:15px}
+header b{font-size:21px}i{color:#68f0bc;font-size:34px;font-style:normal}
+small{margin-left:auto;color:#b6cedd;letter-spacing:1px}main{margin:48px auto;width:calc(100% - 96px)}
+strong{font-size:14px;letter-spacing:1.8px;color:#177353}h1{font-size:37px;margin:10px 0}
+p{color:#506278;margin:6px 0}button{position:absolute;left:48px;top:314px;min-width:330px;
+height:60px;background:#006852;color:white;border:0;border-radius:12px;font:600 17px system-ui;cursor:pointer}
+button:hover{background:#014d41}button:active{transform:scale(.98)}
+aside{position:absolute;top:425px;font-size:14px;color:#536477}section{background:white;padding:12px 24px;border-radius:14px;margin-top:22px}
+div{display:flex;justify-content:space-between;border-bottom:1px solid #ebeff6;padding:15px 0}
+div:last-child{font-weight:700;border:0;color:#08604d}em{font-style:normal;font-variant-numeric:tabular-nums}
+</style>
+<header><i>◩</i><b>Northline</b> &nbsp; / &nbsp; Billing <small>OFFLINE DEMO</small></header>
+<main>
+<strong>MONTHLY REPORT &nbsp; / &nbsp; NOVEMBER</strong>
+<h1>Choose an account</h1>
+<p>Use the sample account to review this month’s invoices.</p>
+<button>Continue as Morgan Chen &nbsp; →</button>
+<aside>Sample data only. No password required.</aside>
+</main>
+<script>
+const main = document.querySelector('main'), button = document.querySelector('button')
+const invoices = [['Compute',2640],['Storage',1120],['Network',520]]
+const money = value => '$' + value.toLocaleString('en-US')
+button.onclick = () => {
+  if (!sessionStorage.account) {
+    sessionStorage.account='Morgan Chen'
+    document.title='Account selected'
+    document.querySelector('h1').textContent='Welcome, Morgan'
+    document.querySelector('p').textContent='Northline Studio  ·  Billing  ·  Read access'
+    button.textContent='Generate November report   →'
+    document.querySelector('aside').textContent='This selection lasts for this tab.'
+    return
+  }
+  const total=invoices.reduce((sum,[,amount])=>sum+amount,0)
+  document.title='November | '+invoices.length+' invoices | '+total
+  main.innerHTML='<strong>REPORT READY &nbsp; / &nbsp; '+sessionStorage.account+'</strong><h1>November summary</h1><p>Northline Studio  ·  '+invoices.length+' invoices</p><section>'+
+      [...invoices,['Total',total]].map(([k,v])=>'<div>'+k+'<em>'+money(v)+'</em></div>').join('')+'</section>'
+}
+</script></html>

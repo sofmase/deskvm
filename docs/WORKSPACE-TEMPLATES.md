@@ -24,7 +24,7 @@ For example, a reviewer can check a checkout flow with fixture data. If a test a
 
 ## Save once in the Library
 
-1. Open **Library → Agent projects → Add project…**. Choose your Git folder, project name, tracked files or latest commit, tools, resources and time limits.
+1. Open **Settings → Agent connections → Add project…**. Choose your Git folder, project name, tracked files or latest commit, tools, resources and time limits.
 2. Select **Review files**. Choose **Add guidance…** to enter the three lines above. Each line accepts up to 160 characters. Keep passwords, keys and sensitive details out of these fields. The harness can see them before starting a VM and may send them to its model provider.
    On a standard workspace, use [Add Direct…](DIRECT.md) for per-command credentials, optional file paths and guest executable pins, or **Advanced…** for mediated tool rules. Choose **Tool access…** in the file review to declare a gateway, resource names and local proxy port. Each exact destination appears in the next review. The selected profile can request those reads. If you save a writable template, the generated extra read-only profile stays offline. Editing resources changes the version. Light stays offline.
 3. Select **Review changes**. Check the new file list, guidance, limits and version. **Edit guidance…** lets you revise the notes or clear all three fields. **Save template** keeps a reusable version without issuing a connection key. **Grant access** pairs this harness directly. Cancel the review to leave the project unsaved.

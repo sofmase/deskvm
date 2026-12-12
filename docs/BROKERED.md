@@ -6,7 +6,7 @@ Use a standard paired workspace and test records on a trusted Mac. This local pr
 
 ## Set up an ordinary command
 
-1. Open **Agent projects → Add project…**. Review the project files, then **Tool access… → Local vault**. Add a resource such as `packages`. Leave the proxy port empty for the built-in public HTTPS transport or enter the required loopback CONNECT proxy port.
+1. Open **Settings → Agent connections → Add project…**. Review the project files, then **Tool access… → Local vault**. Add a resource such as `packages`. Leave the proxy port empty for the built-in public HTTPS transport or enter the required loopback CONNECT proxy port.
 2. Choose **Add Brokered…**. Select the resource, enter the exact command and a single service hostname without a scheme or path. Supply a credential scoped by the service to safe reads. The policy allows any supported path on that host. Never use a service that returns authorization data, runs actions on GET or accepts private input addressed to unrelated users.
 3. Choose Bearer, X-API-Key or Basic. For Basic enter the fixed username and choose a password record. The tool must send the placeholder with the matching method. Use **Ask me** to review each GET or **Allow automatically** for repetitive reads in a trusted test service.
 4. Pick an environment variable or a temporary file. Supply an endpoint variable the tool uses for its service URL, or put `{{endpoint}}` into the file. The loopback endpoint has no trailing slash. `{{authority}}` supplies its host and port. `{{secret}}` expands to the placeholder in Brokered mode. **Guest tools…** pins executables just as in Direct.

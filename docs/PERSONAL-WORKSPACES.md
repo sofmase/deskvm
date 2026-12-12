@@ -21,13 +21,13 @@ Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**.
 
 `deskvm personal list` still lists only personal workspaces as JSON, including the VM name, revision, template digest and image status. The Library combines owner views locally. A connected agent cannot enumerate personal workspaces through MCP.
 
-- Start with a browser, terminal or coding agent. **More options…** includes service checks and profile import. Choose **New Workspace…** to add another. **Saved setups** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
+- Start with a browser, terminal or coding agent. **More options…** includes service checks and profile import. Choose **New Workspace…** to add another. **Settings → Saved setups** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
 - **Details** shows the workspace and its access options. Use **Mac Shortcut…** to find or repair the shortcut. Under **Reuse & updates…**, choose **Save to setups** or **Export Profile…**. A saved definition contains no disk or sign-in.
 - A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login
 
-**Details → Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Vaults → In my browser or terminal** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
+**Details → Use Secret…** starts from a browser with a configured HTTPS site or a dedicated terminal. **Settings → Secrets → In my browser or terminal** starts from the record. Select **Try Example** for a synthetic login. The [personal vault guide](PERSONAL-VAULTS.md) covers both paths, the separate vault VM and delivery limits. Your template contains no vault connection or record binding.
 
 ## Reuse a setup
 

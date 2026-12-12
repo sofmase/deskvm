@@ -2,7 +2,11 @@
 
 [Delivery board](WORK.md) · Requests, acceptance checks and remaining work
 
-Use a dedicated workspace on your Mac for the parts of a job that need access. Open a separate browser for sensitive sessions. Give a coding agent the repositories for one feature. In a configured workspace the agent runs `yarn install` normally. Choose [Brokered](docs/BROKERED.md) for reads with a placeholder, [Direct](docs/DIRECT.md) for a trusted command that needs the credential or [mediated reads](docs/TOOL-ACCESS.md) for fixed results.
+**Give each task a place to work.** Open a browser with its own sign-in, let an agent build a feature from reviewed copies, or step in when it needs you. Everything starts in **Workspaces** on your Mac.
+
+A **workspace** is a reusable definition. An **instance** is one use of it. Open an existing instance to continue with its files. Start a fresh one to keep tasks apart. A shared definition carries settings, with access decided separately.
+
+[First steps](docs/FIRST-STEPS.md) · [Configure a workspace in code](docs/WORKSPACES.md) · [Use an agent](docs/AGENT-START.md)
 
 | I want to… | Start here |
 | --- | --- |
@@ -43,23 +47,21 @@ Quick Launch also offers Linux apps such as Firefox. Open a full desktop when yo
 
 The first setup prepares a [clean app disk](docs/PREPARED-APPS.md) on APFS. New browsers and terminals each boot a private copy. Reopen the same shortcut to keep your work.
 
-Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**. A browser you use yourself and a project your agent is building appear in the same list. Choose **Needs attention** to find a pending decision. **Review** opens the request. Taking control is a separate action.
+Open **Workspaces** or **Quick Launch → Manage Workspaces…**. Choose **New Workspace…** if you already have one.
 
-Start with a task. With existing workspaces, choose **New Workspace…** to add another.
+| Task | First action | Next time |
+| --- | --- | --- |
+| Separate a sign-in | Choose **Browser** and name it. | Open the Mac shortcut. Choose **Details → New instance…** for a clean start. |
+| Keep a Linux shell | Choose **Terminal**. | Open it to keep working on the same disk. |
+| Ask an agent for a feature | Install the plugin once. Ask it to create a workspace and let you review the files. | In that chat, ask for a fresh instance of the same setup. |
+| Reuse an approved project | Choose **Agent**, select folders, optionally check **Set up secrets and network**, then review. | Choose **Use in chat…**. Paste the request with your task and confirm on the Mac. |
+| Answer a request | Choose **Review**, then **Take control** if needed. | Return the same session to the agent only when ready. |
 
-| I want to | Where to start |
-| --- | --- |
-| Use a separate login | **Open a separate browser**. Name it and optionally enter a start site. |
-| Keep a Linux shell and files | **Work in a Linux terminal**. Reopen it from Workspaces or its Mac shortcut. |
-| Try a coding task | **Work with a coding agent → Install plugin…**. Use **Try a prompt…** in a fresh chat. |
-| Reuse project access | **Agent projects → Add project…**. Review the copy before granting. A paired MCP client is required. |
-| Use a credential | **Vaults** offers separate paths for your app, a new agent project and eligible running tasks. |
-
-**Saved setups** holds reusable app settings. **Agent activity** shows tasks and history. **Advanced → Virtual machines** keeps the original VM controls. See [first steps](docs/FIRST-STEPS.md) for the full paths.
+**Settings** holds secrets, connections, saved setups and activity. **Advanced → Virtual machines** keeps the original VM controls. [How access works](docs/WORKSPACES.md)
 
 Choose **Quick Launch → New Dedicated Browser…**, choose a name and enter an optional starting hostname. DeskVM creates a separate Linux VM and a Mac shortcut. Drag it to your Dock and use the ordinary website. Sign-ins and downloads stay on that guest disk. The Mac administers the VM and the website still determines the account’s permissions.
 
-Choose **Details → Use Secret…** for a dedicated browser with a start site or a personal terminal. To start from a login, choose **Vaults → In my browser or terminal** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
+Choose **Details → Use Secret…** for a dedicated browser with a start site or a personal terminal. To start from a login, choose **Settings → Secrets → In my browser or terminal** and pick or create a workspace. Try the built-in example with `example.org` before connecting a password manager. [Personal vault guide](docs/PERSONAL-VAULTS.md)
 
 Use [personal workspaces](docs/PERSONAL-WORKSPACES.md) to create a browser or terminal, save a versioned setup and let each colleague sign in independently. For limited access to a specific monitoring record, try the optional [self-hosted check service](integrations/access/README.md) with synthetic data. Run `deskvm skill show` for the bundled agent instructions.
 

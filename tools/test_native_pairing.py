@@ -516,7 +516,7 @@ print('PASS: Deep Agents acquisition and fork plus LangChain disposable defaults
     press("connection", other_id)
     answer("Connection settings…")
     legacy = modal("Done")
-    assert "configured outside Agent projects" in "\n".join(legacy["text"])
+    assert "configured outside Agent connections" in "\n".join(legacy["text"])
     answer("Done")
     first = lib.rpc(key, "acquire", request_id="revoke", project="native-project", conversation="alpha", profile="offline")
     other = lib.rpc(other_key, "acquire", request_id="sibling", project="project-a", conversation="beta", profile="offline")

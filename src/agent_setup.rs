@@ -51,9 +51,9 @@ impl Manager {
     fn agent_prompts(&self) {
         let d=NSAlert::new(self.mtm());
         d.setMessageText(&ns("Try DeskVM in a new chat"));
-        d.setInformativeText(&ns("After installing the plugin, copy one example to Codex or Claude Code. You can inspect requests in Agent activity."));
+        d.setInformativeText(&ns("After installing the plugin, copy one example to Codex or Claude Code. Requests appear in Workspaces."));
         d.setAccessoryView(Some(&self.pairing_text(
-            "Try it without sharing files\n\nStart the DeskVM handoff demo. Ask me to pick a word in Firefox and wait until I return control.\n\nWork on my code\n\nUse DeskVM Development. Let me choose the Git folders. Review a copy of the latest commits, run the available offline tests and show me the results. Leave my originals alone.", 217.)));
+            "Try it without sharing files\n\nStart the DeskVM handoff demo. Ask me to pick a word in Firefox and wait until I return control.\n\nWork on my code\n\nCreate a reusable DeskVM workspace for this feature. Let me choose the Git folders. Review a copy of the latest commits, run the available offline tests and show me the results. Leave my originals alone.", 217.)));
         d.addButtonWithTitle(&ns("Done"));
         d.runModal();
     }

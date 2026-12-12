@@ -11,10 +11,14 @@ fn property(key: &str) -> Value {
         "lease" => {
             json!({"type":"object","properties":{"session":id,"run":id,"version":{"type":"integer","minimum":1}},"required":["session","run","version"],"additionalProperties":false})
         }
+        "setup" => json!({"type":"object","additionalProperties":false,"required":["name"],
+            "properties":{"name":{"type":"string","minLength":1},"read_only":{"type":"boolean"},
+            "guidance":{"type":"object","additionalProperties":false,"required":["purpose","use_when","stop_when"],
+            "properties":{"purpose":{"type":"string","minLength":1},"use_when":{"type":"string","minLength":1},"stop_when":{"type":"string","minLength":1}}}}}),
         "source" => {
-            json!({"type":"string","enum":["empty","preview","demo","project","web_project","development"],"default":"empty"})
+            json!({"type":"string","enum":["empty","preview","demo","project","web_project","development","workspace"],"default":"empty"})
         }
-        "profile" => json!({"type":"string","enum":["offline"]}),
+        "profile" => json!({"type":"string","enum":["offline","approved_https"]}),
         "state" => {
             json!({"type":"string","enum":["working","ready_for_review","completed","failed","disconnected"]})
         }
@@ -40,7 +44,7 @@ pub(super) fn tools() -> &'static Vec<Value> {
     TOOLS.get_or_init(||[
         ("deskvm_capabilities","Find DeskVM features, owner actions, CLI routes, and available agent setup. Reads no VM data.","","feature"),
         ("run_in_vm","Run one command in a fresh offline Light VM. All files disappear on exit.","argv","timeout"),
-        ("acquire_workspace","Retain an offline Light VM. Default empty. preview adds Firefox. demo includes the choice page and receipt. project or web_project asks the Mac owner to share the current Git HEAD, with Firefox only for web_project. For a feature across repositories use development. The owner selects and reviews Git roots. Each committed tree gets its own directory under /workspace. Reuse request_id for retries. Save session and run. Poll workspace_status. Default 45 min agent time, 60 min until deletion.","request_id","source profile ttl_seconds run_seconds"),
+        ("acquire_workspace","Start a fresh instance. Use source workspace with the exact workspace_id supplied by the owner to request an existing agent setup. Every new instance needs Mac confirmation. Only this source supports profile approved_https. All other sources are offline. Optional setup names a reusable workspace in this chat, with read_only and guidance. To reuse the original reviewed files and limits send identical setup and source, a new request_id, and reuse set to the first request_id. Never put credentials in setup. Default empty. preview adds Firefox. demo includes the choice page and receipt. project or web_project asks the Mac owner to share the current Git HEAD, with Firefox only for web_project. For a feature across repositories use development. The owner selects and reviews Git roots. Each committed tree gets its own directory under /workspace. Reuse request_id for retries. Save session and run. Poll workspace_status. Default 45 min agent time, 60 min until deletion.","request_id","source profile ttl_seconds run_seconds setup reuse workspace_id"),
         ("workspace_status","Read current control, phase and events. Work only while ready and owned by agent. Stop on retained or expired.","workspace","after"),
         ("execute_in_workspace","Execute only in the retained Linux guest. Use stream for long jobs. Reuse operation and arguments on retry.","lease operation argv","timeout stream"),
         ("workspace_command_output","Read a streaming command until done. Save the returned cursor.","lease operation","cursor"),
@@ -107,6 +111,21 @@ pub(super) fn validate(tool: &str, args: &Value) -> Result<()> {
         .iter()
         .find(|t| t["name"] == tool)
         .ok_or("Unknown DeskVM tool.")?;
+    if tool == "acquire_workspace" {
+        let paired = args["source"] == "workspace";
+        if (paired
+            && (!args["workspace_id"]
+                .as_str()
+                .is_some_and(crate::sandbox::projects::valid_id)
+                || args.get("setup").is_some()
+                || args.get("reuse").is_some()))
+            || (!paired
+                && (args.get("workspace_id").is_some() || args["profile"] == "approved_https"))
+            || (args.get("reuse").is_some() && args.get("setup").is_none())
+        {
+            return Err("Only a saved workspace ID can request approved HTTPS. Keep the exact setup for chat reuse.".into());
+        }
+    }
     if !valid(&t["inputSchema"], args) {
         return Err(format!(
             "Invalid arguments for {tool}. See deskvm agent tools."

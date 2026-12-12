@@ -222,11 +222,11 @@ impl Manager {
             y+=111.;
             self.workspace_rule(panel,w,y);
             y+=21.;
-            text("Reuse a project",17.,true,false,27.,y,w-54.);
+            text("Create a workspace",17.,true,false,27.,y,w-54.);
             text("Choose Git folders, review a copy and decide which tools can use a vault.",13.,false,true,27.,y+28.,w-54.);
             let action=self.workspace_button(panel,"Add project…","connect","",0,24.,y+57.,143.);
             action.setEnabled(!self.ivars().pairing.get());
-            text("Requires a separate MCP connection.",12.,false,true,180.,y+62.,w-207.);
+            text("Use with the plugin or a paired agent.",12.,false,true,180.,y+62.,w-207.);
             y+=106.;
         }
         if !connections.is_empty() {
@@ -327,8 +327,11 @@ impl Manager {
                 y += 19.0;
             }
             let state = workspace_state(&s);
-            text(if state == "Ready" { "VM ready" } else { state }, 15.0, true, false, 29.0, y, w-58.0);
-            y += 27.0;
+            let focused=prompt.as_ref().is_some_and(|p|p.question) && !panel.more;
+            if !focused {
+                text(if state == "Ready" { "Ready" } else { state }, 15.0, true, false, 29.0, y, w-58.0);
+                y += 27.0;
+            }
             if let Some(task) = &s.task {
                 let repeats_prompt = prompt.as_ref().is_some_and(|p| !p.question && p.message == task.summary);
                 let report = if repeats_prompt && task.fresh {
@@ -374,7 +377,7 @@ impl Manager {
                 text(&detail, 12.0, false, true, 29.0, y, w-58.0);
                 y += 21.0;
             }
-            if let Some(g) = &s.policy.guidance {
+            if !focused && let Some(g) = &s.policy.guidance {
                 let job = format!("Purpose · {}\nUse when · {}\nStop when · {}", g.purpose, g.use_when, g.stop_when);
                 let notes = NSTextField::wrappingLabelWithString(&ns(&job), self.mtm());
                 notes.setFont(Some(&NSFont::systemFontOfSize(13.0)));
@@ -552,7 +555,7 @@ impl Manager {
                 panel.content.addSubview(&field);
                 y += height + 9.0;
             }
-            if let Some(grant) = &s.network {
+            if let Some(grant) = &s.network && (panel.more || matches!(grant.state.as_str(),"requested"|"approved"|"in_use"|"revoking")) {
                 let state = match grant.state.as_str() {
                     "requested" => "Approval requested",
                     "approved" => "Approved for one request",
@@ -1277,7 +1280,10 @@ impl Manager {
                 } else {
                     "Decline the agent’s request"
                 };
-                let Some(note) = self.ask(title, "Optional note for this conversation", "Send", "")
+                let hint=if action=="return" && sessions::library_session(&session).is_ok_and(|s|s.policy.browser){
+                    "The agent can use this session and files. Optional note, no passwords."
+                }else{"Optional note for this conversation"};
+                let Some(note) = self.ask(title, hint, "Send", "")
                 else {
                     return;
                 };
@@ -1336,6 +1342,8 @@ impl Manager {
             }
             _ => return,
         };
+        let open_on_take=action=="take" && sessions::library_session(&review_session)
+            .is_ok_and(|s|s.policy.browser && s.question.is_some());
         let show_result = action == "exec";
         let epoch=self.ivars().activity_epoch.get();
         std::thread::spawn(move || {
@@ -1347,6 +1355,11 @@ impl Manager {
                     };
                     if !manager.workspace_reply_current(epoch) { return; }
                     match result {
+                        Ok(_) if open_on_take => {
+                            if sessions::library_session(&review_session).is_ok_and(|s|s.phase=="ready" && s.owner=="human" && s.policy.browser){
+                                manager.open_workspace_browser(&review_session);
+                            }
+                        }
                         Ok(r) if matches!(action,"review"|"recover_review") => {
                             manager.defer_activity_reply(ActivityReply::Review {
                                 session: review_session,

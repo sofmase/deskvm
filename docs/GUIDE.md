@@ -10,7 +10,7 @@ Install and run personal VMs, configure connections and use the workspace tools 
 
 ## Work from a chat
 
-Choose **Agent projects → Install plugin…** to install for a supported chat app. Open a fresh chat and ask for the DeskVM handoff demo. The [native setup guide](AGENT-START.md) covers empty guests, local previews and sharing a reviewed commit. For other hosts, launch `deskvm mcp` once per conversation. See `deskvm capabilities` for the full list of controls and permissions.
+Choose **Settings → Agent connections → Install plugin…** to install for a supported chat app. Open a fresh chat and ask for the DeskVM handoff demo. The [native setup guide](AGENT-START.md) covers empty guests, local previews and sharing a reviewed commit. For other hosts, launch `deskvm mcp` once per conversation. See `deskvm capabilities` for the full list of controls and permissions.
 
 ## Install on macOS
 
@@ -237,7 +237,7 @@ timeouts return 125. Choose a retained workspace whenever the command needs proj
 
 For a short offline command, run `deskvm sandbox run --light -- uname -sm`. Each run gets one CPU, 1 GiB and an independent disk. A paired client keeps its file and time restrictions.
 
-For a project, open **Library → Agent projects → Add project…**. Under **Advanced… → Tools**, choose **Light · Commands** or **Light · Firefox on demand**. Automatic memory selects 1 GiB for Light and 2 GiB otherwise. Choose 2–4 GiB explicitly for a larger workload. Review the files and limits before granting access. An existing connection keeps its settings.
+For a project, open **Settings → Agent connections → Add project…**. Under **Advanced… → Tools**, choose **Light · Commands** or **Light · Firefox on demand**. Automatic memory selects 1 GiB for Light and 2 GiB otherwise. Choose 2–4 GiB explicitly for a larger workload. Review the files and limits before granting access. An existing connection keeps its settings.
 
 | Choose | What happens when the VM is ready |
 | --- | --- |
@@ -274,9 +274,9 @@ The native plugin includes `run_in_vm`. For the optional Python adapter, install
 
 The server offers `run_in_vm(argv, timeout)` to the local process that launches it. This stdio setup needs no listener or pairing key. Guest VMs boot offline and have no shared Mac directories. The calling harness receives the output and may pass it to its model provider. Ask the harness “What does `uname -sm` print on ARM Linux?” It receives an invocation ID, stdout, stderr and a guest exit status or a runtime error. It can cancel an active call. If the MCP server exits unexpectedly, DeskVM detects the closed control pipe and stops the disposable VM. Each output stream is capped at 8,192 characters in the MCP reply, with a truncation flag. Each call gets a fresh offline VM. For work that needs the same files or a human handoff across turns, choose a retained workspace before the first command.
 
-**Navigate the Library.** Press ⌘1 for **Workspaces** and ⌘2 for **Virtual machines**. A link limited to one run hides the sidebar and disables these shortcuts. On an empty list choose a starting point directly. Once a workspace exists use **New Workspace…**. **Work with a coding agent** opens connection review. Cancel to leave permissions unchanged.
+**Navigate the Library.** Press ⌘1 for **Workspaces** and ⌘2 for **Virtual machines**. A link limited to one run hides the sidebar and disables these shortcuts. On an empty list choose a starting point directly. Once a workspace exists use **New Workspace…**. **Agent** opens connection review. Cancel to leave permissions unchanged.
 
-**Respond to a request.** In **Workspaces → Needs attention**, choose **Review** on the matching run. Confirm the connection and run ID before deciding. Return with **‹ Workspaces** to keep your filter and page. **Agent activity → Live** shows open requests, tasks and one-off jobs. **Agent activity → History** holds ended runs and saved results. Use **Agent projects** to review or revoke access. Open **Advanced…** there for the browser runtime, VM capacity and storage limits. A chat link opens only its run until the owner explicitly leaves that view.
+**Respond to a request.** In **Workspaces → Needs attention**, choose **Review** on the matching run. Confirm the connection and run ID before deciding. Return with **‹ Workspaces** to keep your filter and page. **Settings → Activity → Live** shows open requests, tasks and one-off jobs. **Settings → Activity → History** holds ended runs and saved results. Use **Settings → Agent connections** to review or revoke access. Open **Advanced…** there for the browser runtime, VM capacity and storage limits. A chat link opens only its run until the owner explicitly leaves that view.
 
 For named calls, pair the installed harness once and configure its adapter with the key file. Unpaired calls appear as **Unpaired local caller**. The Mac derives the caller identity from the key. A harness supplies the conversation reference. Two harnesses may use the same display name and call IDs.
 
@@ -290,7 +290,7 @@ A shared MCP server accepts a per-request conversation reference in `_meta["io.d
 
 ### Keep a workspace for an external harness
 
-Open **Library → Agent projects → Add project…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
+Open **Settings → Agent connections → Add project…** to pair a local harness with a reviewed Git project. Choose saved tracked files or `HEAD`, file access, CPU/RAM limits, and command and VM deadlines. The review shows the actual repository root and all included and skipped paths. A subfolder selection still captures the repository's tracked files. Unsaved editor changes and untracked files are excluded. If the files change before approval, DeskVM asks for a new review.
 
 To keep a reusable starting point, select **Save template** in the review. Saving issues no key. To connect from the saved files, choose **Add project… → Use template…**, select a version and profile, then review the limits before granting access. The [template guide](WORKSPACE-TEMPLATES.md) covers restricted profiles, dependency hashes, one-use HTTPS approvals and removal.
 
@@ -323,7 +323,7 @@ A one-shot disk expires when its command exits. Acquire a retained workspace bef
 
 ### Retained workspaces over MCP
 
-With the native plugin, call `acquire_workspace` directly and select a [source](AGENT-START.md#choosing-a-source). For an existing paired project, use the Python adapter below.
+With the native plugin, call `acquire_workspace` directly and select a [source](AGENT-START.md#choosing-a-source). For a Mac-paired project choose [Use in chat…](WORKSPACES.md) or use the Python adapter below.
 
 Add `--project` to the Python MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The app supplies these files under `Contents/Resources/integrations/`. A source checkout also includes them in `integrations/`.
 
@@ -359,7 +359,7 @@ Suppose an agent has ten minutes to prepare a change. You want the rest of the h
 {"request_id":"receipt-preview","run_seconds":600,"ttl_seconds":3600}
 ```
 
-The same options work on Deep Agents `Client.acquire`. The clocks start when the Library accepts the request, including time in the queue. Read the returned Unix timestamps. **Agent activity → Live** shows the corresponding local times and warns during the last minute.
+The same options work on Deep Agents `Client.acquire`. The clocks start when the Library accepts the request, including time in the queue. Read the returned Unix timestamps. **Settings → Activity → Live** shows the corresponding local times and warns during the last minute.
 
 | Deadline | What happens |
 | --- | --- |
@@ -474,7 +474,7 @@ The Mac applies the CPU, memory, command and session limits. The guest mounts th
 
 ### Develop across repositories
 
-[Development workspaces](DEVELOPMENT.md) combine the reviewed commits of several folders. The built-in MCP source is offline. Standard paired projects can also request a pinned package or a development metric. You can review resources and code together, then decide each read separately.
+[Development workspaces](DEVELOPMENT.md) combine the reviewed commits of several folders. The development source is offline. A saved workspace can request its previously reviewed HTTPS policy after Mac confirmation. Standard paired projects can also request a pinned package or a development metric. You can review resources and code together, then decide each read separately.
 
 ### Run a configured tool
 
@@ -494,7 +494,7 @@ Offline is the default. To give a retained workspace the option to request an ou
 {"outbound":{"hosts":["example.com"],"proxy":"127.0.0.1:8080"}}
 ```
 
-Acquire with `profile="approved_https"` and register `tools=[workspace.human_help_tool(), *workspace.https_tools()]` on the Deep Agents graph. When it calls `request_https_access`, the graph yields. Show the request in **Agent activity → Live**. The person sees the conversation, VM, host, method, operation and expiry. **Allow GET once** authorizes one read on that host, on port 443, for the named command. The harness waits with `workspace.await_https_decision(request_id)` and returns the decision to the originating conversation. The agent can then call `fetch_approved_text(request_id, path)`. Denial, revocation and expiry have distinct states.
+Acquire with `profile="approved_https"` and register `tools=[workspace.human_help_tool(), *workspace.https_tools()]` on the Deep Agents graph. When it calls `request_https_access`, the graph yields. Show the request in **Settings → Activity → Live**. The person sees the conversation, VM, host, method, operation and expiry. **Allow GET once** authorizes one read on that host, on port 443, for the named command. The harness waits with `workspace.await_https_decision(request_id)` and returns the decision to the originating conversation. The agent can then call `fetch_approved_text(request_id, path)`. Denial, revocation and expiry have distinct states.
 
 The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS answers on the Mac, asks the proxy for a single numeric address, and verifies TLS for the approved hostname. It rejects local destinations, redirects and responses over 4 MiB. An owner can supply a public PEM root certificate in `outbound.trusted_ca` for the chosen route. The guest gets a scoped `deskvm-get` helper. General network access, credentials and browser traffic require separate integrations. A grant expires within 300 seconds and belongs to a single VM, control version and command. If an active grant is revoked, the transfer stops. A request already received by a remote service can have effects there.
 
@@ -502,6 +502,6 @@ The proxy is mandatory for this profile's outbound reads. DeskVM checks all DNS 
 
 Install the managed browser pack from this development build with `deskvm workspace install-browser-runtime /path/to/workspace-browser-v2.tar`. DeskVM verifies the pack and the pinned Debian desktop image. It prepares the browser files once on the Mac. Each workspace attaches a read-only clone and starts a fresh profile. The prior v1 pack is also accepted. Installing v2 updates the window capture bridge for new graphical sessions. Include `"browser": true` in the pairing policy for a project baseline with an `index.html`. Firefox opens the working copy over guest loopback. Light browser workspaces start the preview on first view. Personal VMs keep their usual startup paths.
 
-Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Agent activity → Live**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in that workspace to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
+Register `tools=[workspace.human_help_tool(), *workspace.browser_tools()]` with the external Deep Agents harness. The agent can observe the Firefox window, click a point or send a key. It can ask a question in that same window. In **Settings → Activity → Live**, select the requesting run, choose **Take control**, then **Open Firefox**. Click or type in the preview. Choose **Return to agent** in that workspace to send the decision to the originating run. Guest clipboard exchange is disabled for this profile. The guest keeps the changes and page state that the next controller will see. Firefox in this profile serves local project previews. The independently approved GET helper remains the route for outbound reads.
 
 The native viewer forwards Shift and Option and maps Mac Command to Linux Control. Losing focus or closing the viewer releases held keys. If input fills its queue, the viewer pauses while an ordered release reaches the guest. A missing release acknowledgment keeps input paused and shows recovery guidance. An ownership transfer establishes a new input boundary before the next controller receives access. Reopening the viewer uses its existing input queue.

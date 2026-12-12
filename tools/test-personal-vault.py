@@ -49,6 +49,31 @@ class Providers(unittest.TestCase):
             login = dict(ITEM["login"], uris=[dict(uri="https://example.org", match=rule)])
             self.assertFalse(picker.allowed(providers.bitwarden_entry(dict(ITEM, login=login)), BROWSER))
 
+    def test_email_login_uses_stdin_without_replaying_or_falling_back(self):
+        for success in [True, False]:
+            client = providers.Bitwarden()
+            def fake(*args, data=b""):
+                if args==("status",):
+                    return json.dumps(dict(status="unlocked",userId="sample") if "BW_SESSION" in client.env
+                                      else dict(status="unauthenticated"))
+                self.assertEqual(args,("login","person@example.invalid","--passwordfile","/dev/stdin","--raw","--nointeraction"))
+                self.assertEqual(data,b"fixture-password\n")
+                if not success:
+                    raise providers.Stop("fixture provider failure")
+                return b"sample-session"
+            with patch.object(client,"call",side_effect=fake), patch("builtins.input",side_effect=["1","person@example.invalid"]), \
+                    patch.object(providers,"getpass",return_value="fixture-password"), patch("sys.stdout", new_callable=io.StringIO) as output:
+                if success:
+                    client.connect()
+                    self.assertEqual(client.account,"sample")
+                else:
+                    with self.assertRaises(providers.Stop) as error:
+                        client.connect()
+                    self.assertNotIn("fixture provider failure",str(error.exception))
+                    self.assertNotIn("BW_SESSION",client.env)
+                self.assertNotIn("fixture-password",output.getvalue())
+                self.assertNotIn("sample-session",output.getvalue())
+
     def test_bitwarden_json_sync_and_lock(self):
         client = providers.Bitwarden()
         def fake(*args, data=b""):

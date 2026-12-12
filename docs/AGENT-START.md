@@ -2,7 +2,7 @@
 
 **Choose a workspace.** Start empty, try the sample project or review files to copy. An existing paired connection can offer read-only profile discovery with purpose and stop conditions. A [personal workspace](WORKSPACE-PROFILES.md) remains separate. Only its owner controls login and access decisions.
 
-On the Mac, **Workspaces** combines apps and agent runs. Select **Needs attention** and then **Review** to inspect a request. Only a separate control action changes who can act. The person can select **Agent activity** for live requests and history. An agent works with the exact run and lease returned in its own chat.
+On the Mac, **Workspaces** combines apps and agent runs. Select **Needs attention** and then **Review** to inspect a request. Only a separate control action changes who can act. The person can select **Settings → Activity** for live requests and history. An agent works with the exact run and lease returned in its own chat.
 
 ## Before the first guest
 
@@ -10,7 +10,7 @@ If GitHub requires sign-in, [install the pinned images](DEBIAN-IMAGES.md) from t
 
 ## One-time host connection
 
-Open **Agent projects → Install plugin…**. Choose **Add to Codex** or **Add to Claude Code**. Select **Try a prompt…** for a demo or a task on a copy of your code. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.
+Open **Settings → Agent connections → Install plugin…**. Choose **Add to Codex** or **Add to Claude Code**. Select **Try a prompt…** for a demo or a task on a copy of your code. Start a fresh chat so the host loads the plugin. The install command registers the local plugin, including the DeskVM skill and native MCP server. Review optional hook trust in the host. A host can require consent or enforce a plugin policy.
 
 Ask for a short Linux command, an offline project or the built-in handoff demo. For example, “Start the DeskVM handoff demo. Ask me to choose a word in Firefox. Let me open Firefox first and wait until I return control.”
 
@@ -26,12 +26,13 @@ DeskVM checks for the supported CLIs in `~/.local/bin`, `/opt/homebrew/bin`, `/u
 | `project` | Current repository's reviewed HEAD | No | Review files and select Share commit |
 | `web_project` | Same reviewed HEAD | On first view | Review files and select Share commit |
 | `development` | Latest committed files from 1–12 selected Git roots, each in a separate directory | No | Choose folders, inspect commits and select Share development copy |
+| `workspace` | Existing Mac-paired definition, pinned to its reviewed files | Per setup | **Use in chat…** gives the ID. A Mac prompt confirms each new instance. |
 
-For a feature across projects, ask “Use DeskVM Development for the dashboard and API, run the tests and let me review the patch.” The [development guide](DEVELOPMENT.md) explains explicit reads. With a matching [tool rule](TOOL-ACCESS.md), the paired agent simply runs the ordinary command. The starter cannot choose local paths, read a vault, or request network access.
+For a feature across projects, ask “Create a DeskVM workspace for the dashboard and API. Run the tests and let me review the patch.” With `development` the person chooses Git roots. Start `project` and `web_project` at a Git root. Confirm the included and omitted files. Changes stay in the copy. To create a reusable definition include `setup`. For a fresh instance in that chat, repeat the source and setup with a new request ID and pass the first request ID as `reuse`. The snapshot and connection survive release. Revoke in **Settings → Agent connections**.
 
-The native adapter accepts no model-supplied Mac path or approval switch. Start `project` and `web_project` requests from a Git root. With `development` the owner selects the roots in the chooser. Check the repository, exact commit, included and omitted files. Only the reviewed copy is writable. The original stays on the Mac. The handoff demo never needs a Git folder. Each request creates an independent connection, visible and revocable in **Agent projects**. The approved snapshot and connection outlive the VM. The owner can revoke access. Use the paired adapter for reusable templates, per-project guidance where offered, copies, custom resources and eligible destinations. Each outbound read requires a fresh decision.
+For a configured project, paste **Use in chat…** with the task. Only `source=workspace` accepts a Mac-supplied `workspace_id` and can request `profile=approved_https`. Each new instance requires a Mac decision. The owner can attach a vault separately. The usual command works under [reviewed tool rules](TOOL-ACCESS.md). CLI-paired external clients retain their existing adapter. See [examples and limits](WORKSPACES.md).
 
-The built-in defaults are one CPU, 1 GiB RAM, 60 seconds per guest command, 45 minutes of agent access and deletion at one hour. Supply a shorter lifetime for small jobs. Leave time for inspection. VM networking, host folder sharing and clipboard integration are off. The Mac may download the pinned Debian image. A browser-enabled package prepares its verified runtime on first demand. A lean package can instead use **Agent projects → Install runtime…**.
+The offline starter defaults are one CPU, 1 GiB RAM, 60 seconds per guest command, 45 minutes of agent access and deletion at one hour. Supply a shorter lifetime for small jobs. Leave time for inspection. VM networking, host folder sharing and clipboard integration are off. The Mac may download the pinned Debian image. A browser-enabled package prepares its verified runtime on first demand. A lean package can instead use **Settings → Agent connections → Install runtime…**.
 
 ## Tool and local API contracts
 

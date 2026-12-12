@@ -93,6 +93,18 @@ class Plugins(unittest.TestCase):
         self.assertFalse(self.feedback("acquire_workspace", args, dict(state, profile="approved_https")))
         self.assertFalse(self.feedback("acquire_workspace", args, state, error=True))
 
+    def test_chat_definition_and_approved_workspace(self):
+        state = dict(SCOPE, phase="preparing", profile="offline", detail="PRIVATE")
+        chat=self.feedback("acquire_workspace", {"setup":{"name":"PRIVATE"}}, state)
+        self.assertIn("chat workspace instance",chat)
+        self.assertNotIn("PRIVATE",chat)
+        source=dict(source="workspace",workspace_id="a"*64,profile="approved_https")
+        self.assertFalse(self.feedback("acquire_workspace", source, state))
+        paired=self.feedback("acquire_workspace", source, dict(state,profile="approved_https"))
+        self.assertIn("reviewed workspace instance",paired)
+        self.assertNotIn("PRIVATE",paired)
+        self.assertNotIn("a"*64,paired)
+
     def test_profile_is_only_a_notice(self):
         payload = {"project": "PRIVATE", "policy": {"read_only": True, "guidance": {"purpose": "PRIVATE"}}}
         self.assertIn("read-only", self.feedback("workspace_profile", {}, payload))
@@ -107,7 +119,7 @@ class Plugins(unittest.TestCase):
         payload["policy"]["local_vault"] = True
         local = self.feedback("workspace_profile", {}, payload)
         self.assertIn("Connect vault", local)
-        self.assertIn("Vaults → Existing tasks", local)
+        self.assertIn("Settings → Secrets → Existing tasks", local)
         payload["policy"]["tools"][0]["mode"]="brokered"
         notice=self.feedback("workspace_profile", {}, payload)
         self.assertIn("Brokered uses a placeholder", notice)

@@ -4,7 +4,7 @@ Use this mode for a reviewed set of responses. For ordinary dependencies that ch
 
 Ask your paired agent to install the dependencies and test a feature. It runs `yarn install`. The first private package request reaches an operator service, which uses a credential from the configured source. The agent receives the package. It never needs a separate fetch step or a token in chat.
 
-This is an open source preview for standard, paired Linux workspaces. The starter and Light remain offline. The operator supplies a gateway and a loopback CONNECT proxy. See [gateway setup and identity checks](../integrations/access/DEVELOPMENT.md). Use test data on a trusted Mac.
+This is an open source preview for standard, paired Linux workspaces. Light and new chat setups remain offline. Use **Use in chat…** to request a standard saved workspace with approved HTTPS. The operator supplies a gateway and a loopback CONNECT proxy. See [gateway setup and identity checks](../integrations/access/DEVELOPMENT.md). Use test data on a trusted Mac.
 
 ## Who decides what
 
@@ -21,7 +21,7 @@ This is an open source preview for standard, paired Linux workspaces. The starte
 
 1. Prepare a [reviewed project and standard connection](DEVELOPMENT.md). For the example put `package.json` at the project root. Use a writable profile. Provide a staging package named `private-widget` and the exact dependency version. Leave the working copy free of credentials.
 2. Configure the [operator service](../integrations/access/DEVELOPMENT.md) with two fixed reads, `widget-index` for the package JSON and `widget-file` for its tarball. Pin the original bytes for each using SHA-256. Set the actor, expiry, target, credential header, source and record independently. The same record can serve both reads. The service resolves it per upstream read. Only operator-controlled definitions contain record references.
-3. In **Agent projects → Add project… → Review files → Tool access… → Access gateway**, enter your gateway, proxy port and `index=widget-index, archive=widget-file`. Paste the following array under **Advanced… → Tool rules** after replacing both digest placeholders. Choose **Import executable…** once per tool. Review the names, automatic reads, file hashes, links and destinations. Save the template or grant a new connection. Editing a template does not change earlier connections.
+3. In **Settings → Agent connections → Add project… → Review files → Tool access… → Access gateway**, enter your gateway, proxy port and `index=widget-index, archive=widget-file`. Paste the following array under **Advanced… → Tool rules** after replacing both digest placeholders. Choose **Import executable…** once per tool. Review the names, automatic reads, file hashes, links and destinations. Save the template or grant a new connection. Editing a template does not change earlier connections.
 4. For CLI setup, put the same array in `ceiling.outbound.tools` in [the template example](DEVELOPMENT.md). Set `hosts` and the selected profile's `https_hosts` to the two exact `GATEWAY/deskvm/v1/ALIAS` destinations. In `bindings` map `index` and `archive` to those destinations. Use `workspace template preview`, `save` and `pair`. Narrow profiles drop the entire rule if even one destination is missing.
 
 ```json

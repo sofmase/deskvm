@@ -37,8 +37,8 @@ fn show_error(mtm: MainThreadMarker, msg: &str) {
 }
 fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&ns("Open a separate browser"));
-    alert.setInformativeText(&ns("You’ll get a Mac shortcut. Sign-ins and files stay in a separate VM. Shared folders and clipboard sync are off."));
+    alert.setMessageText(&ns("New browser workspace"));
+    alert.setInformativeText(&ns("Reopen it from the Dock with its own files and sign-ins. Clipboard and folder sharing are off."));
     let content = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(340., 106.)),
@@ -49,7 +49,7 @@ fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     host.setTag(2162);
     host.setPlaceholderString(Some(&ns("example.org")));
     for (text, y, field) in [
-        ("Mac app name", 55., &label),
+        ("Workspace name", 55., &label),
         ("Start site (optional)", 0., &host),
     ] {
         let l = NSTextField::labelWithString(&ns(text), mtm);

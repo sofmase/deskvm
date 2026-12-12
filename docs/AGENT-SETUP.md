@@ -1,5 +1,7 @@
 # Use DeskVM from an agent harness
 
+**Use the installed plugin with a saved workspace.** The Mac owner chooses **Use in chat…**, adds the task and confirms the instance. Only an owner-enrolled definition may request its configured HTTPS access. For a fresh setup the agent can supply a name and optional guidance. [Commands and boundaries](WORKSPACES.md)
+
 Choose the [starter experience](AGENT-START.md) for an offline task. For a paired project, read its [workspace profile](WORKSPACE-TEMPLATES.md) before acquisition if available. A [personal profile](WORKSPACE-PROFILES.md) is managed locally by the owner. The MCP connection cannot open an admin browser or approve a credential request.
 
 For builds with **Install plugin…**, [choose your agent](AGENT-START.md) and start a new chat. DeskVM connects its native MCP server and skill through the plugin. Ask the agent to start the built-in handoff demo. For other hosts, use `deskvm mcp` as the command for each conversation.

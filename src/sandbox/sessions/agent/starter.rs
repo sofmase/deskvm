@@ -1,5 +1,6 @@
 //! Create a scoped client only on acquisition. Never select an existing connection
 //! by name, read the owner key, or accept a client path from tool arguments.
+mod saved;
 use super::*;
 use crate::sandbox::{WorkspacePolicy, browser, projects};
 use std::os::unix::fs::MetadataExt;
@@ -38,6 +39,7 @@ fn private_token(file: &Path) -> Result<String> {
 }
 
 pub(super) fn token(chat: &str, ids: &Value) -> Result<String> {
+    if let Some(token)=saved::lookup(chat,ids)?{return Ok(token);}
     private_token(&binding(
         chat,
         "run",
@@ -88,7 +90,7 @@ fn library() -> Result<()> {
 
 // The current directory comes from the trusted process. No model-supplied path,
 // revision, policy or approval flag is accepted.
-fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
+fn review(chat: &str, firefox: bool, development: bool, setup: Option<&Setup>) -> Result<String> {
     use crate::ns;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
@@ -113,7 +115,7 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
             .and_then(|p| p.canonicalize())
             .map_err(|e| e.to_string())?;
         let preview = projects::prepare(&repo, "HEAD", None, &[]).map_err(|_| {
-            "Cannot review the current Git commit. Open Agent projects to check the project."
+            "Cannot review the current Git commit. Open Settings → Agent connections to check the project."
         })?;
         if preview["repository"].as_str() != repo.to_str() {
             return Err(
@@ -129,7 +131,17 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
     } else {
         "Share this commit with the agent?"
     }));
-    dialog.setInformativeText(&ns("DeskVM will give this chat a writable copy of the listed files. Files and command results may reach the model provider. Your Mac files stay unchanged. Manage or revoke access in Library → Agent projects."));
+    let access = if setup.is_some_and(|s| s.read_only) {
+        "read-only"
+    } else {
+        "writable"
+    };
+    let reuse = if setup.is_some() {
+        " This chat can start fresh instances of this exact copy until you revoke its connection."
+    } else {
+        ""
+    };
+    dialog.setInformativeText(&ns(&format!("This chat gets a {access} copy.{reuse} Files and output may reach the model provider. Your originals stay on the Mac. Revoke in Settings → Agent connections.")));
     let tools = if firefox {
         "Commands, files and Firefox on demand"
     } else {
@@ -139,6 +151,17 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
         "Chat {chat:?}\n{description}\nLight · offline · 1 CPU · 1 GiB · up to 1 hour\n{tools} · 60 seconds per command\nNo shared folders or clipboard\n\nIncluded files ({} bytes)\n",
         preview["bytes"]
     );
+    if let Some(setup) = setup {
+        let guidance = setup
+            .guidance
+            .as_ref()
+            .map(|g| g.summary())
+            .unwrap_or_default();
+        list.insert_str(
+            0,
+            &format!("Proposed by this chat · {}\n{guidance}\n\n", setup.name),
+        );
+    }
     for file in preview["files"].as_array().ok_or("Missing file list.")? {
         list.push_str(&format!("{}  ({} bytes)\n", file["path"], file["bytes"]));
     }
@@ -174,6 +197,46 @@ fn review(chat: &str, firefox: bool, development: bool) -> Result<String> {
     Ok(id.into())
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Setup {
+    name: String,
+    #[serde(default)]
+    read_only: bool,
+    guidance: Option<crate::profile_guidance::Guidance>,
+}
+
+fn setup(input: &Value) -> Result<Option<Setup>> {
+    let Some(value) = input.get("setup") else {
+        if input.get("reuse").is_some() {
+            return Err("Reuse requires the original setup and source.".into());
+        }
+        return Ok(None);
+    };
+    let s: Setup = serde_json::from_value(value.clone()).map_err(|_| "Invalid workspace setup.")?;
+    name(&s.name)?;
+    crate::profile_guidance::Guidance::new(&s.name, "Use", "Stop")?;
+    if let Some(g) = &s.guidance {
+        g.validate()?;
+    }
+    Ok(Some(s))
+}
+
+// No chat can select another chat's connections or look up an owner's key by name.
+// Publish and retry only exact definitions. A changed proposal requires fresh review.
+fn link_key(key: &Path, destination: &Path) -> Result<()> {
+    match fs::hard_link(key, destination) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && private_token(key)? == private_token(destination)? =>
+        {
+            Ok(())
+        }
+        _ => Err("This request ID belongs to a different workspace. Choose a new ID.".into()),
+    }
+}
+
 pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
     let request = field(input, "request_id")?;
     name(request)?;
@@ -181,6 +244,8 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
         .get("source")
         .and_then(Value::as_str)
         .unwrap_or("empty");
+    if source=="workspace" {return saved::acquire(chat,input,request);}
+    if input.get("workspace_id").is_some(){return Err("A workspace ID needs source workspace.".into());}
     let (project, firefox) = match source {
         "empty" => ("Scratch", false),
         "preview" => ("Web preview", true),
@@ -189,9 +254,14 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
         "development" => ("Development", false),
         "web_project" => ("Reviewed web commit", true),
         _ => {
-            return Err("Choose empty, preview, demo, project, development or web_project.".into());
+            return Err("Choose empty, preview, demo, project, development, web_project or workspace.".into());
         }
     };
+    let setup = setup(input)?;
+    let project = setup.as_ref().map(|s| s.name.as_str()).unwrap_or(project);
+    let pin =
+        digest(&serde_json::to_vec(&(source, &setup)).map_err(|_| "Invalid workspace setup.")?);
+    let recipe = |id: &str| binding(chat, "recipe", &[id, &pin]);
     let ttl = input
         .get("ttl_seconds")
         .and_then(Value::as_u64)
@@ -208,10 +278,25 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
         return Err("Use offline, 10–3600 seconds and a run within that lifetime.".into());
     }
     let key = binding(chat, "acquire", &[request]);
-    if !key.try_exists().map_err(|e| e.to_string())? {
+    let exists = key.try_exists().map_err(|e| e.to_string())?;
+    if let Some(original) = input.get("reuse").and_then(Value::as_str) {
+        name(original)?;
+        if original == request {
+            return Err("Choose a new request ID for another instance.".into());
+        }
+        let prior = recipe(original);
+        let secret=private_token(&prior).map_err(|_|"No matching setup in this chat. Use the exact source, setup and original request ID.")?;
+        library()?;
+        rpc(
+            &secret,
+            json!({"action":"workspace_profile","project":project}),
+        )?;
+        link_key(&prior, &key)?;
+        link_key(&key, &recipe(request))?;
+    } else if !exists {
         if firefox && !browser::installed() {
             let file=crate::cli::resource("workspace-browser-v2.tar")
-                .ok_or("Missing Firefox runtime. Choose Agent projects → Advanced… → Install runtime… to add the matching archive.")?;
+                .ok_or("Missing Firefox runtime. Choose Settings → Agent connections → Advanced… → Install runtime… to add the matching archive.")?;
             browser::install(&file)?;
         }
         library()?;
@@ -225,24 +310,33 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
             memory_gib: 1,
             lightweight: true,
             browser: firefox,
+            guidance: setup.as_ref().and_then(|s| s.guidance.clone()),
+            read_only: setup.as_ref().is_some_and(|s| s.read_only),
             max_ttl_seconds: 3600,
             max_command_seconds: 60,
             ..Default::default()
         };
         let base = match source {
             "project" | "web_project" | "development" => {
-                review(chat, firefox, source == "development")?
+                review(chat, firefox, source == "development", setup.as_ref())?
             }
             _ => projects::starter(source == "demo")?,
         };
         pair_client(
             &unique()?,
-            "DeskVM agent",
+            if setup.is_some() {
+                "Chat workspace"
+            } else {
+                "DeskVM agent"
+            },
             project,
             &key,
             Some(&base),
             &policy,
         )?;
+        link_key(&key, &recipe(request))?;
+    } else if private_token(&recipe(request)).ok().as_ref() != Some(&private_token(&key)?) {
+        return Err("Use the original setup and source when retrying a request.".into());
     }
     let secret = private_token(&key)?;
     let result = rpc(

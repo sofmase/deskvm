@@ -1,5 +1,7 @@
 # deskvm roadmap
 
+**Local delivery.** The [workspace model](docs/WORKSPACES.md) separates reusable definitions from instances. The Mac app, declarative files and chat share this language. A central catalog, group assignments and independent approvals require a separate design and remain deferred.
+
 [Delivery board](WORK.md) · Requests, acceptance checks and remaining work
 
 DeskVM runs Linux workspaces on Apple silicon Macs. The [workspace roadmap](docs/WORKSPACE-ROADMAP.md) tracks what a person or agent can do today, the tests still needed and the proposed [organization service](docs/CLOUD-DESIGN.md). The platform comparison below records the original desktop roadmap.

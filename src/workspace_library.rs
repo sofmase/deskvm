@@ -640,7 +640,7 @@ impl Manager {
         }
         self.workspace_label(
             p,
-            if p.page==LibraryPage::Connections {"Agent projects"} else {"Agent activity"},
+            if p.page==LibraryPage::Connections {"Agent connections"} else {"Activity"},
             27.0,
             true,
             false,
@@ -918,7 +918,7 @@ impl Manager {
             if !history {
                 self.workspace_button(
                     p,
-                    "Agent projects…",
+                    "Agent connections…",
                     "open_connections",
                     "",
                     0,

@@ -8,24 +8,24 @@ For an agent requesting a private build input, configure a [named development re
 
 ## Try it without an account
 
-1. Open **Quick Launch → Manage Workspaces…**. Choose **Work in a Linux terminal** directly on first launch or under **New Workspace…**. Create a dedicated terminal.
+1. Open **Quick Launch → Manage Workspaces…**. Choose **Terminal** directly on first launch or under **New Workspace…**. Create a dedicated terminal.
 2. Click **Details → Use Secret… → Try Example**. The vault VM opens. Press Enter to list the example login. Type its number and press Enter.
 3. Review the destination in the **DeskVM Vault** window. Type `use` for one delivery or `remember` to also remember the pairing. Enter alone cancels. You may need to switch back to the vault window after the destination opens.
 4. In **Use once** in the terminal VM, enter `wc -c` and confirm with `run`. The example prints **18**, the byte count of the synthetic input. Use this walkthrough only with the example.
-5. To try the reverse path, choose **Vaults → Try Example**. Select the record first, then choose a workspace. You can also create a new terminal or a browser for `example.org`. Review the new VM on the Mac before confirming delivery in the vault.
+5. To try the reverse path, choose **Settings → Secrets → Try Example**. Select the record first, then choose a workspace. You can also create a new terminal or a browser for `example.org`. Review the new VM on the Mac before confirming delivery in the vault.
 
 The example uses synthetic data. Initial VM, package and browser setup may need a network connection. The example provider never contacts a vault service and never replaces a failed real connection.
 
 ## Connect a personal account
 
-Choose **Vaults → In my browser or terminal** to start from a record, or **Details → Use Secret…** on an eligible workspace to preselect the destination. Pick **Connect…** for one provider. Enter account information only in the guest provider flow. First use installs software inside the vault VM and may take several minutes. Normal provider plans, region settings, authentication requirements and device limits apply.
+Choose **Settings → Secrets → In my browser or terminal** to start from a record, or **Details → Use Secret…** on an eligible workspace to preselect the destination. Pick **Connect…** for one provider. Enter account information only in the guest provider flow. First use installs software inside the vault VM and may take several minutes. Normal provider plans, region settings, authentication requirements and device limits apply.
 
 | Provider | First use | Later use |
 |---|---|---|
-| [Bitwarden Password Manager](https://bitwarden.com/help/personal-api-key/) | Use the personal client ID and secret, then unlock with the master password. The integration uses the official [CLI JSON commands](https://bitwarden.com/help/cli/) without starting a vault HTTP listener. | Unlock to sync. A blank password opens a sign-out option. The client is asked to lock at the end of the request. |
+| [Bitwarden Password Manager](https://bitwarden.com/help/personal-api-key/) | Try email and master password inside the vault VM. The CLI receives the password over stdin. Accounts that require extra verification can use the personal client ID and secret, then unlock with the master password. No automatic fallback. See [CLI challenges](https://bitwarden.com/help/cli-auth-challenges/). The integration uses the official [CLI JSON commands](https://bitwarden.com/help/cli/) without starting a vault HTTP listener. | Unlock to sync. A blank password opens a sign-out option. The client is asked to lock at the end of the request. |
 | [Keeper](https://docs.keeper.io/keeperpam/commander-cli/overview) | Enter the email address and follow the Commander SDK prompts, including device approval if requested. | The client uses its guest-side device configuration. Interactive session state is cleared when the picker finishes. |
 
-This preview targets default service regions and interactive login records. Bitwarden organization items, reprompt items, archived and deleted items are excluded. Keeper needs permission to view the record and a supported password or typed login record. No passkeys, TOTP seeds, attachments, notes or arbitrary custom fields are delivered. The picker rechecks the record after approval. A changed revision needs a new selection.
+Provider verification is synthetic. The dedicated picker does not implement the Bitwarden browser SSO callback. This preview targets default service regions and interactive login records. Bitwarden organization items, reprompt items, archived and deleted items are excluded. Keeper needs permission to view the record and a supported password or typed login record. No passkeys, TOTP seeds, attachments, notes or arbitrary custom fields are delivered. The picker rechecks the record after approval. A changed revision needs a new selection.
 
 ## Choose how to use it
 
@@ -34,7 +34,7 @@ This preview targets default service regions and interactive login records. Bitw
 
 A star marks a pairing remembered in the vault VM. The pairing uses a hash of provider, account, record ID and workspace identity. It never grants unattended access. Select a remembered pairing and type `forget` at the review prompt to remove it without sending a value. A replaced workspace or revised template needs its own pairing.
 
-Use **Vaults → Cancel Request** to stop further delivery. Close the vault terminal to end an active sign-in. Cancel cannot recall a value that has already reached a VM. A receipt confirms delivery to the helper. It cannot confirm what a browser or command subsequently did. If delivery is uncertain, check the destination before retrying.
+Use **Settings → Secrets → Cancel Request** to stop further delivery. Close the vault terminal to end an active sign-in. Cancel cannot recall a value that has already reached a VM. A receipt confirms delivery to the helper. It cannot confirm what a browser or command subsequently did. If delivery is uncertain, check the destination before retrying.
 
 ### Command line
 

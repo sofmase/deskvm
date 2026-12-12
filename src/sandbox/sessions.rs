@@ -60,6 +60,9 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+pub(crate) fn workspace_id(client:&str,project:&str,copy:Option<&str>)->String{
+    digest(&serde_json::to_vec(&("deskvm.agent",client,project,copy)).unwrap_or_default())
+}
 fn name(value: &str) -> Result<()> {
     if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
         return Err("Names and request identifiers must contain 1–128 printable bytes.".into());

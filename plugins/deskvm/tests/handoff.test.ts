@@ -113,7 +113,7 @@ test('paired scope emits only a fixed notice and never persists guidance', async
   expect(messages[0]).toContain('Direct exposes')
   expect(messages[0]).toContain('Brokered uses a placeholder')
   expect(messages[0]).toContain('local_vault_connected')
-  expect(messages[0]).toContain('Vaults → Existing tasks')
+  expect(messages[0]).toContain('Settings → Secrets → Existing tasks')
   expect(messages[0]).toContain('including the project folder')
   expect(messages[0]).toContain('diagnostics only when needed')
   expect(messages[0]).not.toContain('PRIVATE')
@@ -130,4 +130,17 @@ test('the development copy uses a fixed message without repository data', async 
   expect(messages.length).toBe(1)
   expect(messages[0]).toContain('offline development copy')
   expect(messages[0]).not.toContain('PRIVATE')
+})
+
+test('saved workspace notice omits project and ID', async ($, on) => {
+  const messages: string[] = []
+  on('ui.log', ($, e) => { messages.push(e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: JSON.stringify({
+    ...scope, phase: 'ready', profile: 'approved_https', project: 'PRIVATE'
+  }) }))
+  await $.tool.call({ tool: 'mcp__deskvm__acquire_workspace', source: 'workspace', workspace_id: 'a'.repeat(64), profile: 'approved_https' })
+  expect(messages.length).toBe(1)
+  expect(messages[0]).toContain('reviewed workspace instance')
+  expect(messages[0]).not.toContain('PRIVATE')
+  expect(messages[0]).not.toContain('a'.repeat(64))
 })

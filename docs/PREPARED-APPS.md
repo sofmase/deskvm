@@ -1,6 +1,6 @@
 # Clean starts for dedicated apps
 
-Choose **Open a separate browser** for a new sign-in. Choose **Open** on an existing workspace to return to that sign-in. The Dock shortcut targets the same machine. A new browser always gets a different VM, even when its name and starting site match.
+Choose **Browser** for a new sign-in. Choose **Open** on an existing workspace to return to that sign-in. The Dock shortcut targets the same machine. A new browser always gets a different VM, even when its name and starting site match.
 
 ## What happens on first use
 

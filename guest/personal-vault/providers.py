@@ -72,10 +72,42 @@ class Bitwarden:
             raise Stop("Bitwarden could not complete the request. Check the account and try again.")
         return p.stdout.strip()
 
+    def _session(self, key):
+        if not key or len(key) > 1024 or not key.isascii() or any(b <= 32 for b in key):
+            raise Stop("Bitwarden is locked.")
+        self.env["BW_SESSION"] = key.decode("ascii")
+        status = json.loads(self.call("status"))
+        if status["status"] != "unlocked" or not status.get("userId"):
+            raise Stop("Bitwarden is locked.")
+        self.account = status["userId"]
+
+    def _email(self):
+        email = input("Bitwarden email: ").strip()
+        if not email.isprintable() or email.startswith("-") or email.count("@") != 1:
+            raise Stop("Enter an email address.")
+        password = getpass("Bitwarden master password: ")
+        if not password:
+            raise Stop("Canceled.")
+        try:
+            key = self.call("login", email, "--passwordfile", "/dev/stdin", "--raw",
+                            "--nointeraction", data=password.encode() + b"\n")
+        except (Stop, subprocess.TimeoutExpired):
+            raise Stop("Email sign-in was not completed. For extra verification, start again and choose personal API key.") from None
+        finally:
+            del password
+        self._session(key)
+
     def connect(self):
         status = json.loads(self.call("status"))
         if status["status"] == "unauthenticated":
-            print("Sign in with your Bitwarden personal API key. Enter it here only.")
+            print("1  Email and master password")
+            print("2  Personal API key (for accounts with an extra challenge)")
+            choice = input("Sign in to Bitwarden • 1 or 2, Enter cancels: ").strip()
+            if choice == "1":
+                return self._email()
+            if choice != "2":
+                raise Stop("Canceled.")
+            print("Enter your personal API key here only.")
             self.env["BW_CLIENTID"] = getpass("Client ID: ").strip()
             self.env["BW_CLIENTSECRET"] = getpass("Client secret: ").strip()
             try:
@@ -93,13 +125,7 @@ class Bitwarden:
             raise Stop("Canceled.")
         key = self.call("unlock", "--passwordfile", "/dev/stdin", "--raw", data=password.encode()+b"\n")
         del password
-        if not key or len(key) > 1024 or not key.isascii() or any(b <= 32 for b in key):
-            raise Stop("Bitwarden is locked.")
-        self.env["BW_SESSION"] = key.decode("ascii")
-        status = json.loads(self.call("status"))
-        if status["status"] != "unlocked" or not status.get("userId"):
-            raise Stop("Bitwarden is locked.")
-        self.account = status["userId"]
+        self._session(key)
 
     def entries(self):
         self.call("sync")

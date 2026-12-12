@@ -3,6 +3,8 @@
 
 use super::ops::{self, Forward};
 mod personal_hub;
+mod workspaces;
+pub(crate) use workspaces::cli as workspaces_cli;
 use super::*;
 use objc2_app_kit::{
     NSStandardKeyBindingResponding, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSSegmentSwitchTracking,
@@ -189,7 +191,7 @@ define_class!(
         fn home_section(&self, sender: &NSButton) {
             if self.ivars().sidebar.get().unwrap().isHidden()
                 || !self.ivars().home_links.borrow().as_ref().is_some_and(|v|sender.isDescendantOf(v)) { return; }
-            if matches!(sender.tag(),1|2) && !personal_hub::home::selected() {
+            if matches!(sender.tag(),1|2|5) && !personal_hub::home::selected() {
                 self.show_personal_hub();
             }
             match sender.tag() {
@@ -197,6 +199,7 @@ define_class!(
                 2=>self.vault_start(),
                 3=>self.open_agent_section(LibraryPage::Connections),
                 4=>self.show_activity(),
+                5=>self.workspace_settings(),
                 _=>{}
             }
         }
@@ -239,6 +242,8 @@ define_class!(
             self.build_pane();
         }
 
+        #[unsafe(method(browserControl:))]
+        fn browser_control(&self,sender:&NSButton){self.change_browser_control(sender);}
         #[unsafe(method(workspaceAction:))]
         fn workspace_action(&self, sender:Option<&AnyObject>) {
             if let Some(tag)=tag_of(sender) { self.act_on_workspace(tag); }
@@ -1180,16 +1185,8 @@ impl Manager {
         hub.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&hub);
         *self.ivars().home_nav.borrow_mut()=Some(hub);
-        let links=flipped(mtm,rect(0.,41.,SIDEBAR_W,183.));
-        let head=label("MANAGE",11.,true,true,mtm);
-        head.setFrame(rect(19.,46.,SIDEBAR_W-38.,18.));
-        links.addSubview(&head);
-        for (tag,y,title,icon) in [
-            (4,0.,"Agent activity","clock"),
-            (3,68.,"Agent projects","folder"),
-            (2,103.,"Vaults","lock"),
-            (1,138.,"Saved setups","square.grid.2x2")
-        ] {
+        let links=flipped(mtm,rect(0.,42.,SIDEBAR_W,39.));
+        for (tag,y,title,icon) in [(5,0.,"Settings","gearshape")] {
             let item=make_button(title,sel!(homeSection:),self,mtm);
             item.setFrame(rect(20.,y,SIDEBAR_W-40.,31.));
             item.setAlignment(objc2_app_kit::NSTextAlignment::Left);
@@ -1204,10 +1201,10 @@ impl Manager {
         sidebar.addSubview(&links);
         *self.ivars().home_links.borrow_mut()=Some(links);
         let advanced=label("ADVANCED",11.,true,true,mtm);
-        advanced.setFrame(rect(19.,232.,SIDEBAR_W-38.,18.));
+        advanced.setFrame(rect(19.,102.,SIDEBAR_W-38.,18.));
         sidebar.addSubview(&advanced);
         let personal = make_button("Virtual machines",sel!(showPersonal:),self,mtm);
-        personal.setFrame(rect(20.0,253.0,SIDEBAR_W - 40.0,32.0));
+        personal.setFrame(rect(20.0,124.0,SIDEBAR_W - 40.0,32.0));
         personal.setKeyEquivalent(&ns("2"));
         personal.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         sidebar.addSubview(&personal);
@@ -1222,7 +1219,7 @@ impl Manager {
             }
         }
         let sh = sidebar.frame().size.height;
-        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,295.0,SIDEBAR_W,(sh-350.0).max(1.0)));
+        let list_scroll=NSScrollView::initWithFrame(NSScrollView::alloc(mtm),rect(0.0,166.0,SIDEBAR_W,(sh-221.0).max(1.0)));
         list_scroll.setDrawsBackground(false);
         list_scroll.setHasVerticalScroller(true);
         list_scroll.setAutohidesScrollers(true);
@@ -1346,6 +1343,7 @@ impl Manager {
         let page=self.ivars().activity.borrow().as_ref()
             .filter(|p|!p.scroll.isHidden() && p.link.is_none()).map(|p|p.page.clone());
         let section=if home {personal_hub::home::section()} else if page==Some(LibraryPage::Connections) {3} else if page.is_some() {4} else {0};
+        let section=if matches!(section,1|2|3|5){5}else{0};
         let mark=|b:&NSButton, selected:bool|{
             b.setBordered(false);
             if selected && let Some(bg) = self.ivars().nav_highlight.borrow().as_ref() {
@@ -3524,6 +3522,7 @@ impl Manager {
                 }
                 "ok\n".into()
             }
+            "workspace-list" => workspaces::inventory(self),
             "personal-hub" => { self.show_personal_hub(); "Opened Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "hardware" | "ports" | "logs" => match machine_tools::library_request(line) {

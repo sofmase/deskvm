@@ -245,7 +245,7 @@ impl BrowserView {
         v.version.set(s.version);
         v.human.set(human);
         if let Some(w) = self.window() {
-            w.setContentAspectRatio(NSSize::new(size.0, size.1));
+            w.setContentAspectRatio(NSSize::new(size.0, size.1 + 46.0 * size.0 / 768.0));
             let controller = match s.owner.as_str() {
                 "human" => "You have control",
                 "agent" => "Agent has control",
@@ -269,11 +269,45 @@ struct BrowserPanel {
     window: Retained<NSWindow>,
     view: Retained<BrowserView>,
     placeholder: Retained<NSTextField>,
+    control: Retained<NSButton>,
+    privacy: Retained<NSTextField>,
+    target: Option<(i64,bool)>,
     sequence: Option<u64>,
     loading: bool,
     instance: u64,
 }
 impl Manager {
+    // The control belongs to the native window, outside the guest image.
+    // Carry the revision the person actually saw through the confirmation.
+    fn change_browser_control(&self,sender:&NSButton){
+        let target=self.ivars().workspace_browsers.borrow().iter().find_map(|(id,p)|{
+            if !p.window.isVisible() || !std::ptr::eq(&*p.control,sender) || !sender.isEnabled(){return None;}
+            p.target.map(|(v,h)|(id.clone(),v,h))
+        });
+        let Some((session,version,human))=target else {return;};
+        let Ok(s)=sessions::library_session(&session) else{return;};
+        if s.phase!="ready" || s.version!=version || !s.policy.browser || s.retained() || s.active.is_some() {return;}
+        let command=if human && s.owner=="human" {
+            if !self.confirm("Return this session to the agent?",
+                "The agent can use the current page, signed-in session and files. Close anything private before continuing.",
+                "Return to agent",false){return;}
+            OwnerCommand::Return{session,version,note:String::new()}
+        }else if !human && matches!(s.owner.as_str(),"waiting"|"agent"){
+            OwnerCommand::Take{session,version}
+        }else{return;};
+        sender.setEnabled(false);
+        std::thread::spawn(move||{
+            let outcome=sessions::human(command);
+            DispatchQueue::main().exec_async(move||MANAGER.with(|slot|{
+                if let Some(m)=slot.get(){
+                    if let Err(e)=outcome {m.defer_activity_reply(ActivityReply::Alert{title:"Control unchanged".into(),message:e});}
+                    m.refresh_activity();
+                    m.refresh_workspace_browsers();
+                }
+            }));
+        });
+    }
+
     fn open_workspace_browser(&self, id: &str) {
         let mtm = self.mtm();
         let mut all = self.ivars().workspace_browsers.borrow_mut();
@@ -355,7 +389,7 @@ impl Manager {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                bounds,
+                rect(0.,0.,768.,622.),
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::Resizable,
@@ -374,7 +408,21 @@ impl Manager {
                 | NSAutoresizingMaskOptions::ViewMaxYMargin,
         );
         view.addSubview(&placeholder);
-        window.setContentView(Some(&view));
+        let content=flipped(mtm,rect(0.,0.,768.,622.));
+        view.setFrame(rect(0.,46.,768.,576.));
+        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&view);
+        let control=make_button("Take control",sel!(browserControl:),self,mtm);
+        control.setFrame(rect(582.,8.,174.,30.));
+        control.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin|NSAutoresizingMaskOptions::ViewMaxYMargin);
+        control.setEnabled(false);
+        content.addSubview(&control);
+        let privacy=label("Opening workspace…",12.,false,true,mtm);
+        privacy.setFrame(rect(16.,14.,555.,20.));
+        privacy.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable|NSAutoresizingMaskOptions::ViewMaxYMargin);
+        content.addSubview(&privacy);
+        window.setContentMinSize(NSSize::new(640.,480.));
+        window.setContentView(Some(&content));
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         window.makeFirstResponder(Some(&view));
         window.center();
@@ -385,6 +433,7 @@ impl Manager {
                 window,
                 view,
                 placeholder,
+                control,privacy,target:None,
                 sequence: None,
                 loading: false,
                 instance,
@@ -439,11 +488,27 @@ impl Manager {
                         }
                         let update = result.and_then(|(s, frame)| {
                             p.view.install(&s, &frame)?;
+                            let human=s.owner=="human";
+                            let take=matches!(s.owner.as_str(),"waiting"|"agent");
+                            let private=s.retained() || s.origin.as_ref().is_some_and(|o|!o.adopted);
+                            let enabled=!private && (human||take) && s.active.is_none();
+                            p.target=enabled.then_some((s.version,human));
+                            p.control.setHidden(private);
+                            p.control.setEnabled(enabled);
+                            p.control.setTitle(&ns(if human {"Return to agent…"}else{"Take control"}));
+                            p.privacy.setStringValue(&ns(if private {"You control this copy."}
+                                else if human {"You have control. Agent access is paused. Use only trusted pages."}
+                                else if s.owner=="waiting" {"The agent needs your help. Take control to continue."}
+                                else if take {"View only. The agent has control."}
+                                else {"Changing control…"}));
                             p.placeholder.setHidden(true);
                             p.sequence = frame["sequence"].as_u64();
                             Ok(())
                         });
                         if let Err(e) = update {
+                            p.control.setEnabled(false);
+                            p.target=None;
+                            p.privacy.setStringValue(&ns("Waiting for the workspace…"));
                             p.sequence = None;
                             p.view.release_keys();
                             p.view.ivars().human.set(false);

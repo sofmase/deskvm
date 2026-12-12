@@ -56,6 +56,23 @@ def check(binary, image, root):
     pin = cli("profile", "review", profile).split()[-1]
     cli("profile", "add", profile, pin)
     cli("profile", "create", "shell", pin)
+    workspaces = json.loads(cli("workspaces", "list"))
+    assert not workspaces["live"]
+    workspace, = [r for r in workspaces["workspaces"] if r["id"] == pin]
+    assert workspace["saved"] and len(workspace["instances"]) == 1
+    new = json.loads(cli("api","workspaces", "new", "shell2", pin))
+    assert new["exit_code"]==0 and new["output"]["instance"]=="shell2"
+    cli("workspaces","new","shell2", pin,fail=True)
+    cli("workspaces","new","wrong", "0"*64,fail=True)
+    assert not (root/"wrong").exists()
+    cli("profile","remove",pin)
+    definition=json.loads(cli("workspaces","show",pin))
+    assert not definition["saved"]
+    one,two=definition["instances"]
+    assert one["run"]!=two["run"] and {one["id"],two["id"]}=={"shell","shell2"}
+    assert not (root/"shell/disk").samefile(root/"shell2/disk")
+    cli("workspaces","new","shell3",pin)
+    print("PASS same definition, independent instances and offline owner API after profile removal")
     assert desktop.samefile(base("desktop"))
     vms = [root / n for n in ("one", "two", "three", "shell")]
     for name in ("machine-id", "ssh_key.pub", "seed.iso"):

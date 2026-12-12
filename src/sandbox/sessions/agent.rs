@@ -192,7 +192,7 @@ fn invoke(chat: &str, tool: &str, input: &Value) -> Result<Value> {
     }
 }
 
-const HELP: &str = "deskvm capabilities [FEATURE]\ndeskvm agent tools\ndeskvm agent call TOOL --conversation CHAT   (JSON arguments on stdin)\ndeskvm agent install codex|claude\ndeskvm mcp [--conversation CHAT]\n\nUse acquire_workspace with source empty, preview, demo, project, web_project or development. Project access requires the Mac owner's review.";
+const HELP: &str = "deskvm capabilities [FEATURE]\ndeskvm agent tools\ndeskvm agent call TOOL --conversation CHAT   (JSON arguments on stdin)\ndeskvm agent install codex|claude\ndeskvm mcp [--conversation CHAT]\n\nUse acquire_workspace with source empty, preview, demo, project, web_project, development or workspace. Supply setup for a reusable chat definition, or an owner-provided workspace_id for source workspace. Project access requires the Mac owner's review.";
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
     let a = args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -251,11 +251,17 @@ mod tests {
         for input in [
             json!({"request_id":"r","path":"/tmp"}),
             json!({"request_id":"r","profile":"approved_https"}),
+            json!({"request_id":"r","source":"workspace","workspace_id":"not-a-pin"}),
+            json!({"request_id":"r","source":"development","workspace_id":"a".repeat(64)}),
+            json!({"request_id":"r","source":"workspace","workspace_id":"a".repeat(64),"setup":{"name":"x"}}),
+            json!({"request_id":"r","source":"workspace","workspace_id":"a".repeat(64),"approve":true}),
+            json!({"request_id":"r","setup":{"name":"x","access":"direct"}}),
             json!({"request_id":"r","approve":true}),
             json!({"request_id":"r","client_key":"key"}),
         ] {
             assert!(schema::validate("acquire_workspace", &input).is_err());
         }
+        assert!(schema::validate("acquire_workspace",&json!({"request_id":"r","source":"workspace","profile":"approved_https","workspace_id":"a".repeat(64)})).is_ok());
         assert!(schema::validate("owner", &json!({})).is_err());
         assert!(schema::validate("workspace_decision",&json!({"workspace":{"session":"a".repeat(32),"run":"b".repeat(32)},"request_id":"q"})).is_ok());
     }

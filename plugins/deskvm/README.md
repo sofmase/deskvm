@@ -1,5 +1,7 @@
 # DeskVM for Claude Code and Codex
 
+**One setup, multiple instances.** Ask the plugin to create a named workspace. For a fresh copy in the same chat use the original setup and source, a new request ID and `reuse` with the original request ID. From the Mac, **Use in chat…** gives a request for a saved project. Paste it with the task and confirm on the Mac. The Claude mod and Codex hook show a fixed notice without including the project, ID or command. The agent waits during human control. A returned page can carry a signed-in session. Keep real credentials off agent-built pages.
+
 A dedicated browser belongs to the person. A new one starts from a clean disk. The plugin cannot use its sign-in. Use the paired workspace tools for a project preview.
 
 Use the starter for an offline job. A paired adapter can expose `workspace_profile` for its own project. Follow its reviewed limits. The plugin can point to the personal profile catalog and approval inboxes. Those remain human controls. A check in `consent_required` still needs employee consent and then owner approval.
@@ -29,7 +31,7 @@ If automatic Debian download is unavailable, use **VMs → Install Debian Image�
 
 ## Start from DeskVM
 
-With DeskVM in Applications, choose **Library → Agent projects → Install plugin…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.
+With DeskVM in Applications, choose **Settings → Agent connections → Install plugin…** and select your host. Start a fresh chat. Ask “Use the DeskVM handoff demo. Wait for me to open Firefox, confirm a choice and return control.” For an empty guest or a reviewed copy of the current commit, see [the native setup guide](../../docs/AGENT-START.md). No Python environment or connection key is needed for these flows.
 
 ## Alternative installation from a checkout or the extracted package
 
@@ -82,7 +84,7 @@ python3 -m venv "$HOME/.venvs/deskvm-mcp"
 "$HOME/.venvs/deskvm-mcp/bin/python" -m pip install 'mcp==1.30.0'
 ```
 
-1. In DeskVM, open **Library → Agent projects → Add project…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
+1. In DeskVM, open **Settings → Agent connections → Add project…**. Review the Git baseline, file access and resource limits before granting access. Use an offline test project for this walkthrough. Keep the Library running.
 2. In the terminal, supply the project and absolute client key path from that connection. Replace the example chat reference with a unique opaque value. Use `codex` in place of `claude` for Codex.
 
 ```sh
@@ -105,7 +107,7 @@ On versions offering Light with browser access, commands can run before Firefox 
 
 ## Remove or update
 
-Use `claude plugin uninstall deskvm@deskvm-tools` or `codex plugin remove deskvm@deskvm-tools`. To refresh a changed local copy, reinstall from the updated marketplace and restart the session. Uninstalling the plugin leaves DeskVM connections and workspaces intact. Revoke a grant separately in **Agent projects**.
+Use `claude plugin uninstall deskvm@deskvm-tools` or `codex plugin remove deskvm@deskvm-tools`. To refresh a changed local copy, reinstall from the updated marketplace and restart the session. Uninstalling the plugin leaves DeskVM connections and workspaces intact. Revoke a grant separately in **Settings → Agent connections**.
 
 ## Development
 

@@ -54,7 +54,11 @@ async def check(binary, env, source, observe):
         if not source:
             return
         start = time.monotonic()
-        request = dict(request_id="first", source=source, ttl_seconds=600, run_seconds=480)
+        setup = dict(name="Statements", guidance=dict(purpose="Build the monthly report", use_when="An offline copy is enough", stop_when="A record is missing"))
+        request = dict(request_id="first", source=source, ttl_seconds=600, run_seconds=480, setup=setup)
+        for invalid in [{"setup": {"name": " "}}, {"setup": {**setup, "token": "denied"}},
+                        {"reuse": "absent"}, {"setup": {**setup, "read_only": "false"}}]:
+            assert (await s.call_tool("acquire_workspace", {**request, **invalid})).isError
         state = await tool("acquire_workspace", **request)
         ids = {k: state[k] for k in ("session", "run")}
         print("Acquired", source, state["phase"], flush=True)
@@ -138,6 +142,27 @@ async def check(binary, env, source, observe):
         await tool("report_workspace_task", lease=lease, state="completed", revision=1, summary="Isolated check complete")
         await tool("release_workspace", lease=lease)
         print("PASS task report and isolated guest cleanup", flush=True)
+        reuse = dict(**{**request, "request_id": "second"}, reuse="first")
+        assert (await s.call_tool("acquire_workspace", {**reuse, "setup": {**setup, "name":"Other"}})).isError
+        assert cli("agent","call","acquire_workspace","--conversation","other",data=reuse,check=False).returncode
+        next_state = await tool("acquire_workspace", **reuse)
+        fresh = {k:next_state[k] for k in ("session","run")}
+        assert fresh["session"] != ids["session"] and fresh["run"] != ids["run"]
+        until = time.monotonic()+90
+        while next_state["phase"] in ("queued","preparing") and time.monotonic()<until:
+            await asyncio.sleep(.25)
+            next_state = (await tool("workspace_status", workspace=fresh))["workspace"]
+        assert next_state["phase"]=="ready" and next_state["project"]=="Statements", next_state
+        inv=json.loads(cli("workspaces","list").stdout)
+        assert inv["live"] and not inv["unavailable"]
+        w, = [w for w in inv["workspaces"] if w["name"] == "Statements"]
+        assert w["saved"] and w["instances"][0]["run"]==fresh["run"]
+        assert "client_key" not in str(inv) and "monthly report" not in str(inv)
+        fresh_lease=dict(**fresh,version=next_state["version"])
+        verify=await tool("execute_in_workspace",lease=fresh_lease,operation="fresh",argv=boot)
+        assert verify["stdout"] != before["stdout"]
+        await tool("release_workspace",lease=fresh_lease)
+        print("PASS saved definition, fresh guest, immutable source, isolated chats and owner inventory",flush=True)
 
 
 def main():

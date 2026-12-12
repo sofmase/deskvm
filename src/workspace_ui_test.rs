@@ -134,18 +134,14 @@ impl Manager {
                 if self.ivars().sidebar.get().unwrap().isHidden() || !self.window().isVisible() {
                     return Err("Workspace navigation is not visible.".into());
                 }
-                if index == 2 {
+                if index == 2 || self.ivars().activity.borrow().as_ref().is_some_and(|p|p.page==LibraryPage::Connections && p.visible()) || personal_hub::home::selected() {
                     let button = self.ivars().home_links.borrow().as_ref()
-                        .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==3)))
-                        .ok_or("Agent projects is not visible.")?;
+                        .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==5)))
+                        .ok_or("Settings unavailable.")?;
                     unsafe {button.performClick(None)};
-                    return Ok(json!({"selected":index}));
-                }
-                if self.ivars().activity.borrow().as_ref().is_some_and(|p|p.page==LibraryPage::Connections && p.visible()) || personal_hub::home::selected() {
-                    let button = self.ivars().home_links.borrow().as_ref()
-                        .and_then(|links|links.subviews().iter().find_map(|v|v.downcast::<NSButton>().ok().filter(|b|b.tag()==4)))
-                        .ok_or("Agent activity unavailable.")?;
-                    unsafe {button.performClick(None)};
+                    let item=personal_hub::home::settings_item(index==2).ok_or("Settings item unavailable.")?;
+                    unsafe {item.performClick(None)};
+                    if index==2{return Ok(json!({"selected":index}));}
                 }
                 let tabs = self.ivars().activity.borrow().as_ref()
                     .filter(|p| p.visible() && p.link.is_none())

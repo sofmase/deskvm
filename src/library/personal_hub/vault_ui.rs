@@ -71,7 +71,7 @@ fn receiver(target: &Target, sid: &str) -> Result<(), String> {
 impl Manager {
     pub(in crate::library) fn vault_start(&self) {
         if vault::busy(){self.show_vaults(None);return;}
-        let mut s=Screen::new(self,"Vaults","Where do you need access?");
+        let mut s=Screen::new(self,"Secrets","Where do you need access?");
         s.section=2;
         s.group(98.,156.);
         s.task(98.,"person.crop.circle",&NSColor::systemBlueColor(),"In my browser or terminal",
@@ -137,7 +137,7 @@ impl Manager {
                 (
                     Provider::Bitwarden,
                     "Bitwarden",
-                    "Use your personal API key",
+                    "Email or personal API key",
                 ),
                 (
                     Provider::Keeper,

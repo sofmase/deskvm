@@ -41,22 +41,23 @@ impl Screen<'_> {
 
     pub(super) fn starters(&mut self) {
         self.group(100.,234.);
-        self.task(100., "globe",&NSColor::systemBlueColor(),"Open a separate browser",
-            "Keep this sign-in and its files apart from your everyday browser.",Action::Browser);
+        self.task(100., "globe",&NSColor::systemBlueColor(),"Browser",
+            "Open a separate window with its own sign-in.",Action::Browser);
         self.line(178.);
-        self.task(178., "terminal",&NSColor::systemGreenColor(),"Work in a Linux terminal",
+        self.task(178., "terminal",&NSColor::systemGreenColor(),"Terminal",
             "Keep your tools and files between visits.",Action::Terminal);
         self.line(256.);
-        self.task(256., "folder.badge.person.crop",&NSColor::systemPurpleColor(),"Work with a coding agent",
-            "Try an offline task or give an agent a copy of your project.",Action::Connections);
-        self.button(19.,358.,204.,"Use saved setup…",Action::Catalog(0));
-        self.button(232.,358.,171.,"More options…",Action::Extras);
+        self.task(256., "folder.badge.person.crop",&NSColor::systemPurpleColor(),"Agent",
+            "Choose a project and decide what the agent can use.",Action::NewAgent);
+        self.button(19.,358.,193.,"Import setup…",Action::Import);
+        self.button(220.,358.,132.,"More…",Action::Extras);
+        self.button(567.,358.,242.,"Install agent plugin…",Action::Plugin);
     }
 }
 
 impl Manager {
     pub(super) fn new_workspace(&self) {
-        let mut s = Screen::new(self, "New workspace", "What would you like to do?");
+        let mut s = Screen::new(self, "New Workspace", "Choose how to start.");
         s.button(646., 15., 162., "Cancel", Action::List(0));
         s.starters();
         s.commit(None);
@@ -89,7 +90,7 @@ impl Manager {
         s.button(640., 14., 168., "Workspaces", Action::List(0));
         s.primary(19.,81.,172.,"Import Profile…",Action::Import);
         s.button(201.,81.,177.,"New profile…",Action::NewProfile(""));
-        s.button(626.,81.,182.,"Agent projects",Action::Connections);
+        s.button(626.,81.,182.,"Agent connections",Action::Connections);
         if rows.is_empty() {
             s.line(129.);
             s.symbol(24.,173.,23.,"square.grid.2x2",&NSColor::systemBlueColor());

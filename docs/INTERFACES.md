@@ -1,5 +1,7 @@
 # DeskVM interface checklist
 
+**Owner inventory.** Use [workspaces list, show and new](WORKSPACES.md) through the CLI or owner API. The native plugin may create a scoped definition with `setup` and reuse its baseline in the same chat. A paired definition requires `source=workspace`, the supplied ID and a Mac decision. The owner inventory and decision are never MCP tools. `tools/test_workspace_journey.py` checks handoff and continuation on a synthetic guest page.
+
 A person should be able to ask for a result in an existing agent workflow. The first ordinary Linux task should not require creating a key, copying a project path, describing a resource profile or identifying a chat.
 
 ## Development review
@@ -8,7 +10,7 @@ A person should be able to ask for a result in an existing agent workflow. The f
 | --- | --- | --- | --- |
 | Find a workspace | Workspaces → Needs attention or Running → Review or Open | `personal manage` or `api personal manage` opens the combined owner view. `personal list` keeps its original scope | Use `workspace_status` on the current run only. Viewing gives no lease |
 | Install a release image | VMs → Install Debian Image… | `debian-image list` and `debian-image import FILE`, also via `api` | Hand off to the owner. No image path or account is accepted by MCP |
-| Copy several commits | Agent projects → Add project… → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
+| Copy several commits | Settings → Agent connections → Add project… → Choose folder… | `project bundle-preview` then `bundle-save`, also via the local `api` | Native `acquire_workspace` with `source=development` asks the person to choose and review |
 | [Local vault](LOCAL-VAULT.md) | Run details → Connect vault… or Disconnect vault | `personal vaults --run SESSION VERSION` and `api personal vaults --run SESSION VERSION` open the chooser | Check paired profile and status. The person confirms records and approvals. Verify with `tools/test_local_direct.py` |
 | [Brokered reads](BROKERED.md) | Tool access… → Local vault → Add Brokered… | `workspace template preview`, `save` and `pair` via CLI or owner API | Paired `workspace_profile` and `execute_in_workspace`. Each GET requires a decision. |
 | [Access history](BROKERED.md) | Run details → Access history… | `workspace owner` with `access_history` and session | Owner only |
@@ -22,7 +24,7 @@ The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model 
 ## Before editing
 
 1. Read [AGENTS.md](../AGENTS.md), the owner decisions and the current claims. Identify one user task and who may perform each action.
-2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Library → Agent projects → Feature guide…**.
+2. Find or add the task in [the capability catalog](../integrations/capabilities.json). Check `deskvm capabilities` in the build under test. The Library uses the same rows under **Settings → Agent connections → Feature guide…**.
 3. Identify the implementation used by the native control, CLI, API or MCP operation and skill or plugin. Use one policy, the same identity checks, defaults, irreversible-action warnings, outcome and error semantics.
 4. Define the success case and the refusal case before implementation. If a person owns the decision, name the handoff and the information the agent may safely receive. A feature with no usable route on one surface remains open.
 

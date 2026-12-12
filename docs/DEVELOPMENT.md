@@ -9,7 +9,7 @@ Ask your agent to add a filter to a dashboard and the API that powers it. Choose
 | What you need | Start here | What the agent receives |
 | --- | --- | --- |
 | Change two local projects | **Development** in the built-in agent | The reviewed contents of each latest commit in its own folder, offline |
-| Reuse the setup | **Agent projects → Add project…** | A fresh copy of a pinned version with the reviewed limits |
+| Reuse the setup | **Settings → Agent connections → Add project…** | A fresh copy of a pinned version with the reviewed limits |
 | Provide an environment variable or file | **Tool access… → Add Direct…** | A real secret for the trusted command and its children |
 | Run a configured tool | **Tool access… → Access gateway → Advanced… → Tool rules** on a standard connection | A local endpoint for configured reads |
 | Get one private build input | **Tool access…** on a standard connection | After approval, one digest-checked file in the guest |
@@ -19,7 +19,7 @@ A paired agent can also run [local Direct](LOCAL-VAULT.md) with a second vault V
 
 ## Two projects in one workspace
 
-For the paired workflow select both Git roots in **Agent projects → Add project… → Choose folder…**. Review their commits, then set up [independent command credentials](DIRECT.md#two-projects-and-two-independent-decisions). The agent can install locked dependencies, edit the two copies and run tests. Only the separate diagnostics command receives the optional development credential, subject to its own approval.
+For the paired workflow select both Git roots in **Settings → Agent connections → Add project… → Choose folder…**. Review their commits, then set up [independent command credentials](DIRECT.md#two-projects-and-two-independent-decisions). The agent can install locked dependencies, edit the two copies and run tests. Only the separate diagnostics command receives the optional development credential, subject to its own approval.
 
 ## Start from chat
 
@@ -29,11 +29,11 @@ In a chat with the [updated plugin](AGENT-START.md), the agent calls `acquire_wo
 
 Each folder name must be distinct ignoring ASCII case. Choose 1–12 Git roots. Names accept ASCII letters, numbers, spaces, dots, underscores and hyphens, up to 96 bytes. No leading dots or edge spaces. The combined limit is 4,096 regular files, 4 MiB per file, 32 MiB total. A new commit changes the review digest even if its files are identical. Use the single-project path for tracked working-tree edits. A host CLI or chat provider outside DeskVM may have its own access to the Mac.
 
-After testing, use **Run details → Review patch…** to inspect and export changes before release. Apply reviewed changes in their corresponding projects. Keep publishing in the existing CI pipeline. Ending the VM does not remove an approved baseline, saved result, exported file, chat history or connection. Revoke unused connections in **Agent projects**.
+After testing, use **Run details → Review patch…** to inspect and export changes before release. Apply reviewed changes in their corresponding projects. Keep publishing in the existing CI pipeline. Ending the VM does not remove an approved baseline, saved result, exported file, chat history or connection. Revoke unused connections in **Settings → Agent connections**.
 
 ## Reuse a development profile
 
-1. Choose **Library → Agent projects → Add project… → Choose folder…**. Select several roots for a combined HEAD copy. For a single folder explicitly choose the latest commit or the saved tracked files.
+1. Choose **Settings → Agent connections → Add project… → Choose folder…**. Select several roots for a combined HEAD copy. For a single folder explicitly choose the latest commit or the saved tracked files.
 2. Select a standard VM for resource requests. Keep Light offline. Choose **Review files**. Use **Add guidance…** for the job, when it applies and when to stop. Guidance is visible to the model and cannot enforce policy.
 3. For named reads, choose **Tool access… → Access gateway**. Supply the operator's gateway DNS name, comma-separated bindings such as `packages=ui-kit, status=dev-ready` and local CONNECT proxy port. Never enter a token or a vault record. The left side is the name used by the agent. The right side is the alias configured on the gateway. A single alias such as `ui-kit` uses that name on both sides. Review the names and exact URLs. Clear all four fields to remove the route before saving.
 4. **Save template** pins the setup without issuing a key. When the selected profile is writable, its extra read-only `inspect` alternative stays offline. **Grant access** pairs just the reviewed selection. The owner configures the [paired adapter](AGENT-SETUP.md) locally. Never send a pairing key in chat.

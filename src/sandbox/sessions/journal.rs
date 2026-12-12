@@ -250,6 +250,11 @@ fn end_session(tx: &Connection, id: &str, phase: &str) -> Result<()> {
 }
 
 impl Journal {
+    pub(super) fn read_clients(dir:&Path)->Result<Self>{
+        let db=Connection::open_with_flags(dir.join("workspaces.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).msg()?;
+        db.busy_timeout(Duration::from_secs(3)).msg()?;
+        Ok(Self(db))
+    }
     pub(super) fn open(dir: &Path) -> Result<Self> {
         let db = Connection::open(dir.join("workspaces.sqlite")).msg()?;
         db.busy_timeout(Duration::from_secs(5)).msg()?;

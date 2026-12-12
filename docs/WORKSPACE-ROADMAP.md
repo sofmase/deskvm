@@ -1,5 +1,7 @@
 # DeskVM workspace roadmap
 
+**Workspace and instance.** Save the setup once. Run a clean instance, reopen an existing app, or let a chat request a reviewed project. [Local workflows](WORKSPACES.md) include owner confirmation for new plugin requests, in-window handback and local vault activation. The cloud boundary remains identity, central distribution, revocation and independent authorization.
+
 **Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works on reviewed copies of one or more repositories. An operator service can return a pinned dependency, one metric or a health result while keeping provider credentials on the service. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
 
 [Start with a task](FIRST-STEPS.md). For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.
@@ -8,7 +10,7 @@
 
 **Clean starts.** [Prepared app disks](PREPARED-APPS.md) separate the one-time setup from each new VM. Track time to create and time to a usable window independently.
 
-**One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Agent activity** for run history or **Agent projects** to review access. See [the Mac guide](GUIDE.md).
+**One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Settings → Activity** for run history or **Settings → Agent connections** to review access. See [the Mac guide](GUIDE.md).
 
 See the [delivery board](../WORK.md) for scope and acceptance. The owner can [connect a local vault](LOCAL-VAULT.md) to one live run with a new choice or a confirmed saved selection. The local preview supports [Direct](DIRECT.md) for trusted commands and [mediated reads](TOOL-ACCESS.md) for fixed results. [Brokered reads](BROKERED.md) let the vault authenticate each HTTPS GET to one trusted service. The command receives a placeholder. [Share and compare setups](PORTABLE-SETUPS.md) locally. Owners can review per-run access history. Managed assignment remains deferred.
 
@@ -41,7 +43,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 2 · Reusable profiles
 
-**Try it.** Choose **Manage Workspaces… → Details → Reuse & updates… → Export Profile…**. Open the file with **Saved setups → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
+**Try it.** Choose **Manage Workspaces… → Details → Reuse & updates… → Export Profile…**. Open the file with **Settings → Saved setups → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 
