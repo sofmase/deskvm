@@ -1,16 +1,22 @@
 # DeskVM delivery board
 
-Source snapshot · 2026-12-12 · dev.42 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.41). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
+Source snapshot · 2026-12-13 · dev.43 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.42). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
 
 ## Requests
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| UX-10 | Checked | Mac | Stable sidebar selection | Keep icon and title positions fixed across selection, focus and keyboard navigation. | ebd4c29 · src/library.rs · AppKit selection and keyboard checks at 920 × 560 and 1120 × 720. |
-| BOOT-01 | Checked | Core | Prepare clean disks once for fast new apps | Reuse verified, separate clean bases. Boot with fresh identity and independent writes. | 2dd7609 · tools/test_prepared_apps.py · concurrent starts, tamper refusal and unique disks. Isolated new Firefox, terminal and Quick Launch windows verified. |
-| NET-04 | Review | Product | Find outbound policy per workspace | Map discoverability and enforcement for each kind of workspace, then scope missing controls. | Follow UX-10 and BOOT-01. |
-| VAULT-02 | Review | Product | Simplify password manager sign-in | Check supported interactive alternatives and current client requirements for both providers. | Follow UX-10 and BOOT-01. |
-| REL-07 | Active | Release | Publish dev.42 | Check tag, main, application and plugin downloads. | Verify isolated builds. |
+| WS-01 | Checked | Core | List definitions and instances | Preserve existing copies, group by immutable identity, reopen or start fresh from the same setup. | src/library/workspaces.rs and tools/test_prepared_apps.py · exact IDs, independent disks, owner API, original and fresh instances. |
+| UX-11 | Checked | Mac | Keep daily work in one window | Create with a name, resume, inspect an instance and see outstanding requests. Preserve Quick Launch and advanced controls. | src/library/personal_hub/home.rs and tools/test_library_navigation.py · single list, attention order, two real sessions, stale clicks and scoped links. |
+| WS-02 | Checked | Agent | Start from a chat | Let an agent propose and create a scoped workspace, run a task and return the result without managing client keys. | tools/test_agent_entry.py · named chat setup, replay, new boot, changed setup and wrong chat denied. Saved workspace run checked with simulated Mac decisions and revocation. |
+| WS-03 | Checked | Mac | Hand off one browser task | Stop agent observation and input during human control, let the person return to the same session. | tools/test_workspace_journey.py · local page, denied observation, input and commands, same run and window on handback. Simulated human only. |
+| WS-04 | Checked | Core | Attach access to a workspace | Set up named credentials and network policy before use. Keep ordinary commands ordinary. | tools/test_local_direct.py · synthetic registry, normal yarn install, temporary file, env and Brokered GET. Original grant revocation ends native access. |
+| REL-08 | Active | Release | Publish dev.43 | Verify tested commit, app, plugins and all remote assets. | Only after isolated QA. |
+| UX-10 | Released | Mac | Stable sidebar selection | Keep icon and title positions fixed across selection, focus and keyboard navigation. | dev.42 · 299589f · ebd4c29 · src/library.rs · AppKit selection and keyboard checks at 920 × 560 and 1120 × 720. |
+| BOOT-01 | Released | Core | Prepare clean disks once for fast new apps | Reuse verified, separate clean bases. Boot with fresh identity and independent writes. | dev.42 · 299589f · 2dd7609 · tools/test_prepared_apps.py · concurrent starts, tamper refusal and unique disks. Isolated new Firefox, terminal and Quick Launch windows verified. |
+| NET-04 | Checked | Product | Find outbound policy per workspace | Map discoverability and enforcement for each kind of workspace, then scope missing controls. | docs/WORKSPACES.md · outbound matrix and network choice at setup. Personal apps still use standard VM networking. |
+| VAULT-02 | Checked | Product | Simplify password manager sign-in | Check supported interactive alternatives and current client requirements for both providers. | guest/personal-vault/providers.py and tools/test-personal-vault.py · email via stdin, optional API key, Commander prompts. No SSO callback. Live review remains VAULT-01. |
+| REL-07 | Released | Release | Publish dev.42 | Check tag, main, application and plugin downloads. | dev.42 · 299589f · Downloaded DMG, ZIP and checksums verified. |
 | UX-08 | Released | Mac | Start with a task, resume or answer a request | Distinguish a separate sign-in, a shell and a coding task. Return to one list with a clear next action. | dev.41 · 7020a1f · fb37a52 · tools/test_library_navigation.py and tools/test_agent_library.py · native home, stale rows, scoped links, Quick Launch and VM controls. Isolated window checks covered the three task rows and keyboard. |
 | UX-09 | Released | Mac | Guide project and secret access decisions | Explain agent setup, what the copy contains, what will see a credential, when approval applies and how to stop. | dev.41 · 7020a1f · fb37a52 · tools/test_native_pairing.py · chat prompts, project review, advanced limits and tool access with synthetic credentials. Human comprehension and live providers remain open. |
 | REL-06 | Released | Release | Publish dev.41 | Verify main, tag and all four downloads. | dev.41 · 7020a1f · All four downloaded assets matched. |
@@ -60,7 +66,7 @@ Source snapshot · 2026-12-12 · dev.42 build · [previous release](https://gith
 
 Run `python3 tools/work_board.py --html /tmp/deskvm-board.html` to render local evidence without a network request. Open the file and select **Open** to include active, planned, review and deferred work. A checked item has local evidence for its own acceptance criteria. Any outstanding reviews keep their own IDs.
 
-After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.41 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
+After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.43 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
 
 This option checks the publisher's statement, matching tag, board and four uploaded files. It does not repeat the download checks. An absent receipt, a draft or an unverified ID fails the lookup. Unlisted work retains its recorded status. Keep the tagged commit immutable and carry the release evidence into the next source snapshot.
 
