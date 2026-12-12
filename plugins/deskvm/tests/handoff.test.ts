@@ -99,3 +99,16 @@ test('an ended workspace retires the link and never treats agent ownership alone
   expect(text).toContain('access ended')
   expect(text).not.toContain(url)
 })
+
+test('paired scope emits only a fixed notice and never persists guidance', async ($, on) => {
+  const messages: string[] = []
+  on('ui.log', ($, e) => { messages.push(e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: JSON.stringify({
+    project: 'PRIVATE', policy: { read_only: true, guidance: { stop_when: 'PRIVATE' } }
+  }) }))
+  await $.tool.call({ tool: 'mcp__plugin_deskvm_deskvm__workspace_profile' })
+  expect(messages.length).toBe(1)
+  expect(messages[0]).toContain('read-only')
+  expect(messages[0]).not.toContain('PRIVATE')
+  expect((await $.command.run(status)).text).not.toContain('PRIVATE')
+})

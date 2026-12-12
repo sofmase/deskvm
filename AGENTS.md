@@ -4,6 +4,25 @@ This file is the hand-off between agents (and people) working on deskvm. **Keep 
 
 ## Rules for agents
 
+> **Every DeskVM capability has four entry points (owner decision, 2026-12-12).**
+> This applies to every human, coding agent, helper, maintainer and release session.
+> Start with the user's task and [the interface checklist](docs/INTERFACES.md).
+> Before coding, locate or add its row in `integrations/capabilities.json`. Name
+> the UI control, CLI invocation, API or MCP operation and skill or plugin behavior.
+> Use one implementation and one permission model. Prefer an isolated default.
+> Every supported agent should be able to start ordinary work without manual setup.
+> An owner-only action needs a discoverable handoff in the other interfaces.
+> Never add a way for the agent to approve its own request, disclose a secret
+> or bypass review. Distinguish a handoff from direct execution in the catalog.
+>
+> Apply this check to bug fixes, new capabilities, removals and changes of defaults.
+> Update affected code, docs, both skill copies, the Codex hook and Claude mod
+> together. Record why an unchanged interface needs no change. Add tests for the
+> success path, refusal and reconnect where applicable. Run
+> `python3 tools/check_interfaces.py` and the affected real journeys. Record each
+> result, including missing evidence, under Progress. A catalog row by itself
+> does not establish that a feature works. A missing route is unfinished work.
+
 > **Required for every change (owner decision, 2026-12-12).** Check how the change affects
 > the shared DeskVM skill (`skills/deskvm/SKILL.md`), the Claude Code and Codex plugins,
 > the Claude Code mod and its Codex equivalent. **Update every affected component in the
@@ -88,6 +107,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 
 ### Owner decisions
 - **One workspace language** (2026-12-12). Give people and agents discoverable profiles for tasks, with clear policy and separate activation, delegation and action decisions. Finish local open source journeys first. Keep broad managed assignment and Okta on the cloud roadmap.
+- **Start through an agent, cover every interface** (2026-12-12). “אני רוצה חוויה שפשוט אפשר להתחיל לעבוד עם המוצר דרך סוכן בלי להגדיר דברים” and “כל דבר שאנחנו בונים יש ביטוי ב ui, cli, api / mcp ו skill / plugin”. Apply this to every contributor and keep sensitive decisions in the owner's hands.
 - **Light workspaces** (2026-12-12). Keep the full distributions for rich or persistent work. Offer a faster offline base for agents and a lightweight UI when a person needs to act inside the same VM. Coordinate the Claude Code mod and Codex equivalent with the vault and runtime changes.
 - **Personal vault APIs** (2026-12-12). Support selecting a record for a workspace and opening a workspace from a record. No vendor browser extension setup wizard.
 - **Open source first** (2026-12-12). Continue personal workspace management, template updates, operator-run record access and owner approvals before any hosted management work.
@@ -178,6 +198,9 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 - **Personal shortcuts.** Create icons offscreen. AppKit drawing may abort during shortcut signing from the CLI. Test both a missing icon and a fresh one with the private root.
 - **Firefox input tests.** A valid frame can arrive before the project page paints. Wait for the expected title and target pixels before sending input. Observe the result on that page without replaying clicks or keys.
+- A skill can load without the MCP tools. Verify the actual Codex app-server tool list and Claude connection after installation in clean profiles. Check the plugin namespace, hook trust and the original conversation ID on reconnect. Never assume an unbound server can recover after it exits.
+- Local CLI shortcut signing runs without an AppKit session. Keep icon rendering offscreen. After isolated Library shutdown check its exclusion lock and guest cleanup. A socket inode alone can remain after quit.
+
 - **Skill and plugin releases.** Edit the shared skill first and run `cp skills/deskvm/SKILL.md plugins/deskvm/skills/deskvm/SKILL.md` in the same change. Plugin caches need their own copy. Check both manifests, mod and hook with `python3 tools/test_harness_plugins.py --hosts`. Codex CLI 0.163.0 installed a portable manifest but omitted its hook. Verify actual hook discovery with the supported `.codex-plugin` manifest. Review and trust remain user choices.
 - **Light Firefox.** A ready command service does not imply a window. Recheck the lease after the first frame, fence the current controller before input, and preserve dormancy across restore. The browser pack belongs to the per-VM launch. Adding it or user data to a sealed builder breaks isolation. Keep browser and command recipes in separate cache directories.
 - **Personal vaults.** The clean terminal image can lack the package lock directory. Create it before locking. Keeper ML-KEM 1.0.2 needs a verified source build on Linux ARM64. Browser use relies on Wayland primary selection being discarded by the Apps bridge. Keep this invariant when changing clipboard support.
@@ -459,6 +482,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 ## Backlog
 - `in progress (2026-12-12)` Profiles, access policy and workspace journeys. Coordinate agent profiles with the runtime session.
 - `done (2026-12-12)` [Agent profiles and paired discovery](docs/WORKSPACE-TEMPLATES.md) (`0275adc`).
+- `done (2026-12-12)` Verified the local CLI shortcut creation crash fix from integration (`898f71f`) with two stopped VMs.
+- `implemented locally (2026-12-12)` [DeskVM interface checklist](docs/INTERFACES.md), [agent setup](docs/AGENT-START.md), discovery, native MCP, bundled host plugins and owner API. Release owner handles integration. Still open: ordinary first launch from Applications, physical project consent and the real third-party chat handoff, handback and export.
 - `done (2026-12-12)` [DeskVM plugins and human handoff in Claude Code and Codex](plugins/deskvm/README.md).
 - `done (2026-12-12)` Personal vault picker, Keeper and Bitwarden clients, encrypted one-use handoff, workspace-first and record-first selection. Provider login and account lifecycle checks still require approved staging.
 - `done (2026-12-12)` Light commands and on-demand Firefox with same-VM human handoff. See [Light workspaces](docs/GUIDE.md#light-workspaces).
@@ -729,6 +754,12 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 - 2026-12-12 · Codex · `898f71f` renders shortcut icons offscreen. After the previous CLI abort, the original stopped-VM check passed twice, including the affected sandbox. The release suite passed 102 tests with the local profile work. No real accounts used.
 
 - **2026-12-12, agent profiles and paired discovery** (Codex, implementation `0275adc` on `cc2b79f`). Added versioned Purpose, Use when and Stop when guidance to native review and run details. The CLI, paired MCP and Deep Agents can read the current project's limits before launch. Guidance cannot grant access. Verified 98 Rust tests, app build and signature, isolated template, native pairing, retained MCP and Light VM suites including 1 GiB Firefox, and the coordinated plugin notice in isolation. Human input was automated. The release owner coordinates the shared skill, its mirror, the plugin changes from the onboarding session and publication.
+
+### 2026-12-12 · Native agent setup and interface protocol
+
+- Added the owner decision, contributor checklist, CI and build checks, native feature guide, explicit host installer, self-contained MCP server, offline starter choices and owner JSON API. Both host plugins and skill copies share the same consent and handoff requirements. The built-in adapter has no project profile authority. The paired adapter provides the reviewed profile from `0275adc`.
+- Verified with isolated Codex and Claude Code profiles, packaged skills, direct CLI and MCP calls, real Debian Light guests, a read-only Firefox observation and stopped VM settings. Checked host registration twice, chat isolation, cancellation, guest file round-trip and boot continuity. Owner consent, physical input, handback and final export remain unverified. Do not count the independent demo run as the user's collaboration test.
+- The CLI shortcut crash matched a separate integration build. Confirmed the offscreen fix from `898f71f` with the stopped-VM test and strict signature checks. Keep the same implementation across CLI and GUI. The integration session owns release.
 
 - **2026-12-12, Light workspaces** (Codex, implementation `e3afcc5` on `a971181`). Fast-forwarded through the vault and plugin changes. Added explicit offline Light pairing and `sandbox run --light`, 1 GiB accounting, separate sealed browser disk and lazy same-VM Firefox. The default and older saved policies retain their behavior. Synchronized both skill copies, the two tool descriptions and plugin docs. Checked 96 Rust tests, Go, offline vault and access tests, skill installation, both native host installs, native Light pairing through MCP from a command to a first Firefox image, real 1 GiB VM forks, first view during a command, cold and active parking, native viewer, handback, stale input and exact patch export. Compared 20 cached singles and 20 pairs per browser path. The pinned desktop download remains. Further work includes a smaller guest image, isolated host-memory measurements and real application benchmarks.
 

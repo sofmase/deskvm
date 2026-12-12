@@ -18,6 +18,7 @@ mod audio;
 mod certs;
 mod cli;
 mod agent_skill;
+mod machine_tools;
 mod debian;
 mod firstboot;
 mod keyboard;
@@ -2439,6 +2440,30 @@ fn main() {
             Ok(text) => println!("{text}"),
             Err(e) => { eprintln!("deskvm profile: {e}"); exit(1); }
         },
+        "api" => {
+            match machine_tools::api(&args[1..]) {
+                Ok(data) => {
+                    println!("{data}");
+                    exit(data["exit_code"].as_i64().unwrap_or(1) as i32);
+                }
+                Err(error) => { println!("{}", serde_json::json!({"error":error})); exit(2); }
+            }
+        }
+        "hardware" | "ports" | "logs" => {
+            if args.len()<2 || !valid_name(&args[1]) || args.iter().any(|s| s.chars().any(char::is_whitespace)) {
+                eprintln!("Use hardware NAME [CPUS MEMORY_GIB], ports NAME [on|off] or logs NAME.");
+                exit(2)
+            }
+            let reply=send(&args.join(" ")).unwrap_or_else(||"error: open DeskVM first".into());
+            if reply.starts_with("error:") {eprintln!("{reply}");exit(1)}
+            println!("{}",reply.trim_end());
+        }
+        "agent" | "mcp" | "capabilities" => {
+            if let Err(reason) = sandbox::sessions::agent::cli(&args) {
+                eprintln!("deskvm {cmd}: {reason}");
+                exit(1);
+            }
+        }
         "personal" => match personal::cli(&args[1..]) {
             Ok(text) => println!("{text}"),
             Err(e) => { eprintln!("deskvm personal: {e}"); exit(1); }
@@ -2667,6 +2692,27 @@ fn main() {
             }
         }
         "quit" => print!("{}", send("quit").unwrap_or_else(|| "not running\n".into())),
+        "mac-apps" | "mac-options" | "mac-save" | "mac-idle" => {
+            let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+            if !matches!(words.as_slice(), ["mac-apps" | "mac-options", _] | ["mac-save", _, _] |
+                ["mac-save", _, _, _] | ["mac-idle", _, "on" | "off"])
+                || !valid_name(&args[1]) || args.iter().any(|a| a.is_empty() || a.chars().any(char::is_control))
+                || args.get(2).is_some_and(|id| id.chars().any(char::is_whitespace)) {
+                eprintln!("Use mac-options NAME, mac-apps NAME, mac-save NAME ID [LABEL] or mac-idle NAME on|off.");
+                exit(2)
+            }
+            let Some(reply) = send(&args.join(" ")) else {
+                eprintln!("Open DeskVM first.");
+                exit(1)
+            };
+            if reply.starts_with("Unknown personal VM") || reply.starts_with("error:")
+                || (cmd == "mac-save" && !reply.starts_with('/'))
+                || (cmd == "mac-idle" && reply.trim() != "ok") {
+                eprintln!("{}", reply.trim_end());
+                exit(1)
+            }
+            print!("{reply}")
+        }
         "workspace-ui" | "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
@@ -2731,7 +2777,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

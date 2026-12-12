@@ -2,7 +2,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "^mcp__deskvm__(ask_workspace_human|workspace_decision)$",
+        "matcher": "^mcp__(?:plugin_deskvm_)?deskvm__(workspace_profile|ask_workspace_human|workspace_decision|workspace_status)$",
         "hooks": [
           {
             "type": "command",

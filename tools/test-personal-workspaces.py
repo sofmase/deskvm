@@ -31,6 +31,7 @@ def check(app, image, root):
     path.write_text("personal edits")
     cli("skill", "install", "--dir", skills, fail=True)
     assert path.read_text() == "personal edits"
+    assert json.loads(cli("api", "profile", "list"))["output"] == []
     assert json.loads(cli("profile", "list")) == []
     profile = root / "profile.json"
     profile.write_text(cli("profile", "browser", "Admin", "gitlab.example.org"))

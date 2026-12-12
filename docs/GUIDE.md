@@ -2,6 +2,10 @@
 
 Install and run personal VMs, configure connections and use the workspace tools from your own harness.
 
+## Work from a chat
+
+On builds offering **Set up agents…**, choose your agent at launch or in **Agent workspaces → Connections**. Open a fresh chat and ask for the DeskVM handoff demo. The [native setup guide](AGENT-START.md) covers empty guests, local previews and sharing a reviewed commit. For other hosts, launch `deskvm mcp` once per conversation. See `deskvm capabilities` for the full list of controls and permissions.
+
 ## Install on macOS
 
 Download `deskvm-<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/sofmase/deskvm/releases),
@@ -250,7 +254,7 @@ The first launch per image builds and verifies a clean Debian disk. Allow 10 GiB
 
 ### Use the disposable tool from an MCP harness
 
-Install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](../integrations/mcp/deskvm_mcp.py) over stdio. Set the Python path to that environment. The example uses the adapters bundled with DeskVM in Applications. Adjust both app paths if you installed it elsewhere.
+The native plugin includes `run_in_vm`. For the optional Python adapter, install the official Python MCP SDK on the Mac (`python3 -m pip install 'mcp==1.30.0'` in a dedicated environment). Configure the harness to launch [deskvm_mcp.py](../integrations/mcp/deskvm_mcp.py) over stdio. Set the Python path to that environment. The example uses the adapters bundled with DeskVM in Applications. Adjust both app paths if you installed it elsewhere.
 
 ```json
 {
@@ -312,7 +316,9 @@ A one-shot disk expires when its command exits. Acquire a retained workspace bef
 
 ### Retained workspaces over MCP
 
-Add `--project` to the MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The app supplies these files under `Contents/Resources/integrations/`. A source checkout also includes them in `integrations/`.
+With the native plugin, call `acquire_workspace` directly and select a [source](AGENT-START.md#choosing-a-source). For an existing paired project, use the Python adapter below.
+
+Add `--project` to the Python MCP server's trusted configuration to expose retained workspace tools. Keep `deskvm_mcp.py`, `deskvm_workspaces.py` and the common `deskvm_files.py` available to Python. The app supplies these files under `Contents/Resources/integrations/`. A source checkout also includes them in `integrations/`.
 
 ```sh
 python -B /Applications/deskvm.app/Contents/Resources/integrations/mcp/deskvm_mcp.py \

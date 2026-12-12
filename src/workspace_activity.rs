@@ -212,6 +212,12 @@ impl Manager {
         }
         if panel.link.is_none() && panel.page == LibraryPage::Connections {
             if let Some(err)=&error { text(err,13.0,false,true,28.0,y,w-56.0); y+=38.0; }
+            let setup=self.workspace_button(panel,"Set up agents…","agent_setup","",0,24.0,y,145.0);
+            setup.setEnabled(!self.ivars().pairing.get());
+            self.workspace_button(panel,"Feature guide…","feature_guide","",0,177.0,y,145.0);
+            y+=38.0;
+            text("Start with a private Light VM. Sharing a Git project requires review.", 12.0, false, true, 28.0, y, w-56.0);
+            y+=34.0;
             let action=self.workspace_button(panel,"Connect a harness…","connect","",0,24.0,y,169.0);
             action.setEnabled(!self.ivars().pairing.get()); y+=47.0;
         }
@@ -272,7 +278,7 @@ impl Manager {
             if connections.is_empty() && error.is_none() {
                 text("No harnesses connected", 14.0, true, false, 28.0, y, w-56.0);
                 y+=28.0;
-                text("Connect a harness to choose the project and grant its VM permissions.", 13.0, false, true, 28.0, y, w-56.0);
+                text("Use Connect a harness for a custom project or resource limits.", 13.0, false, true, 28.0, y, w-56.0);
                 y+=36.0;
             }
             self.workspace_rule(panel,w,y+12.0);
@@ -953,6 +959,8 @@ impl Manager {
             return;
         };
         match action {
+            "agent_setup" => { self.agent_setup(); return; }
+            "feature_guide" => { self.agent_guide(); return; }
             "ack_review" => {
                 if let Some(run) = network_request {
                     if let Err(e) = sessions::human(OwnerCommand::AcknowledgeReview {session,run,review_revision:version}) {

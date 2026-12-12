@@ -10,14 +10,18 @@ import uuid
 def server_options(app, key, project, conversation):
     binary = app / "Contents/MacOS/deskvm"
     adapter = app / "Contents/Resources/integrations/mcp/deskvm_mcp.py"
-    if not binary.is_file() or not os.access(binary, os.X_OK) or not adapter.is_file():
+    if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("Choose a DeskVM app with the bundled MCP adapter using --app.")
+    if key is None and project is None and conversation is None:
+        return dict(command=str(binary), args=["mcp"])
+    if not adapter.is_file():
+        raise ValueError("Choose a DeskVM app with the paired Python adapter.")
     # Use the caller's virtual environment. Ignore user site packages and PYTHONPATH
     # while keeping the trusted adapter directory importable for its sibling modules.
     args = ["-B", "-E", "-s", str(adapter), "--binary", str(binary)]
     if any(item is not None for item in (key, project, conversation)):
         if not key or not project or not conversation:
-            raise ValueError("Retained access needs --client-key, --project and --conversation together.")
+            raise ValueError("Paired access needs --client-key, --project and --conversation together.")
         if not key.is_absolute() or not key.is_file():
             raise ValueError("Use the absolute path of the paired client key.")
         for value in (project, conversation):
@@ -51,7 +55,8 @@ def main():
     parser.add_argument("--resume", type=uuid.UUID, help="Resume this Claude Code or Codex session UUID.")
     args = parser.parse_args()
     try:
-        import mcp.server.fastmcp  # noqa: F401
+        if args.client_key:
+            import mcp.server.fastmcp  # noqa: F401
     except ImportError:
         parser.error("Run this script with a Python environment containing mcp==1.30.0.")
     try:

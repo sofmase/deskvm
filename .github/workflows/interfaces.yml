@@ -1,0 +1,16 @@
+name: DeskVM interfaces
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  interface-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_interfaces.py
+      - run: python3 tools/test_harness_plugins.py

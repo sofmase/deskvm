@@ -3,6 +3,7 @@
 # Signs a copy and moves it into place, so a running deskvm keeps its own binary intact.
 set -e
 cd "$(dirname "$0")"
+python3 tools/check_interfaces.py
 cargo build --release --locked
 cp target/release/deskvm target/release/deskvm.new
 codesign --force --sign - --entitlements deskvm.entitlements target/release/deskvm.new
@@ -24,6 +25,26 @@ APP=target/release/deskvm.app.new
 rm -rf target/release/deskvm.app.new
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp -R skills "$APP/Contents/Resources/skills"
+market="$APP/Contents/Resources/agent-plugins"
+# Ship exactly the two local catalogs and reviewed plugin files. Never package
+# a developer's local configuration, plugin cache, or connection keys.
+for file in .agents/plugins/marketplace.json .claude-plugin/marketplace.json \
+  plugins/deskvm/.claude-plugin/plugin.json plugins/deskvm/.codex-plugin/plugin.json \
+  plugins/deskvm/.mcp.json plugins/deskvm/README.md plugins/deskvm/assets/icon.png \
+  plugins/deskvm/handoff.mjs plugins/deskvm/hooks/hooks.json plugins/deskvm/hooks/register.js \
+  plugins/deskvm/codex/hooks.json plugins/deskvm/codex/handoff.mjs \
+  plugins/deskvm/skills/deskvm/SKILL.md plugins/deskvm/chat.py; do
+  mkdir -p "$market/$(dirname "$file")"
+  cp "$file" "$market/$file"
+done
+if [ -n "${DESKVM_BROWSER_PACK:-}" ]; then
+  digest=$(shasum -a 256 "$DESKVM_BROWSER_PACK" | cut -d ' ' -f 1)
+  [ "$digest" = "4cdf14bea9d81bf6c0037675bd9d8adeabdb19b110f839b212909960479df4e8" ] || {
+    echo 'Unrecognized DeskVM browser pack.' >&2
+    exit 1
+  }
+  cp "$DESKVM_BROWSER_PACK" "$APP/Contents/Resources/workspace-browser-v2.tar"
+fi
 adapters="$APP/Contents/Resources/integrations"
 mkdir -p "$adapters/mcp" "$adapters/langchain" "$adapters/access"
 cp integrations/deskvm_files.py "$adapters/"

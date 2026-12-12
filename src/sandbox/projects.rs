@@ -192,6 +192,25 @@ fn capture(
     Ok((packed, review))
 }
 
+/// Synthetic starting files compiled into DeskVM. No Git repository or host path is read.
+pub(super) fn starter(demo: bool) -> Result<String, String> {
+    let mut archive = GzEncoder::new(Vec::new(), Compression::fast());
+    archive.write_all(b"DVMBASE1").map_err(|e| e.to_string())?;
+    if demo {
+        let page = include_bytes!("../../assets/handoff/index.html");
+        let receipt = include_bytes!("../../assets/handoff/receipt.txt");
+        for (name, bytes) in [("index.html", page.as_slice()), ("receipt.txt", receipt.as_slice())] {
+            write_entry(&mut archive, name, false, bytes.len(), &mut &bytes[..])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let bytes = archive.finish().map_err(|e| e.to_string())?;
+    let id = digest(&bytes);
+    publish(&bytes, &id)?;
+    checked_path(&id)?;
+    Ok(id)
+}
+
 fn publish(packed: &[u8], id: &str) -> Result<(), String> {
     let dir = store();
     fs::DirBuilder::new()
