@@ -71,7 +71,6 @@ habit of your own tooling.
     using a VM unless the change fixes what he is using.
 
 ### Working now
-- Codex · main · 2026-12-12 · Personal workspaces shipped separately in dev.27 at `cf76cab`. Integrated that exact commit into private Phase 3. Automatic approval review declined public publication of Phase 3 history. Awaiting owner approval for the combined push and a new tag. Leave dev.27 unchanged.
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
 
@@ -81,6 +80,7 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
 ### Owner decisions
+- **Open source first** (2026-12-12). Continue personal workspace management, template updates, operator-run record access and owner approvals before any hosted management work.
 - **Workspace first** (2026-12-12). Start with a separate browser in a VM accessible from the Dock. GitLab Owner is an example. Build sharing access to a specific secret on top of reusable workspaces. Complete the open source product before cloud management.
 - **One native library for personal VMs and agent workspaces** (2026-12-11). The owner asked to merge Activity into the main UI, with clear attribution and a better daily workflow.
 - **Agent harnesses can use DeskVM as a tool** (2026-12-11). Start with a guest-only command from an existing conversation. Retain a VM explicitly when a person or a later tool call needs the same state.
@@ -165,6 +165,8 @@ WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskvm gui`.
 
 ## Gotchas (learned the hard way)
+
+- **Personal workspaces and decisions.** Names can be reused. Compare machine identity and template digest before acting on a saved row. Give each new record or target its own share name. Update the customer-run script before opening the console. Remote revocation requires the policy version, independent of the template revision. Treat an interrupted claimed operation as uncertain.
 
 - **Combined skill installation.** Personal-only builds print the installed path. The multi-harness installer prints “Installed” before it. Verify the actual destination and contents. Keep both sets of instructions in the single bundled skill.
 
@@ -438,7 +440,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   takes the same `output.NAME.mode.ID` / `output.NAME.scale.N` and `-j` as Plasma 6.
 
 ## Backlog
-- `done locally (2026-12-12)` Combined the personal dev.27 release with Phase 3. The combined release still requires separate publication approval.
+- `done (2026-12-12)` Native personal workspace management, side-by-side revisions, self-hosted approvals, history, revocation, operator preflight and offline provider tests. Real vault enrollment and cross-device approvals need separate staging verification.
+- `done (2026-12-12)` Published the combined personal workspaces and Phase 3 in dev.28 at `5322e78` after owner approval. Physical handoff and comparison still need manual verification.
 - `done locally (2026-12-12)` Separate run and help deadlines, workspace retention and bounded owner actions.
 - `done locally (2026-12-12)` Interrupted restore, clone cleanup, mount interruption and unsupported recovery volumes.
 - `done locally (2026-12-12)` Live and recovered patch Save and Cancel in the integrated Library.
@@ -700,6 +703,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- **2026-12-12, personal workspace management and owner review** (Codex, implementation `7dc869f`). Based on published dev.28 (`5322e78`). Added the Mac management window, template revisions and comparisons, draft policy form, requester history, independent owner inbox, versioned revocation, provider checks and bundled skill guidance. Verified 91 Rust tests, Go, 17 broker tests, skill validation and isolated installer checks, stopped VM identities and revision handling. Tested the native lists with synthetic fixtures, a requester through guest SSH and the owner operations in a separate disposable terminal using a separate local fixture. Keeper SDK 18.0.0 decoded a synthetic record. Checked bws 2.1.0 command syntax and a synthetic subprocess response. No real tenant, physical multi-device approval or production assurance. The native approval tests exercised the client logic without physical clicks.
 
 - **2026-12-12, coordinated personal and agent integration** (Codex, parents `8150025` and `cf76cab`). The personal release session published dev.27. The private merge keeps both menus, VM identity setup, the pinned Debian images, one multi-harness installer, dedicated app guidance and both adapter sets. Verified 87 Rust tests, the Go suite, 13 synthetic service checks, three installer groups, both stopped personal VM identities, exported setup, local edits, bundled adapters and code signatures in isolated copies. Checked the remapped executables for local home paths. All tracked files matched the rehearsal before this entry. No installed app changes or combined public release. The physical handoff and final comparison Save dialog check remain open.
 
