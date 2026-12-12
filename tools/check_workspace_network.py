@@ -29,10 +29,22 @@ def certificates(root):
         return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(now-datetime.timedelta(minutes=1)).not_valid_after(now+datetime.timedelta(days=1)))
-    ca=base(name,name,key).add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True).sign(key,hashes.SHA256())
+    # The guest uses Python 3.13's strict certificate checks as well as Node's.
+    issuer = x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key())
+    ca = (base(name, name, key)
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+          .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
+                                       key_encipherment=False, data_encipherment=False,
+                                       key_agreement=False, key_cert_sign=True, crl_sign=True,
+                                       encipher_only=False, decipher_only=False), True)
+          .sign(key, hashes.SHA256()))
     leaf=rsa.generate_private_key(public_exponent=65537,key_size=2048)
     subject=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,HOST)])
-    cert=base(subject,name,leaf).add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName("example.org")]),False).sign(key,hashes.SHA256())
+    cert = (base(subject, name, leaf)
+            .add_extension(issuer, False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName("example.org")]), False)
+            .sign(key, hashes.SHA256()))
     certfile=root/"server.pem";keyfile=root/"server-key.pem"
     certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     keyfile.write_bytes(leaf.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
