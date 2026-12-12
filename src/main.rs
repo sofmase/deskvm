@@ -12,6 +12,7 @@
 
 mod apps;
 mod personal;
+mod profile_guidance;
 mod personal_access;
 mod audio;
 mod certs;
@@ -2434,6 +2435,10 @@ fn main() {
     }
     let cmd = args.first().map(String::as_str).unwrap_or("gui");
     match cmd {
+        "profile" => match personal::profiles::cli(&args[1..]) {
+            Ok(text) => println!("{text}"),
+            Err(e) => { eprintln!("deskvm profile: {e}"); exit(1); }
+        },
         "personal" => match personal::cli(&args[1..]) {
             Ok(text) => println!("{text}"),
             Err(e) => { eprintln!("deskvm personal: {e}"); exit(1); }
@@ -2726,7 +2731,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm [gui] | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm [gui] | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

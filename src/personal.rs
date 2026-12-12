@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod profiles;
 pub(crate) mod vault;
 
 const LIMIT: u64 = 8192;
@@ -41,6 +42,8 @@ struct Binding {
 pub(crate) struct Template {
     #[serde(skip_serializing_if = "Option::is_none")]
     check: Option<Binding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) guidance: Option<profiles::Guidance>,
     schema: u32,
     revision: u32,
     pub(crate) label: String,
@@ -77,6 +80,7 @@ impl Template {
         let (cpus, memory_gib, disk_gib) = debian::QUICK_RESOURCES;
         Self {
             check: None,
+            guidance: None,
             schema: 1,
             revision: 1,
             label: label.into(),
@@ -100,6 +104,12 @@ impl Template {
     }
     pub(crate) fn is_vault(&self) -> bool {
         self.app == App::Vault
+    }
+    pub(crate) fn set_binding(&mut self, alias: &str, share: &str) {
+        self.check = Some(Binding {
+            alias: alias.into(),
+            share: share.into(),
+        });
     }
     pub(crate) fn binding(&self) -> Option<(&str, &str)> {
         self.check
@@ -181,6 +191,7 @@ impl Template {
             "memory_gib",
             "disk_gib",
             "image_sha256",
+            "guidance",
         ] {
             if old[k] != new[k] {
                 lines.push(format!("{k}   {} → {}", old[k], new[k]));
@@ -192,6 +203,12 @@ impl Template {
         Ok(lines.join("\n"))
     }
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(g) = &self.guidance {
+            if self.is_vault() {
+                return Err("The private vault is not a shareable profile.".into());
+            }
+            g.validate()?;
+        }
         if let Some(binding) = &self.check {
             if self.app != App::Terminal
                 || !crate::personal_access::name(&binding.alias)
@@ -305,7 +322,7 @@ impl Template {
     }
     pub(crate) fn summary(&self) -> String {
         format!(
-            "{} · {} · revision {}\n{} CPUs · {} GiB RAM · {} GiB disk\nStart at {}{}\n\nClipboard sync, Mac folders, automatic port forwarding and agent pairing are off. Network and host administration remain available. The VM retains sign-ins and files.",
+            "{} · {} · revision {}\n{} CPUs · {} GiB RAM · {} GiB disk\nStart at {}{}{}\n\nClipboard sync, Mac folders, automatic port forwarding and agent pairing are off. Network and host administration remain available. The VM retains sign-ins and files.",
             self.label,
             self.id(),
             self.revision,
@@ -323,6 +340,10 @@ impl Template {
                     "\nHealth check · {} via guest SSH alias {}",
                     b.share, b.alias
                 ))
+                .unwrap_or_default(),
+            self.guidance
+                .as_ref()
+                .map(profiles::Guidance::summary)
                 .unwrap_or_default()
         )
     }
@@ -452,17 +473,17 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
                 next.digest()
             ))
         }
-        ["template", "browser", label, host @ ..] if host.len() <= 1 => {
+        ["template" | "profile", "browser", label, host @ ..] if host.len() <= 1 => {
             let t = Template::browser(label, host.first().copied());
             t.validate()?;
             Ok(pretty(&t))
         }
-        ["template", "terminal", label] => {
+        ["template" | "profile", "terminal", label] => {
             let t = Template::terminal(label, None);
             t.validate()?;
             Ok(pretty(&t))
         }
-        ["template", "check", label, alias, share] => {
+        ["template" | "profile", "check", label, alias, share] => {
             let t = Template::terminal(label, Some((alias, share)));
             t.validate()?;
             Ok(pretty(&t))

@@ -93,12 +93,12 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         Template::terminal(&v[0], None)
     };
     t.validate()?;
-    let note = format!("{}\n\nTemplate SHA-256\n{}", t.summary(), t.digest());
+    let note = format!("{}\n\nProfile SHA-256\n{}", t.summary(), t.digest());
     match confirm(
         m,
         "Review workspace",
         &note,
-        &["Create & Open", "Save Template…"],
+        &["Create & Open", "Export Profile…"],
     ) {
         Some(0) => mac_apps::start_personal(t, m.mtm()),
         Some(1) => mac_apps::save_definition("workspace", &t, m.mtm()),
@@ -123,7 +123,7 @@ pub(super) fn revise(m: &Manager, vm: &str, edit: bool) -> Result<(), String> {
         }
         let Some(values) = form(
             m,
-            "New template revision",
+            "New profile revision",
             "The revision increases by one and uses the Debian image pinned by this build. A new disk keeps the original intact.",
             &rows,
         ) else {
@@ -142,7 +142,7 @@ pub(super) fn revise(m: &Manager, vm: &str, edit: bool) -> Result<(), String> {
         t
     };
     let note = format!(
-        "{}\n\n{}\n\nNew template SHA-256\n{}\n\nThe existing VM remains unchanged. End old sessions with their provider when ready.",
+        "{}\n\n{}\n\nNew profile SHA-256\n{}\n\nThe existing VM remains unchanged. End old sessions with their provider when ready.",
         old.changes(&next)?,
         next.summary(),
         next.digest()

@@ -1779,7 +1779,7 @@ impl AppsMenu {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         ACTIONS.with(|a| a.borrow_mut().clear());
-        self.item(menu, "Personal Workspaces…", Some(Action::PersonalHub));
+        self.item(menu, "My Workspaces…", Some(Action::PersonalHub));
         let quick = self.item(menu, "Quick Launch", None);
         quick.setEnabled(true);
         let shortcuts = NSMenu::new(mtm);
@@ -1906,7 +1906,7 @@ impl AppsMenu {
             }
         }
         symbol(&self.item(menu, "New Dedicated Browser…", Some(Action::NewPersonal(false))), "macwindow.badge.plus");
-        symbol(&self.item(menu, "Use Workspace Template…", Some(Action::NewPersonal(true))), "doc.badge.plus");
+        symbol(&self.item(menu, "Open Profile File…", Some(Action::NewPersonal(true))), "doc.badge.plus");
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Quick Launch"), mtm));
         if let Some(progress) = quick_progress() {
             let item = self.item(menu, &library::capitalize(&progress), None);

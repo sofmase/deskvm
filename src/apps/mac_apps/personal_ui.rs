@@ -97,13 +97,13 @@ fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
     if !t.current_image() {
         show_error(
             mtm,
-            "This template pins a different Debian image. Review an updated template.",
+            "This profile pins a different Debian image. Review an updated profile.",
         );
         return None;
     }
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns("Create a new personal workspace?"));
-    alert.setInformativeText(&ns(&format!("{}\n\nTemplate SHA-256\n{}\n\nReview the start site before signing in. This creates a fresh disk and a Mac shortcut.",t.summary(),t.digest())));
+    alert.setInformativeText(&ns(&format!("{}\n\nProfile SHA-256\n{}\n\nReview the start site before signing in. This creates a fresh disk and a Mac shortcut.",t.summary(),t.digest())));
     alert.addButtonWithTitle(&ns("Create & Open"));
     alert.addButtonWithTitle(&ns("Cancel"));
     (alert.runModal() == 1000).then_some(t)

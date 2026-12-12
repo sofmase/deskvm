@@ -49,39 +49,7 @@ struct Declaration {
     version: String,
 }
 
-/// Owner-written job context, never an access decision or executable configuration.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Guidance {
-    pub purpose: String,
-    pub use_when: String,
-    pub stop_when: String,
-}
-
-impl Guidance {
-    pub(crate) fn validate(&self) -> Result<()> {
-        for (label, text) in [
-            ("Purpose", &self.purpose),
-            ("Use when", &self.use_when),
-            ("Stop when", &self.stop_when),
-        ] {
-            if text.is_empty()
-                || text.trim() != text
-                || text.chars().count() > 160
-                || text.chars().any(|c| {
-                    c.is_control()
-                        || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                            | '\u{2060}'..='\u{206f}' | '\u{feff}')
-                })
-            {
-                return Err(format!(
-                    "{label} needs 1–160 visible characters on one line without surrounding spaces."
-                ));
-            }
-        }
-        Ok(())
-    }
-}
+pub(crate) use crate::profile_guidance::Guidance;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

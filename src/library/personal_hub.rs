@@ -4,6 +4,7 @@ use super::*;
 use crate::apps::mac_apps;
 use crate::personal::{self, Template};
 use crate::personal_access::console::{Item, Job, Page, Session, View};
+mod catalog;
 mod forms;
 mod vault_ui;
 use forms::*;
@@ -23,6 +24,16 @@ enum Action {
     Terminal,
     Check,
     Import,
+    AgentProjects,
+    New,
+    Catalog(usize),
+    AddToCatalog(String),
+    ReviewProfile(String),
+    NewProfile(&'static str),
+    ReviseProfile(String),
+    ExportProfile(String),
+    RemoveProfile(String),
+    StartProfile(String),
     Open(String),
     Setup(String),
     Save(String),
@@ -41,6 +52,7 @@ impl Action {
             | Self::BeginVault(Some(v), _)
             | Self::Open(v)
             | Self::Setup(v)
+            | Self::AddToCatalog(v)
             | Self::Save(v)
             | Self::Shortcut(v)
             | Self::Edit(v)
@@ -102,6 +114,12 @@ impl<'a> Screen<'a> {
         line.setBoxType(NSBoxType::Separator);
         self.body.addSubview(&line);
     }
+    fn primary(&mut self, x: f64, y: f64, width: f64, caption: &str, action: Action) {
+        self.button(x, y, width, caption, action);
+        if let Some((button, ..)) = self.buttons.last() {
+            button.setBezelColor(Some(&objc2_app_kit::NSColor::controlAccentColor()));
+        }
+    }
     fn button(&mut self, x: f64, y: f64, w: f64, title: &str, action: Action) {
         let b = make_button(title, sel!(personalHubAction:), self.m, self.m.mtm());
         b.setFrame(rect(x, y, w, 30.));
@@ -147,7 +165,7 @@ impl Manager {
                         )
                     };
                     unsafe { w.setReleasedWhenClosed(false) };
-                    w.setTitle(&ns("Personal Workspaces"));
+                    w.setTitle(&ns("DeskVM Workspaces"));
                     w.center();
                     Hub {
                         window: w,
@@ -200,38 +218,31 @@ impl Manager {
         let offset = if start >= rows.len() { 0 } else { start };
         let mut s = Screen::new(
             self,
-            "Personal Workspaces",
-            "Each app keeps its own Linux disk and sign-ins. Mac folders, clipboard sync and automatic port forwarding are off.",
+            "My workspaces",
+            "Return to a personal app or start from a profile. Project files and agent access are reviewed separately.",
         );
-        s.button(697., 16., 107., "Refresh", Action::List(offset));
-        s.button(19., 82., 150., "New Browser…", Action::Browser);
-        s.button(177., 82., 150., "New Terminal…", Action::Terminal);
-        s.button(335., 82., 174., "New Service Check…", Action::Check);
-        s.button(515., 82., 120., "Vaults…", Action::Vaults(None));
-        s.button(640., 82., 168., "Use Template…", Action::Import);
+        s.primary(634., 13., 174., "New Workspace…", Action::New);
+        s.button(19., 80., 164., "Profiles…", Action::Catalog(0));
+        s.button(189., 80., 140., "Vaults…", Action::Vaults(None));
+        s.button(336., 80., 186., "Agent Workspaces…", Action::AgentProjects);
+        s.button(696., 80., 112., "Refresh", Action::List(offset));
         if rows.is_empty() {
-            s.line(126.);
-            s.text(
-                27.,
-                188.,
-                760.,
-                "Start with a dedicated browser",
-                20.,
-                true,
-                false,
+            s.option(126., "Open a dedicated browser", "Keep admin sign-ins and downloads in a separate browser. Add its shortcut to the Dock.", "New Browser…", Action::Browser);
+            s.option(217., "Work in a terminal", "Use a dedicated Linux shell. Choose a login from your vault only when you need it.", "New Terminal…", Action::Terminal);
+            s.option(
+                308.,
+                "Give an agent a project",
+                "Review the files, tools and time limit before the agent gets a working copy.",
+                "Agent Projects…",
+                Action::AgentProjects,
             );
-            s.text(27.,226.,760.,"Choose New Browser, name it GitLab Owner and drag the new shortcut from Finder to your Dock.",14.,false,false);
-            s.text(
-                27.,
-                254.,
-                760.,
-                "Use the regular website. Permissions follow the account you sign in with.",
-                14.,
-                false,
-                true,
+            s.option(
+                399.,
+                "Start from a profile",
+                "Save or import a repeatable setup. Each new workspace has a separate disk.",
+                "Browse Profiles…",
+                Action::Catalog(0),
             );
-            s.text(27., 332., 760., "Sharing a setup?", 16., true, false);
-            s.text(27.,363.,760.,"Export a template from Setup. A service check needs a separate grant from the record owner.",14.,false,true);
         }
         for (i, (vm, t)) in rows.iter().skip(offset).take(PAGE).enumerate() {
             let y = 126. + i as f64 * 61.;
@@ -299,7 +310,7 @@ impl Manager {
                     Action::Vaults(Some(vm.clone())),
                 );
             }
-            s.button(594., y + 15., 100., "Setup…", Action::Setup(vm.clone()));
+            s.button(594., y + 15., 100., "Details…", Action::Setup(vm.clone()));
             s.button(700., y + 15., 108., "Open", Action::Open(vm.clone()));
         }
         s.line(494.);
@@ -308,7 +319,7 @@ impl Manager {
             511.,
             540.,
             &format!(
-                "{} personal  ·  Agent sessions stay in Agent workspaces.",
+                "{} personal  ·  Mac folders, clipboard sync and automatic port forwarding are off.",
                 rows.len()
             ),
             12.,
@@ -365,7 +376,7 @@ impl Manager {
             24.,
             163.,
             776.,
-            &format!("Template SHA-256   {}", t.digest()),
+            &format!("Profile SHA-256   {}", t.digest()),
             12.,
             false,
             true,
@@ -378,10 +389,17 @@ impl Manager {
             "Find or Repair Shortcut",
             Action::Shortcut(vm.into()),
         );
-        s.button(340., 200., 142., "Save Template…", Action::Save(vm.into()));
+        s.button(332., 200., 146., "Export Profile…", Action::Save(vm.into()));
+        s.button(
+            483.,
+            200.,
+            145.,
+            "Save to Profiles",
+            Action::AddToCatalog(vm.into()),
+        );
         if t.binding().is_some() {
             s.button(
-                493.,
+                638.,
                 200.,
                 164.,
                 "Draft Access Policy…",
@@ -408,9 +426,32 @@ impl Manager {
             Action::Compare(vm.into()),
         );
         s.line(412.);
+        if let Some(g) = &t.guidance {
+            for (i, line) in [
+                format!("Purpose     {}", g.purpose),
+                format!("Use when   {}", g.use_when),
+                format!("Stop when   {}", g.stop_when),
+            ]
+            .iter()
+            .enumerate()
+            {
+                s.text(24., 425. + i as f64 * 27., 772., line, 13., false, false);
+            }
+            s.text(
+                24.,
+                507.,
+                776.,
+                "Guidance only. The Mac manages the VM. Sign out at the provider to end a login.",
+                12.,
+                false,
+                true,
+            );
+            s.commit(None);
+            return;
+        }
         s.text(24., 432., 776., "Use a trusted Mac", 15., true, false);
         s.text(24.,459.,776.,"The Mac administers this VM. Sign out at the website to end a login. Closing a window can leave it active.",13.,false,true);
-        s.text(24.,489.,776.,"A template shares setup only. Review hostnames and internal identifiers before sending it.",13.,false,true);
+        s.text(24.,489.,776.,"An exported profile shares setup only. Review hostnames and internal identifiers before sending it.",13.,false,true);
         s.commit(None);
     }
     pub(super) fn act_personal(&self, sender: &NSButton) {
@@ -435,7 +476,7 @@ impl Manager {
             return;
         }
         if let Err(e) = self.handle_personal(action, identity.unwrap_or_default()) {
-            self.alert("Personal Workspaces", &e)
+            self.alert("Workspaces", &e)
         }
     }
     fn handle_personal(&self, action: Action, identity: String) -> Result<(), String> {
@@ -449,7 +490,35 @@ impl Manager {
                 self.personal_list(0);
             }
             Action::Browser => mac_apps::personal_dialog(false, mtm),
-            Action::Import => mac_apps::personal_dialog(true, mtm),
+            Action::Import => {
+                if let Some(t) = mac_apps::choose_template(mtm) {
+                    self.offer_profile(t)?;
+                }
+            }
+            Action::New => self.new_workspace(),
+            Action::AgentProjects => {
+                HUB.with(|c| {
+                    if let Some(h) = c.borrow().as_ref() {
+                        h.window.orderOut(None)
+                    }
+                });
+                self.show_activity();
+            }
+            Action::Catalog(n) => self.catalog(n)?,
+            Action::AddToCatalog(vm) => self.offer_profile(personal::get(&vm)?)?,
+            Action::ReviewProfile(pin) => self.profile_details(&pin)?,
+            Action::NewProfile(kind) => self.edit_personal_profile(kind, None)?,
+            Action::ReviseProfile(pin) => {
+                self.edit_personal_profile("", Some(personal::profiles::get_profile(&pin)?))?
+            }
+            Action::ExportProfile(pin) => mac_apps::save_definition(
+                "workspace-profile",
+                &personal::profiles::get_profile(&pin)?,
+                mtm,
+            ),
+            Action::RemoveProfile(pin) => self.remove_profile(&pin)?,
+            Action::StartProfile(pin) => self.start_profile(&pin)?,
+
             Action::Terminal => new_terminal(self, false)?,
             Action::Check => new_terminal(self, true)?,
             Action::Open(vm) => mac_apps::reopen(&vm, mtm),

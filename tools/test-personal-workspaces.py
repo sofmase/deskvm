@@ -31,6 +31,29 @@ def check(app, image, root):
     path.write_text("personal edits")
     cli("skill", "install", "--dir", skills, fail=True)
     assert path.read_text() == "personal edits"
+    assert json.loads(cli("profile", "list")) == []
+    profile = root / "profile.json"
+    profile.write_text(cli("profile", "browser", "Admin", "gitlab.example.org"))
+    old = profile.read_text()
+    assert "guidance" not in json.loads(old)
+    enriched = cli("profile", "describe", profile, "Account updates", "Admin request", "Sign out")
+    assert json.loads(enriched)["guidance"]["use_when"] == "Admin request"
+    profile.write_text(enriched)
+    ident = cli("profile", "review", profile).split()[-1]
+    assert len(ident) == 64
+    profile.write_text(old)
+    cli("profile", "add", profile, ident, fail=True)
+    profile.write_text(enriched)
+    for _ in range(2):
+        assert cli("profile", "add", profile, ident).strip() == ident
+    assert "Sign out" in cli("profile", "show", ident)
+    assert cli("profile", "export", ident) == enriched
+    assert [x["sha256"] for x in json.loads(cli("profile", "list"))] == [ident]
+    cli("profile", "show", "../bad", fail=True)
+    cli("profile", "describe", profile, "bad", "x", "", fail=True)
+    cli("profile", "remove", ident)
+    cli("profile", "create", "absent", ident, fail=True)
+    assert not (root / "absent").exists()
     template = root / "browser.json"
     definition = cli("personal", "template", "browser", "Admin", "gitlab.example.org")
     template.write_text(definition)
@@ -56,7 +79,12 @@ def check(app, image, root):
     dest.unlink()
     subprocess.run(["cp", "-c", image, dest], check=True)
     for name, label in [("first", "Admin"), ("second", "Admin (2)")]:
-        link = Path(cli("personal", "create", name, template, pin).strip())
+        if name == "second":
+            cli("profile", "add", template, pin)
+            link = Path(cli("profile", "create", name, pin).strip())
+            cli("profile", "remove", pin)
+        else:
+            link = Path(cli("personal", "create", name, template, pin).strip())
         assert link.name == label + ".app" and root in link.parents
         assert Path(cli("personal", "shortcut", name).strip()) == link
         assert cli("personal", "export", name) == definition
