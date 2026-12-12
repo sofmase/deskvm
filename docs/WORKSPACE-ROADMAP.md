@@ -2,6 +2,8 @@
 
 **Workspace and instance.** Save the setup once. Run a clean instance, reopen an existing app, or let a chat request a reviewed project. [Local workflows](WORKSPACES.md) include owner confirmation for new plugin requests, in-window handback and local vault activation. The cloud boundary remains identity, central distribution, revocation and independent authorization.
 
+**Browser handoff.** The agent can ask for a decision on a local page and wait for the owner to return control. For an external account, a pause alone cannot protect a password from software already running in the guest. HAND-02 tracks a separate trusted sign-in surface, scoped use of the session and tests for expiry and cancellation. Until then, use personal browsers for web sign-in.
+
 **Share the setup. Decide access separately.** A person opens a dedicated app on a Mac. A coding agent works on reviewed copies of one or more repositories. An operator service can return a pinned dependency, one metric or a health result while keeping provider credentials on the service. These workflows are available without a DeskVM account. The organization-wide catalog and production actions remain proposals.
 
 [Start with a task](FIRST-STEPS.md). For first use with restricted downloads, follow [Install the Debian images](DEBIAN-IMAGES.md). Start with the [profile guide](WORKSPACE-PROFILES.md) or [connect an agent](AGENT-START.md). A profile describes the job, a policy sets its limits and a workspace is the place where it runs.

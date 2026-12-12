@@ -16,7 +16,7 @@ Choose **Terminal** and name it. **Open** resumes the existing instance. **Detai
 
 Choose **Settings → Agent connections → Install plugin…**. Select your chat app. Open **Try a prompt…** and start a new chat. Try “Start the DeskVM handoff demo and wait for me to take control.” The demo uses sample files. First use can require [image downloads](DEBIAN-IMAGES.md).
 
-For a one-off development task, ask the agent to use DeskVM Development. Select the Git folders and review the commits before sharing. The agent works on copies. It may send files and results to its model provider. [Get started in chat](AGENT-START.md)
+For a one-off development task, ask the agent to create a DeskVM workspace for the feature. Select the Git folders and review the commits before sharing. The agent works on copies. It may send files and results to its model provider. [Get started in chat](AGENT-START.md)
 
 For repeat access choose **Agent** under New Workspace. Select folders and file access. Check **Set up secrets and network** if needed. Review the files and grant access. Choose **Use in chat…** and paste the request with your task. Each new plugin instance needs your confirmation. [Set up a workspace](WORKSPACES.md)
 

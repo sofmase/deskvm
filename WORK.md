@@ -44,6 +44,7 @@ Source snapshot · 2026-12-13 · dev.43 build · [previous release](https://gith
 | REL-02 | Released | Release | Publish dev.37 | Verify remote main, tag, app, plugin and both checksums. | dev.37 · ce53f75 · Four downloads verified by the publisher. |
 | REL-01 | Released | Release | Publish the tested preview | Main, tag and packaged sources match. Four downloads verify. | dev.36 · cf99d49 · four downloads matched, DMG integrity, ZIP and skill verified. |
 | VAULT-01 | Review | QA | Test real vault enrollment | Staging account owners verify both supported vaults, rotation and denial. | Synthetic fixtures only. Requires separate staging authorization. |
+| HAND-02 | Planned | Security | Bound sign-in for a web task | Keep credential entry and session storage outside agent-controlled pages and processes. Limit the returned authority by origin and time. | Design a trusted browser boundary and test sign-in, cancellation and expiry with a synthetic site before supporting external accounts. |
 | HAND-01 | Review | QA | Validate the human handoff | A person accepts and returns control in a real chat, reviews and cancels a file export. | Automated handoff checks do not cover the physical interaction. |
 | BASE-01 | Released | Core | Personal browser, terminal and vaults | Separate sign-in with a dedicated shortcut and explicit delivery. | dev.30 through dev.35 · docs/PERSONAL-VAULTS.md |
 | BASE-02 | Released | Core | Agent workspaces and project copies | Review projects, discover a profile, run and reconnect. | dev.33 · 44fa5e7 · docs/WORKSPACE-PROFILES.md |

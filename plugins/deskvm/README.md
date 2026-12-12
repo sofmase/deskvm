@@ -17,7 +17,7 @@ These are observations of calls in the chat. Check DeskVM for current ownership 
 
 ## Develop across repositories
 
-Ask “Use DeskVM Development to change the API and dashboard together. I'll choose the Git folders. Stop before exporting.” On an updated app, the native starter accepts `source=development` for an offline copy. Both hooks emit a fixed notice without folder names or file contents. Reinstall from the updated catalog and open a new chat for skill and hook updates.
+Ask “Create a DeskVM workspace to change the API and dashboard together. I'll choose the Git folders. Stop before exporting.” On an updated app, the native starter accepts `source=development` for an offline copy. Both hooks emit a fixed notice without folder names or file contents. Reinstall from the updated catalog and open a new chat for skill and hook updates.
 
 The Claude Code mod and Codex hook use the same fixed notice for Brokered reads. The tool uses a placeholder and the vault authenticates each approved GET. Never print the placeholder or retry in Direct mode. The owner reviews **Run details → Access history…**. To help draft or share a setup, follow the [setup guide](../../docs/PORTABLE-SETUPS.md) in the repository or the bundled skill.
 

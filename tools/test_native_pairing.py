@@ -123,7 +123,11 @@ def check(lib):
 
     lib.cli("activity").check_returncode()
     press("starter_prompts")
-    assert "DeskVM Development" in "\n".join(modal("Done")["text"])
+    prompts = "\n".join(modal("Done")["text"])
+    assert all(expected in prompts for expected in (
+        "DeskVM handoff demo", "wait until I return control",
+        "reusable DeskVM workspace", "choose the Git folders",
+    )), prompts
     answer("Done")
     no_grant()
     press("connect")
@@ -145,6 +149,18 @@ def check(lib):
     answer("Cancel")
     print("PASS chat prompts, simple project form, advanced limit survives collapse and cancel")
     no_grant()
+    press("connect")
+    setup = modal("Review files")
+    ui("field", window=setup["window"], tag=2003, value=str(nested))
+    answer("Set up secrets and network")
+    answer("Review files")
+    access = modal("Review resources")
+    assert {"Add Direct…", "Add Brokered…"}.issubset(access["buttons"])
+    answer("Cancel")
+    assert {f["tag"]: f.get("value") for f in modal("Review files")["fields"]}[2003] == str(nested)
+    answer("Cancel")
+    no_grant()
+    print("PASS optional access setup, cancel without a grant and preserve selected files")
     assert "Tool access…" not in fill(light=True)["buttons"]
     answer("Cancel")
     no_grant()

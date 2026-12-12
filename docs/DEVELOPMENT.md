@@ -23,7 +23,7 @@ For the paired workflow select both Git roots in **Settings → Agent connection
 
 ## Start from chat
 
-> Use DeskVM Development to add an overdue filter to the dashboard and API. I'll select the folders. Run local tests, show me the changes and stop before exporting.
+> Create a DeskVM workspace to add an overdue filter to the dashboard and API. I'll select the folders. Run local tests, show me the changes and stop before exporting.
 
 In a chat with the [updated plugin](AGENT-START.md), the agent calls `acquire_workspace` with `{"source":"development","request_id":"filter-1"}`. Select the Git roots together in the Mac folder chooser. Compare the folders, commit IDs, included files and exclusions. Cancel if a tracked file contains secrets. Choosing **Share development copy** gives this chat a writable offline Light copy. Wait for the workspace to become ready. In this example the guest has `/workspace/dashboard` and `/workspace/api`. It gets no mapped Mac folders, Git metadata, uncommitted edits, untracked files or symlink contents. A committed credential would still be copied.
 

@@ -818,6 +818,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- **2026-12-13 · dev.43 verification on 7dbcf7e**. Replaced an obsolete prompt title in the native test with checks for both starter tasks. Verified opening secret and network setup directly from the basic form and cancelling with the selected files intact and no grant. The full isolated native suite passed, including the Light browser, client reconnect and selective revocation. Refreshed the README with the synthetic accounts journey. HAND-02 keeps trusted external sign-in separate from the local handoff.
+
 - **2026-12-13 · 70b9d5e · dev.43 candidate**. Reusable workspace definitions, independent instances, a compact Library, named chat setup, explicitly granted workspace access and browser handoff. Updated both skills, client guidance, interfaces, onboarding and the local roadmap. Preserve Quick Launch and Advanced.
   - Isolated checks included 126 release Rust tests, native navigation, prepared app forks, chat reuse and a managed Firefox invoice task with simulated human input, refusal during human control, same-boot return and report completion. A synthetic vault and registry exercised the approved chat binding, Yarn installation and revocation. Offline provider tests covered the optional Bitwarden password flow.
   - The managed preview opens local pages. No external login, live vault, paid inference or physical user walkthrough was verified. See WORK.md for remaining reviews and the release receipt.
