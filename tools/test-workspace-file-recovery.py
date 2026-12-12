@@ -225,6 +225,10 @@ def scenario(lib):
         kind,source_key=db.execute('SELECT kind,key FROM workspace_ready_disk WHERE session=?',(state['session'],)).fetchone()
     disk=(lib.root/'.workspaces'/state['session']/'disk') if kind=='live' else (lib.root/'.workspaces/runtime'/state['session']/'attempts'/source_key/'disk')
     before=sha(disk)
+    clone_report = None
+    if lib.args.mode == 'clone-interruption':
+        from check_recovery_clone import interrupt
+        clone_report = interrupt(lib, state, disk, before, sha, retired, until)
     if lib.args.mode=='storage-faults':
         storage_faults(lib,state,disk,before)
     started=time.monotonic()
@@ -288,6 +292,7 @@ def scenario(lib):
     error=lib.rpc(None,'export',session=state['session'],version=state['version'],review=capture['review'],path=str(lib.root/'stale.patch'),denied=True)
     assert not (lib.root/'stale.patch').exists()
     return dict(seconds=seconds,changed_files=capture['files'],source=capture['source'],original_unchanged=True,
+                clone_interruption=clone_report,
                 clone_restart_and_error_fat_and_mount_retry='passed' if lib.args.mode=='storage-faults' else 'not_run',
                 startup_marker_unchanged=True,orphan_worker_rejected=True,unknown_preserved=True,
                 export_exact=True,finalize_denied=True,stale_export_denied=True,capacity_released=True,
@@ -301,8 +306,10 @@ def main():
     parser.add_argument('--template',type=Path,required=True)
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--report',type=Path,required=True)
-    parser.add_argument('--mode',choices=['basic','resumed','faults','storage-faults','unreadable','symlink','end','revoke','expiry'],default='basic')
+    parser.add_argument('--mode',choices=['basic','resumed','faults','storage-faults','clone-interruption','unreadable','symlink','end','revoke','expiry'],default='basic')
     args=parser.parse_args();args.activity_png=None
+    if not __debug__:
+        parser.error("Enable Python assertions for the recovery fixture.")
     report={'status':'failed','mode':args.mode};lib=None;root=None
     try:
         args.report.parent.mkdir(parents=True,exist_ok=True)

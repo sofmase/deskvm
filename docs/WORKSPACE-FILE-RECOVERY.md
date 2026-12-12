@@ -29,6 +29,24 @@ The final export authorization helper is also tested with End, revocation and ex
 
 [Park and Resume acceptance](../tools/test_workspace_lifecycle.py) stops an actual restore after its disk appears and invalidates the isolated checkpoint. On restart, the previous Ready receipt still refers to a retired disk. Recovery refuses to substitute the interrupted attempt, creates no review and leaves the files for explicit cleanup.
 
-[Storage fault acceptance](../tools/test-workspace-file-recovery.py) runs with `--mode storage-faults`. It checks restart cleanup with and without a completed APFS clone, a real clone permission error, a FAT EFI volume placed in the first partition and a deliberate interruption after the guest verifies its read-only ext4 mount. All failed attempts release their VM and scratch reservations and create no review. A clean retry exports the exact recovered patch. The clone-boundary states are reconstructed while the broker is stopped. No test interrupts the kernel during the clone syscall.
+[Storage fault acceptance](../tools/test-workspace-file-recovery.py) runs with `--mode storage-faults`. It checks restart cleanup with and without a completed APFS clone, a real clone permission error, a FAT EFI volume placed in the first partition and a deliberate interruption after the guest verifies its read-only ext4 mount. All failed attempts release their VM and scratch reservations and create no review. A clean retry exports the exact recovered patch. The clone-boundary states in this mode are reconstructed while the broker is stopped.
+
+### Stop the broker during a real APFS clone
+
+On Apple silicon with APFS, macOS 15 or later, and the pinned Debian image, run this from the source checkout. Choose a new report path.
+
+```sh
+python3 -B tools/test-workspace-file-recovery.py --mode clone-interruption \
+  --binary target/release/deskvm.app/Contents/MacOS/deskvm \
+  --template /absolute/path/to/base.qcow2 \
+  --work-dir /tmp/deskvm-recovery-qa \
+  --report /tmp/deskvm-recovery-qa/clone.json
+```
+
+The [fixture](../tools/check_recovery_clone.py) works only on its own temporary Library. It writes a guest document, interrupts an unrelated command, waits for the VM worker to retire and hashes the disk. It then gives that test disk 16,500 small host extended attributes to lengthen the clone. The guest bytes stay unchanged. Three control copies establish the local timing range. There are no hooks or delays in the app.
+
+The fixture sends SIGKILL to its own broker. A passing trial requires the clone's APFS metadata timestamp to precede the signal by at least one millisecond. The attempt directory's kernel write event must still be absent one millisecond after the signal and arrive later. The only file allowed in that directory is the completed private clone. A missed timing window fails the test. The times measure the request to terminate the process and the observed filesystem events. They do not imply that APFS aborted the atomic operation.
+
+On the packaged `94df734` app, the destination received its metadata timestamp 23.989 ms after the attempt directory notification. The signal was sent at 30.748 ms. The directory event queue was still empty at 32.048 ms and the new file notification arrived at 51.865 ms. The clone and the original had identical contents and separate inodes. The broker exited by signal. Restart cleared the real orphan reservation and scratch files with no saved review. A new owner request recovered the files, kept the interrupted command outcome unknown and exported the exact patch. The fixture then retired its test Library.
 
 [Native export and recovery](../tools/test_native_recovery.py) exercised the integrated Library, the recovery scope confirmation and the actual macOS Save panel. Cancel left no file. Both live and recovered exports matched the same displayed 219-byte patch. Canceling recovery kept the original disk intact. The test requires an unlocked Mac, Accessibility access for System Events, English dialog labels and an explicit `--export-dir` matching the system Save directory. It refuses existing names and moves each verified fixture patch back into its temporary root. Physical input by a person remains separate. [Full acceptance checklist](PHASE-3-COMPLETION.md)
