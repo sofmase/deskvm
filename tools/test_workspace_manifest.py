@@ -223,4 +223,3 @@ if __name__ == "__main__":
                         lib.rpc(None, "end", session=row["session"], version=row["version"])
             lib.stop()
             lib.log.close()
-

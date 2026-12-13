@@ -823,6 +823,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ## Progress log (newest first)
 
+- 2026-12-13 · Codex · 97db2e0 · Packaged build passed isolated manifest, navigation, handoff, agent skill, plugin and both Yarn delivery checks. Final publication preflight found one extra newline in the new test file. Trimming it changes no product source. Repackage for the exact release SHA.
+
 - 2026-12-13 · Codex · a0f63a8 · Typed template + instance values, native review and JSON, command settings and vault provider pin. Isolated tests on the development builds passed 130 Rust tests, real Light and standard VM command environments, saved project reuse, provider filtering canceled before sign-in, read-only files, owner API, project-scoped discovery, native pairing, templates and Deep Agents. No production account, external provider sign-in or real person decision. Manifest show reconstructs reviewed settings. Keep the source for reuse. The owner applies a new agent version before granting separately. See docs/WORKSPACE-MANIFEST.md. REL-10 needs the final packaged checks and remote receipt.
 - 2026-12-13 · Codex · ed27a99 · dev.44 verified at the same main and tag. Downloaded, compared and checked both archives, both hashes and embedded plugin skill.
 
