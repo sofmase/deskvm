@@ -1,15 +1,19 @@
 # DeskVM delivery board
 
-Source snapshot · 2026-12-13 · dev.45 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.44). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
+Source snapshot · 2026-12-13 · dev.46 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.45). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
 
 ## Requests
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| DEF-01 | Checked | Core | Define a workspace template and instance values | One readable manifest for compute, tools, env, vault references, network and policy. Reject unknown or forbidden changes. | a0f63a8 · tools/test_workspace_manifest.py · declared choices, strict inputs, stale digest, smaller VM, Light and standard Linux commands, provider pin. |
-| DEF-02 | Checked | Mac | Simple setup and full manifest views | Edit and preview the exact same definition and values in the UI and as code. | a0f63a8 · tools/test_workspace_manifest.py and tools/test_native_pairing.py · draft, editable values, overview, source, resolved limits, project review and scoped connection. |
-| DEF-03 | Checked | Agent | Generate and inspect setups as code | Offer a safe path from a generated proposal to a reviewed, isolated instance. | a0f63a8 · tools/test_workspace_manifest.py · proposal, API parity, denied expansion, read-only command, scoped discovery and release. Skill and plugin mirror updated. |
-| REL-10 | Active | Release | Publish dev.45 | Verify the shipped app, tag and checksums. | After isolated checks. |
+| SRC-01 | Checked | Core | One authoritative workspace manifest | Keep inputs and instance values, derive runtime settings, preserve legacy state and reject inconsistent sources. | 5ea3e4a · Manifest round trips and immutable instance settings, 131 Rust tests. |
+| SRC-02 | Checked | Mac | Edit the same workspace visually and as code | Replace the side entry with a single editor. Keep Quick Launch and reviewed grants. | 5ea3e4a · Native Browser, Terminal and Agent edits, Code, Values and reopen. |
+| SRC-03 | Checked | Agent | Reuse and edit the same saved manifest | Owner API and CLI share UI state. Agents can propose edits without granting themselves access. | 5ea3e4a · Owner API stale rejection, simulated agent read/save decisions and frozen guest policy. |
+| REL-11 | Active | Release | Publish dev.46 | Verify tag, package and downloads. | After isolated checks. |
+| DEF-01 | Released | Core | Define a workspace template and instance values | One readable manifest for compute, tools, env, vault references, network and policy. Reject unknown or forbidden changes. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py · declared choices, strict inputs, stale digest, smaller VM, Light and standard Linux commands, provider pin. |
+| DEF-02 | Released | Mac | Simple setup and full manifest views | Edit and preview the exact same definition and values in the UI and as code. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py and tools/test_native_pairing.py · draft, editable values, overview, source, resolved limits, project review and scoped connection. |
+| DEF-03 | Released | Agent | Generate and inspect setups as code | Offer a safe path from a generated proposal to a reviewed, isolated instance. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py · proposal, API parity, denied expansion, read-only command, scoped discovery and release. Skill and plugin mirror updated. |
+| REL-10 | Released | Release | Publish dev.45 | Verify the shipped app, tag and checksums. | dev.45 · 9233786 · All assets matched. |
 | BASE-04 | Released | Core | Show the origin of isolated workspaces | Distinguish a shared clean disk from an explicit clone and unknown history. | dev.44 · ed27a99 · 5ca2dfa · tools/test_workspace_storage.py and tools/test_agent_library.py · two independent forks, cloned VM identity and stale history. |
 | UX-12 | Released | Mac | Keep workspace machines together under Advanced | Reveal VM details on demand, retain Quick Launch and display private disk space when available. | dev.44 · ed27a99 · 5ca2dfa · tools/test_workspace_storage.py · native storage view, private bytes before and after first boot. |
 | BOOT-02 | Released | Core | Open a prepared instance quickly | Warm only a selected isolated instance and time actual windows. Never reuse someone else's memory or account. | dev.44 · ed27a99 · 5ca2dfa · tools/test_workspace_storage.py · cold and prepared Firefox window with separate keys and an explicit start. |
@@ -75,7 +79,7 @@ Source snapshot · 2026-12-13 · dev.45 build · [previous release](https://gith
 
 Run `python3 tools/work_board.py --html /tmp/deskvm-board.html` to render local evidence without a network request. Open the file and select **Open** to include active, planned, review and deferred work. A checked item has local evidence for its own acceptance criteria. Any outstanding reviews keep their own IDs.
 
-After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.45 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
+After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.46 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
 
 This option checks the publisher's statement, matching tag, board and four uploaded files. It does not repeat the download checks. An absent receipt, a draft or an unverified ID fails the lookup. Unlisted work retains its recorded status. Keep the tagged commit immutable and carry the release evidence into the next source snapshot.
 
