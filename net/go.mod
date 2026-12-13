@@ -4,10 +4,16 @@ go 1.27.3
 
 replace github.com/containers/gvisor-tap-vsock => ./third_party/gvisor-tap-vsock
 
+// NetBird's STUN dialer still implements transport/v3. Keep STUN itself
+// unmodified. See third_party/pion-transport-compat for the removal check.
+replace github.com/pion/transport/v4 v4.1.0 => ./third_party/pion-transport-compat
+
 require (
 	github.com/containers/gvisor-tap-vsock v0.9.1
 	github.com/miekg/dns v1.1.73
 	github.com/netbirdio/netbird v0.85.1
+	github.com/pion/stun/v3 v3.1.7
+	github.com/pion/transport/v3 v3.1.1
 	golang.org/x/crypto v0.59.0
 	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
 	tailscale.com v1.104.2
@@ -106,8 +112,7 @@ require (
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.0.7 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
-	github.com/pion/stun/v3 v3.1.0 // indirect
-	github.com/pion/transport/v3 v3.1.1 // indirect
+	github.com/pion/transport/v4 v4.1.0 // indirect
 	github.com/pion/transport/v5 v5.0.0 // indirect
 	github.com/pion/turn/v4 v4.1.1 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect

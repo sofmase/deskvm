@@ -12,7 +12,8 @@ mv -f target/release/deskvm.new target/release/deskvm
 # deskvm-net: the network helper (gvproxy + Tailscale, NetBird, WireGuard). Optional: deskvm falls
 # back to gvproxy when it is missing and no private network is set.
 if command -v go >/dev/null 2>&1; then
-  (cd net && go build -trimpath -ldflags "-s -w" -o ../target/release/deskvm-net.new .)
+  (cd net && go build -mod=readonly -trimpath -ldflags "-s -w" -o ../target/release/deskvm-net.new .)
+  python3 tools/check_net_build.py target/release/deskvm-net.new
   mv -f target/release/deskvm-net.new target/release/deskvm-net
   echo "built: $(pwd)/target/release/deskvm-net"
 else
@@ -54,7 +55,9 @@ cp integrations/langchain/deskvm_backend.py integrations/langchain/deskvm_tool.p
 cp guest/personal-vault/channel.py "$adapters/access/deskvm_channel.py"
 cp integrations/access/deskvm_access.py integrations/access/deskvm_development.py integrations/access/deskvm_read_adapters.py "$adapters/access/"
 cp target/release/deskvm "$APP/Contents/MacOS/deskvm"
-[ -f target/release/deskvm-net ] && cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
+if command -v go >/dev/null 2>&1; then
+  cp target/release/deskvm-net "$APP/Contents/MacOS/deskvm-net"
+fi
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
