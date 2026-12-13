@@ -1919,6 +1919,7 @@ fn call(token: &str, request: Request) -> Result<()> {
 }
 
 fn pair_client(
+    source: Option<&(super::templates::definitions::Pin, super::templates::manifest::Manifest)>,
     id: &str,
     label: &str,
     project: &str,
@@ -1936,6 +1937,36 @@ fn pair_client(
     if !root().is_dir() {
         return Err("Open the DeskVM library before pairing.".into());
     }
+    // A grant is a frozen projection of the reviewed document. Editing the
+    // workspace later must never widen a key that has already been issued.
+    use super::templates::{definitions, manifest::Manifest};
+    let alias=workspace_id(id,project,None);
+    let (key,mut document)=if let Some((pin,m))=source {
+        if definitions::get(&pin.id)?.map(|(p,_)|p).as_ref()!=Some(pin) ||
+           definitions::revision(m)?!=pin.revision {
+            return Err("The workspace changed. Review it again.".into());
+        }
+        (pin.id.clone(),m.clone())
+    } else if let Some(t)=&policy.template {
+        let m=Manifest::saved(&t.version,Some(&t.profile))?;
+        let revision=definitions::revision(&m)?;
+        let key=definitions::bound(&t.version)?.filter(|p|p.revision==revision)
+            .map(|p|p.id).unwrap_or_else(||alias.clone());
+        (key,m)
+    }else{
+        (alias.clone(), Manifest::policy(project,policy))
+    };
+    document.values.baseline=baseline.map(str::to_owned);
+    let mut effective=document.project_target()?;
+    effective.template=policy.template.clone();
+    if json!(&effective)!=json!(policy) {return Err("The reviewed policy differs from the workspace manifest.".into());}
+    let policy=&effective;
+    if let Some((pin,_))=source && pin.revision!=definitions::revision(&document)? {
+        // The owner just selected and reviewed the project. Use the captured
+        // file identity, never a local path or an unapproved future checkout.
+        definitions::save(&key,&document,&pin.revision)?;
+    }
+    definitions::link(&alias,&key,&document)?;
     let token = unique()? + &unique()?;
     let db = Journal::open(&root())?;
     let mut keyfile = OpenOptions::new()
@@ -1964,6 +1995,7 @@ fn pair_client(
 }
 
 pub(crate) fn pair_local(
+    source: Option<&(super::templates::definitions::Pin, super::templates::manifest::Manifest)>,
     label: &str,
     project: &str,
     baseline: &str,
@@ -1979,7 +2011,7 @@ pub(crate) fn pair_local(
     let file = directory.join(format!("{id}.key"));
     // Store only the token digest in the journal. The owner UI can rediscover
     // this private key path by client identity after an application restart.
-    let mut result = pair_client(&id, label, project, &file, Some(baseline), policy)?;
+    let mut result = pair_client(source, &id, label, project, &file, Some(baseline), policy)?;
     result["client_key"] = json!(file);
     Ok(result)
 }
@@ -1994,7 +2026,7 @@ pub(super) fn pair(
     println!(
         "{}",
         pair_client(
-            &unique()?,
+            None, &unique()?,
             label,
             project,
             Path::new(file),

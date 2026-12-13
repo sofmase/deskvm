@@ -1,5 +1,7 @@
 # Personal workspaces
 
+Open **Details → Edit setup…** to change the [workspace manifest](WORKSPACE-MANIFEST.md) for future instances. Browser, Terminal and Quick Launch’s dedicated browser use this editor.
+
 If release downloads require sign-in, [install the verified Debian image](DEBIAN-IMAGES.md) before first use.
 
 Give a browser or terminal its own Linux VM, Dock identity and local disk. Keep using the ordinary website or CLI. DeskVM does not require an account, a GitLab token or an agent.
@@ -21,8 +23,8 @@ Open **Workspaces** in the Library or **Quick Launch → Manage Workspaces…**.
 
 `deskvm personal list` still lists only personal workspaces as JSON, including the VM name, revision, template digest and image status. The Library combines owner views locally. A connected agent cannot enumerate personal workspaces through MCP.
 
-- Start with a browser, terminal or coding agent. **More options…** includes service checks and profile import. Choose **New Workspace…** to add another. **Settings → Saved setups** opens the [local catalog](WORKSPACE-PROFILES.md). It works before the first VM exists.
-- **Details** shows the workspace and its access options. Use **Mac Shortcut…** to find or repair the shortcut. Under **Reuse & updates…**, choose **Save to setups** or **Export Profile…**. A saved definition contains no disk or sign-in.
+- Start with a browser, terminal or coding agent. **More options…** includes service checks and profile import. Choose **New Workspace…** to add another. Use **Save workspace** to keep a setup before creating a VM. **Settings → App profiles** contains [older recipes](WORKSPACE-PROFILES.md).
+- **Details** shows the workspace and its access options. Use **Mac Shortcut…** to find or repair the shortcut. Under **Reuse & updates…**, choose **Edit setup…** to export the full manifest or **Export Profile…** for the app settings alone. A saved definition contains no disk or sign-in.
 - A check uses a guest SSH alias and share name. The operator enrolls keys separately. **Requests…** shows requests. **Details → Approvals…** on an independent review terminal offers **My Agent** for employee consent and **Record Owner** for owner decisions. See [service enrollment](../integrations/access/README.md).
 
 ## Use one login

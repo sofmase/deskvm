@@ -34,7 +34,7 @@ enum Action {
     Terminal,
     Check,
     Import,
-    Manifest(Option<String>),
+    EditWorkspace(String),
     Definition(String),
     Filter(Filter),
     Run(String, String),
@@ -48,9 +48,7 @@ enum Action {
     Connections,
     New,
     Catalog(usize),
-    AddToCatalog(String),
     ReviewProfile(String),
-    NewProfile(&'static str),
     ReviseProfile(String),
     ExportProfile(String),
     RemoveProfile(String),
@@ -75,10 +73,9 @@ impl Action {
             | Self::Reuse(v)
             | Self::Technical(v)
             | Self::Storage(v)
-            | Self::Manifest(Some(v))
+            | Self::EditWorkspace(v)
             | Self::Warm(v)
             | Self::Setup(v)
-            | Self::AddToCatalog(v)
             | Self::Save(v)
             | Self::Shortcut(v)
             | Self::Edit(v)
@@ -213,7 +210,7 @@ impl Manager {
             Action::Shortcut(vm.into()),
         );
         if t.current_image() {
-            s.button(369., 84., 198., "New instance…", Action::Fresh(t.digest()));
+            s.button(369., 84., 198., "New instance…", Action::Fresh(personal::binding(vm).ok().flatten().map(|p|p.id).unwrap_or_else(||t.digest())));
         }
         if !self.is_up(vm) && !crate::suspend_file_exists(vm) {
             s.button(
@@ -327,8 +324,8 @@ impl Manager {
                 641.,
                 471.,
                 167.,
-                "Manifest…",
-                Action::Manifest(Some(vm.into())),
+                "Edit setup…",
+                Action::EditWorkspace(vm.into()),
             );
         } else {
             s.text(639., 475., 162., "Older base image", 12., true, false);
@@ -340,12 +337,12 @@ impl Manager {
         let mut s = Screen::new(self, "Reuse & updates", &mac_apps::personal_label(vm, t));
         s.button(646., 14., 162., "‹ Details", Action::Setup(vm.into()));
         s.line(88.);
-        s.text(24., 115., 734., "Save these settings", 17., true, false);
+        s.text(24., 115., 734., "Reuse this workspace", 17., true, false);
         s.text(
             24.,
             145.,
             756.,
-            "A profile excludes files and logins. Check names and sites before sharing.",
+            "Edit or export the full setup. Export Profile saves this instance’s app settings only.",
             13.,
             false,
             true,
@@ -354,8 +351,8 @@ impl Manager {
             19.,
             182.,
             173.,
-            "Save to setups",
-            Action::AddToCatalog(vm.into()),
+            "Edit setup…",
+            Action::EditWorkspace(vm.into()),
         );
         s.button(204., 182., 175., "Export Profile…", Action::Save(vm.into()));
         s.line(246.);
@@ -419,28 +416,18 @@ impl Manager {
                 vault::cancel();
                 self.personal_list(0);
             }
-            Action::Browser | Action::Terminal | Action::Check => {
-                let creating = mac_apps::creating();
-                match action {
-                    Action::Browser => mac_apps::personal_dialog(false, mtm),
-                    _ => new_terminal(self, matches!(action, Action::Check))?,
-                }
-                if !creating && mac_apps::creating() && home::selected() {
-                    self.select_filter(Filter::All);
-                }
-            }
+            Action::Browser => self.new_draft("browser","Browser")?,
+            Action::Terminal => self.new_draft("terminal","Terminal")?,
+            Action::Check => new_check(self)?,
             Action::Definition(id) => self.definition_view(&id)?,
-            Action::Manifest(vm) => self.configure_manifest(vm.as_deref())?,
+            Action::EditWorkspace(vm) => self.configure_manifest(&vm)?,
             Action::Import => self.import_setup()?,
             Action::New => self.new_workspace(),
             Action::Instances(id, page) => self.instances(&id, page),
             Action::Fresh(pin) => self.fresh(&pin)?,
             Action::Chat(pin) => self.use_in_chat(&pin)?,
             Action::Plugin => self.agent_setup(),
-            Action::NewAgent => {
-                self.open_agent_section(LibraryPage::Connections);
-                self.start_project(false);
-            }
+            Action::NewAgent => self.new_draft("agent","Agent")?,
             Action::Filter(filter) => self.select_filter(filter),
             Action::Reuse(vm) => self.reuse(&vm, &personal::get(&vm)?),
             Action::Extras => self.more_starters(),
@@ -477,21 +464,11 @@ impl Manager {
                 self.open_agent_section(LibraryPage::Detail(id));
             }
             Action::Catalog(n) => self.catalog(n)?,
-            Action::AddToCatalog(vm) => self.offer_profile(personal::get(&vm)?)?,
             Action::ReviewProfile(pin) => self.profile_details(&pin)?,
-            Action::NewProfile("") => {
-                if let Some(i) = confirm(
-                    self,
-                    "What should this profile open?",
-                    "A saved setup can be reused without sharing files or sign-ins.",
-                    &["Browser", "Terminal", "Service check"],
-                ) {
-                    self.edit_personal_profile(["browser", "terminal", "check"][i], None)?;
-                }
-            }
-            Action::NewProfile(kind) => self.edit_personal_profile(kind, None)?,
             Action::ReviseProfile(pin) => {
-                self.edit_personal_profile("", Some(personal::profiles::get_profile(&pin)?))?
+                let (p,mut doc)=workspaces::source(&pin)?;
+                doc.update_image()?;
+                self.manifest_view(doc,Some(p))?
             }
             Action::ExportProfile(pin) => mac_apps::save_definition(
                 "workspace-profile",
@@ -548,8 +525,15 @@ impl Manager {
                     });
                 });
             }
-            Action::Edit(vm) => revise(self, &vm, true)?,
-            Action::Compare(vm) => revise(self, &vm, false)?,
+            Action::Edit(vm) => {
+                let id=match personal::binding(&vm)?{
+                    Some(p)=>p.id,None=>personal::get(&vm)?.digest()
+                };
+                let (p,mut doc)=workspaces::source(&id)?;
+                doc.update_image()?;
+                self.manifest_view(doc,Some(p))?;
+            }
+            Action::Compare(vm) => compare(self, &vm)?,
             Action::Policy(vm) => draft(self, &vm)?,
             Action::Connect(vm) => {
                 let t = personal::get(&vm)?;

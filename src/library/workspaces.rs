@@ -2,6 +2,7 @@
 //! Serialize a positive list of metadata, never a client, policy or journal row.
 use super::*;
 use crate::personal::{self, Template};
+use crate::sandbox::templates::{definitions, manifest::Manifest};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub(super) struct Workspace {
     pub name: String,
     pub kind: String,
     pub saved: bool,
+    #[serde(default)]
+    pub draft: bool,
     pub chat_request: bool,
     pub approved_https: bool,
     pub current: bool,
@@ -112,8 +115,12 @@ impl Snapshot {
             let status = manager
                 .map(|m| m.vm_state(&vm))
                 .unwrap_or_else(|| "unknown".into());
+            let mut w = Workspace::app(&t);
+            if let Ok(Some(pin)) = personal::binding(&vm) {
+                w.id = pin.id;
+            }
             s.include(
-                Workspace::app(&t),
+                w,
                 Some(Instance {
                     name: crate::apps::mac_apps::personal_label(&vm, &t),
                     running: manager
@@ -185,6 +192,47 @@ impl Snapshot {
                 Err(_) => s.unavailable = true,
             }
         }
+        match definitions::listed() {
+            Ok(docs) => {
+                let mut connections = std::collections::HashMap::new();
+                for w in s.workspaces.iter().filter(|w| w.agent_run()) {
+                    match definitions::bound(&w.id) {
+                        Ok(Some(pin)) => {
+                            connections.insert(w.id.clone(), pin.id);
+                        }
+                        Ok(None) => (),
+                        Err(_) => s.unavailable = true,
+                    }
+                }
+                for (pin, m) in docs {
+                    let mut found = false;
+                    for w in s
+                        .workspaces
+                        .iter_mut()
+                        .filter(|w| w.id == pin.id || connections.get(&w.id) == Some(&pin.id))
+                    {
+                        w.name = m.label().to_owned();
+                        w.saved = true;
+                        found = true;
+                    }
+                    if !found {
+                        s.include(
+                            Workspace {
+                                id: pin.id,
+                                name: m.label().into(),
+                                kind: m.kind().into(),
+                                current: true,
+                                saved: true,
+                                draft: m.kind() == "Agent",
+                                ..Default::default()
+                            },
+                            None,
+                        )
+                    }
+                }
+            }
+            Err(_) => s.unavailable = true,
+        }
         for w in &mut s.workspaces {
             w.instances
                 .sort_by(|a, b| (!a.attention, &a.id).cmp(&(!b.attention, &b.id)));
@@ -201,6 +249,9 @@ impl Snapshot {
     }
 }
 
+pub(super) fn source(pin: &str) -> Result<(definitions::Pin, Manifest), String> {
+    Manifest::checkout(pin, resolve)
+}
 pub(super) fn resolve(pin: &str) -> Result<Template, String> {
     let eligible = |t: &Template| !t.is_vault() && t.digest() == pin;
     let t=personal::profiles::get_profile(pin).ok().filter(eligible)
@@ -246,8 +297,8 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
                     .ok_or("Workspace not found.")?
             ),
             ["new", name, pin] => {
-                let t = resolve(pin)?;
-                personal::provision(name, &t)?;
+                let (key,m)=source(pin)?;
+                personal::deploy(name,&m,&key.id)?;
                 serde_json::json!({"workspace":pin,"instance":name,"run":personal::instance(name)?})
             }
             _ => return Err(

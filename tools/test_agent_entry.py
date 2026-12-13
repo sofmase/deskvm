@@ -38,6 +38,11 @@ async def check(binary, env, source, observe):
             assert not result.isError, (name, result.content)
             return result.structuredContent
 
+        assert "workspace_manifest" in tools
+        for malformed in ({"workspace_id":"new"}, {"workspace_id":"new","expected_revision":"-","manifest_json":"{}"},
+                          {"workspace_id":"a"*64,"approve":True},{"workspace_id":"/tmp/invalid"},
+                          {"workspace_id":"a"*64,"manifest_json":"{}"}):
+            assert (await s.call_tool("workspace_manifest",malformed)).isError
         catalog = await tool("deskvm_capabilities")
         assert catalog == json.loads(cli("capabilities").stdout)
         profile = await tool("deskvm_capabilities", feature="profile")

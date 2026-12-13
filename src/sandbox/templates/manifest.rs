@@ -1,5 +1,6 @@
 //! The owner compiles a data-only manifest into the existing reviewed objects.
 //! Loading a file never selects a Mac directory, issues a grant or opens a vault.
+use super::definitions::{self as store_db, Pin};
 use super::*;
 use crate::personal;
 use std::collections::BTreeMap;
@@ -151,7 +152,7 @@ impl Manifest {
             },
         }
     }
-    fn agent(spec: Spec, profile: String, baseline: Option<String>) -> Self {
+    pub(super) fn agent(spec: Spec, profile: String, baseline: Option<String>) -> Self {
         let name = instance_name(&spec.name);
         Self {
             api: API.into(),
@@ -203,6 +204,14 @@ impl Manifest {
         let (v, _) = verified(id)?;
         let p = selected.unwrap_or(&v.spec.profiles[0].name).to_owned();
         v.policy(&p)?;
+        if let Some(revision) = v.source {
+            return store_db::by_revision(&revision);
+        }
+        if let Some(pin) = store_db::bound(id)? {
+            let mut m = store_db::frozen(&pin)?;
+            m.values.profile = Some(p);
+            return Ok(m);
+        }
         Ok(Self::agent(v.spec, p, Some(v.baseline)))
     }
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -248,7 +257,135 @@ impl Manifest {
             _ => Default::default(),
         }
     }
+    pub fn app_notes(&mut self, text: &[String]) -> Result<()> {
+        let Definition::App(t) = &mut self.template else {
+            return Err("Choose an app.".into());
+        };
+        let [a, b, c, more @ ..] = text else {
+            return Err("Incomplete guidance.".into());
+        };
+        t.guidance = if a.is_empty() && b.is_empty() && c.is_empty() {
+            None
+        } else {
+            Some(personal::profiles::Guidance::new(a, b, c)?)
+        };
+        if let [alias, share] = more
+            && t.binding().is_some()
+        {
+            t.set_binding(alias, share);
+        }
+        t.validate()
+    }
+    pub fn update_image(&mut self) -> Result<()> {
+        let Definition::App(t) = &mut self.template else {
+            return Err("Choose an app.".into());
+        };
+        *t = t.next_revision()?;
+        Ok(())
+    }
+    pub fn form(&self) -> Vec<(&'static str, String)> {
+        let mut rows = vec![
+            ("Workspace", self.label().to_owned()),
+            ("Instance", self.values.name.clone()),
+        ];
+        match &self.template {
+            Definition::App(t) => {
+                let [cpu, ram, disk] = t.sizes();
+                rows.extend([
+                    ("CPU limit", cpu),
+                    ("Memory limit (GiB)", ram),
+                    ("Disk (GiB)", disk),
+                ]);
+                if t.kind() == "Browser" {
+                    rows.push(("Start site (optional)", t.site().into()));
+                }
+            }
+            Definition::Agent { project, .. } => {
+                let p = &project.ceiling;
+                rows.extend([
+                    ("CPU limit", p.cpus.to_string()),
+                    ("Memory limit (GiB)", p.memory_gib.to_string()),
+                    ("Run limit (seconds)", p.max_ttl_seconds.to_string()),
+                    ("Command limit (seconds)", p.max_command_seconds.to_string()),
+                ]);
+            }
+        }
+        rows
+    }
+    pub fn update_form(&mut self, fields: &[String]) -> Result<()> {
+        if fields.len() != self.form().len() {
+            return Err("Reopen the editor.".into());
+        }
+        self.values.name = fields[1].clone();
+        match &mut self.template {
+            Definition::App(t) => t.edit(
+                &fields[0],
+                fields
+                    .get(5)
+                    .and_then(|s| crate::apps::mac_apps::browser_site(s))
+                    .unwrap_or(""),
+                [&fields[2], &fields[3], &fields[4]],
+            )?,
+            Definition::Agent { project, .. } => {
+                project.name = fields[0].clone();
+                let p = &mut project.ceiling;
+                p.cpus = fields[2].parse().map_err(|_| "Enter a whole CPU count.")?;
+                p.memory_gib = fields[3].parse().map_err(|_| "Enter memory in GiB.")?;
+                p.max_ttl_seconds = fields[4]
+                    .parse()
+                    .map_err(|_| "Enter the run limit in seconds.")?;
+                p.max_command_seconds = fields[5]
+                    .parse()
+                    .map_err(|_| "Enter the command limit in seconds.")?;
+            }
+        }
+        Ok(())
+    }
+    pub fn edit_policy(&mut self, updated: WorkspacePolicy, access: bool) -> Result<()> {
+        let Definition::Agent { project, .. } = &mut self.template else {
+            return Err("Choose an agent workspace.".into());
+        };
+        let selected = project
+            .profiles
+            .iter_mut()
+            .find(|p| Some(&p.name) == self.values.profile.as_ref())
+            .ok_or("Select a profile.")?;
+        if access {
+            // Never edit another profile's shared routes behind the user's back.
+            if project
+                .profiles
+                .iter()
+                .any(|p| Some(&p.name) != self.values.profile.as_ref() && !p.https_hosts.is_empty())
+            {
+                return Err("Multiple profiles share the network settings. Edit their routes together in Code.".into());
+            }
+            let selected = project
+                .profiles
+                .iter_mut()
+                .find(|p| Some(&p.name) == self.values.profile.as_ref())
+                .ok_or("Select a profile.")?;
+            selected.https_hosts = updated
+                .outbound
+                .as_ref()
+                .map(|r| r.hosts.clone())
+                .unwrap_or_default();
+            project.ceiling.outbound = updated.outbound;
+            project.ceiling.vault_provider = updated.vault_provider;
+        } else {
+            selected.guidance = updated.guidance;
+        }
+        self.plan().map(|_| ())
+    }
+    pub fn pinned_app(&self) -> Result<personal::Template> {
+        match self.resolve(true)?.target {
+            Target::App(t) => Ok(t),
+            _ => Err("Missing app revision.".into()),
+        }
+    }
     pub fn plan(&self) -> Result<Plan> {
+        self.resolve(false)
+    }
+    fn resolve(&self, existing: bool) -> Result<Plan> {
         if self.api != API {
             return Err("Use apiVersion deskvm/v1.".into());
         }
@@ -259,7 +396,7 @@ impl Manifest {
         let mut version = None;
         let (target, details) = match &self.template {
             Definition::App(t) => {
-                if t.is_vault() || !t.current_image() {
+                if t.is_vault() || (!existing && !t.current_image()) {
                     return Err("Choose a current Browser or Terminal template.".into());
                 }
                 t.validate()?;
@@ -364,7 +501,8 @@ impl Manifest {
                 active.name.clone_from(&selected.name);
                 spec.profiles = vec![active];
                 let review = if let Some(id) = &v.baseline {
-                    let reviewed = Version::from_files(spec, id, &files)?;
+                    let mut reviewed = Version::from_files(spec, id, &files)?;
+                    reviewed.source = Some(store_db::revision(self)?);
                     let data = reviewed.review(&files)?;
                     version = Some(reviewed);
                     Some(data)
@@ -383,22 +521,97 @@ impl Manifest {
             version,
         })
     }
+    pub(super) fn compiled_version(&self) -> Result<Version> {
+        self.plan()?
+            .version
+            .ok_or("Missing project baseline.".into())
+    }
+    pub fn kind(&self) -> &'static str {
+        match &self.template {
+            Definition::App(t) => t.kind(),
+            Definition::Agent { .. } => "Agent",
+        }
+    }
+    pub fn label(&self) -> &str {
+        match &self.template {
+            Definition::App(t) => &t.label,
+            Definition::Agent { project, .. } => &project.name,
+        }
+    }
+    pub fn app_target(&self) -> Result<personal::Template> {
+        match self.plan()?.target {
+            Target::App(t) => Ok(t),
+            _ => Err("This is an agent workspace.".into()),
+        }
+    }
+    pub fn project_target(&self) -> Result<WorkspacePolicy> {
+        match self.plan()?.target {
+            Target::Project(p) => Ok(p),
+            _ => Err("Choose an agent workspace.".into()),
+        }
+    }
+    pub fn checkout(
+        id: &str,
+        legacy: fn(&str) -> Result<personal::Template>,
+    ) -> Result<(Pin, Self)> {
+        if let Some(current) = store_db::get(id)? {
+            return Ok(current);
+        }
+        // Only pre-manifest roots need the import adapter. After this read
+        // all future edits and launches address the stored document.
+        let m = if let Ok(t) = legacy(id) {
+            Self::app(t)
+        } else if path_for(id)?.exists() {
+            Self::saved(id, None)?
+        } else {
+            Self::connection(id)?
+        };
+        store_db::pin(id, &m)?;
+        store_db::get(id)?.ok_or("The workspace changed.".into())
+    }
+    pub fn identity(&self) -> Result<String> {
+        match &self.template {
+            Definition::App(t)
+                if self.values.cpus.is_none() && self.values.memory_gib.is_none() =>
+            {
+                Ok(t.digest())
+            }
+            _ => store_db::revision(self),
+        }
+    }
     pub fn apply(&self, approved: &str) -> Result<Value> {
+        self.apply_to(approved, None)
+    }
+    pub fn apply_to(&self, approved: &str, id: Option<&str>) -> Result<Value> {
         let plan = self.plan()?;
         if plan.output["sha256"] != approved {
             return Err("Review the current template, values and resolved settings together before applying.".into());
         }
         let name = &self.values.name;
         match plan.target {
-            Target::App(t) => {
-                personal::provision(name, &t)?;
-                Ok(json!({"instance":name,"workspace":t.digest(),"state":"stopped"}))
+            Target::App(_) => {
+                let id = id.map(str::to_owned).unwrap_or(store_db::revision(self)?);
+                personal::deploy(name, self, &id)?;
+                Ok(json!({"instance":name,"workspace":id,"state":"stopped"}))
             }
             Target::Project(_) => {
                 let v=plan.version.ok_or("Select a reviewed project baseline in values.baseline before saving. No access was granted.")?;
-                let id = v.id()?;
-                store(&v, &id)?;
-                Ok(json!({"version":id,"profile":self.values.profile,"name":name,"granted":false}))
+                let version = v.id()?;
+                let workspace = id.unwrap_or(&version);
+                // Identical reviewed versions can come from independent
+                // workspaces. Never rebind the first workspace's alias.
+                if let Some(existing) = store_db::bound(&version)? {
+                    if existing.revision != store_db::revision(self)? {
+                        return Err("Version source changed.".into());
+                    }
+                    store_db::pin(workspace, self)?;
+                } else {
+                    store_db::link(&version, workspace, self)?;
+                }
+                store(&v, &version)?;
+                Ok(
+                    json!({"workspace":workspace,"version":version,"profile":self.values.profile,"name":name,"granted":false}),
+                )
             }
         }
     }
@@ -409,13 +622,25 @@ pub(crate) fn cli(
 ) -> Result<Value> {
     match args{
         ["init",kind,name]=>Ok(Manifest::init(kind,name)?.document()),
-        ["show",id]=>{
-            let manifest=match resolve_app(id){
-                Ok(t)=>Manifest::app(t),
-                Err(_)=>Manifest::saved(id,None).or_else(|_|Manifest::connection(id))?
-            };
-            Ok(manifest.document())
+        ["show",id]=>Ok(Manifest::checkout(id,resolve_app)?.1.document()),
+        ["read",id]=>{
+            let (pin,doc)=Manifest::checkout(id,resolve_app)?;
+            Ok(json!({"id":pin.id,"revision":pin.revision,"manifest":doc.document()}))
         }
+        ["save",id,file,expected]=>{
+            let m=Manifest::load(Path::new(file))?;
+            let key=if *id=="new" {
+                if *expected!="-" {return Err("Use - for a new definition.".into())}
+                store_db::fresh_id()?
+            } else {Manifest::checkout(id,resolve_app)?.0.id};
+            let pin=store_db::save(&key,&m,expected)?;
+            Ok(json!(pin))
+        }
+        ["start",id,approved]=>{
+            let (pin,m)=Manifest::checkout(id,resolve_app)?;
+            m.apply_to(approved,Some(&pin.id))
+        }
+        ["preview",id]=>Ok(Manifest::checkout(id,resolve_app)?.1.plan()?.output),
         ["render",file,rest @ ..] if rest.len()<=1=>{
             let mut m=Manifest::load(Path::new(file))?;
             if let Some(path)=rest.first(){m.replace_values(Path::new(path))?;}
@@ -426,7 +651,7 @@ pub(crate) fn cli(
             if rest.len()==2{m.replace_values(Path::new(rest[0]))?;}
             m.apply(rest.last().unwrap())
         }
-        _=>Err("Usage: deskvm workspaces manifest init browser|terminal|agent NAME | show ID | render FILE [VALUES] | apply FILE [VALUES] REVIEWED_SHA256".into())
+        _=>Err("Usage: deskvm workspaces manifest init browser|terminal|agent NAME | show ID | read ID | save ID FILE REVISION | preview ID | start ID REVIEWED_SHA256 | render FILE [VALUES] | apply FILE [VALUES] REVIEWED_SHA256".into())
     }
 }
 

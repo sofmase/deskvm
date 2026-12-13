@@ -1,5 +1,7 @@
 # Reuse a reviewed project
 
+Use the [workspace manifest](WORKSPACE-MANIFEST.md) to maintain the full template and instance values. A saved project version pins a reviewed selection. A paired client keeps its original grant.
+
 A [workspace manifest](WORKSPACE-MANIFEST.md) wraps this project specification. Pick a profile, narrow limits and choose public variables per instance. Use **Manifest** in the file review to inspect the setup.
 
 For dedicated browser, terminal and service check setups, use [personal profiles](WORKSPACE-PROFILES.md). This guide covers agent project templates. Read-only guidance describes a task. The reviewed file, network and lifetime limits are enforced separately.

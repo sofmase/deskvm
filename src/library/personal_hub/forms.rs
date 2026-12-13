@@ -66,8 +66,7 @@ pub(super) fn confirm(m: &Manager, title: &str, detail: &str, actions: &[&str]) 
     (index >= 0 && (index as usize) < actions.len()).then_some(index as usize)
 }
 
-pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
-    let t = if check {
+pub(super) fn new_check(m: &Manager) -> Result<(), String> {
         let Some(v) = form(
             m,
             "New service check",
@@ -80,81 +79,14 @@ pub(super) fn new_terminal(m: &Manager, check: bool) -> Result<(), String> {
         ) else {
             return Ok(());
         };
-        Template::terminal(&v[0], Some((&v[1], &v[2])))
-    } else {
-        let dialog=NSAlert::new(m.mtm());
-        dialog.setMessageText(&ns("New terminal workspace"));
-        dialog.setInformativeText(&ns("Enter a name. Your files and tools stay here between visits."));
-        let name=NSTextField::textFieldWithString(&ns("Terminal"),m.mtm());
-        name.setTag(2163);
-        name.setFrame(rect(0.,0.,356.,25.));
-        dialog.setAccessoryView(Some(&name));
-        dialog.window().setInitialFirstResponder(Some(&name));
-        dialog.addButtonWithTitle(&ns("Create & Open"));
-        dialog.addButtonWithTitle(&ns("Cancel"));
-        dialog.addButtonWithTitle(&ns("Export Profile…"));
-        loop {
-            let reply=dialog.runModal();
-            if !matches!(reply,1000|1002) {return Ok(());}
-            let terminal=Template::terminal(name.stringValue().to_string().trim(),None);
-            if let Err(reason)=terminal.validate(){
-                dialog.setInformativeText(&ns(&reason));
-                continue;
-            }
-            if reply==1000 {mac_apps::start_personal(terminal,m.mtm())}
-            else {mac_apps::save_definition("workspace",&terminal,m.mtm())}
-            return Ok(());
-        }
-    };
+    let t=Template::terminal(&v[0], Some((&v[1], &v[2])));
     t.validate()?;
-    let note = format!("{}\n\nProfile SHA-256\n{}", t.summary(), t.digest());
-    match confirm(
-        m,
-        "Review workspace",
-        &note,
-        &["Create & Open", "Export Profile…"],
-    ) {
-        Some(0) => mac_apps::start_personal(t, m.mtm()),
-        Some(1) => mac_apps::save_definition("workspace", &t, m.mtm()),
-        _ => (),
-    }
-    Ok(())
+    m.manifest_view(crate::sandbox::templates::manifest::Manifest::app(t),None)
 }
 
-pub(super) fn revise(m: &Manager, vm: &str, edit: bool) -> Result<(), String> {
-    let old = personal::get(vm)?;
-    let next = if edit {
-        let mut t = old.next_revision()?;
-        let sizes = t.sizes();
-        let mut rows = vec![
-            ("Workspace name", t.label.as_str()),
-            ("CPU count", &sizes[0]),
-            ("Memory (GiB)", &sizes[1]),
-            ("Disk (GiB)", &sizes[2]),
-        ];
-        if t.id() == "firefox" {
-            rows.push(("Start hostname", t.site()))
-        }
-        let Some(values) = form(
-            m,
-            "New profile revision",
-            "The revision increases by one and uses the Debian image pinned by this build. A new disk keeps the original intact.",
-            &rows,
-        ) else {
-            return Ok(());
-        };
-        t.edit(
-            &values[0],
-            values.get(4).map(String::as_str).unwrap_or(""),
-            [&values[1], &values[2], &values[3]],
-        )?;
-        t
-    } else {
-        let Some(t) = mac_apps::choose_template(m.mtm()) else {
-            return Ok(());
-        };
-        t
-    };
+pub(super) fn compare(m:&Manager,vm:&str)->Result<(),String>{
+    let old=personal::get(vm)?;
+    let Some(next)=mac_apps::choose_template(m.mtm())else{return Ok(())};
     let note = format!(
         "{}\n\n{}\n\nNew profile SHA-256\n{}\n\nThe existing VM remains unchanged. End old sessions with their provider when ready.",
         old.changes(&next)?,
@@ -167,7 +99,7 @@ pub(super) fn revise(m: &Manager, vm: &str, edit: bool) -> Result<(), String> {
         &note,
         &["Create Alongside", "Save Revision…"],
     ) {
-        Some(0) => mac_apps::start_personal(next, m.mtm()),
+        Some(0) => m.manifest_view(crate::sandbox::templates::manifest::Manifest::app(next),None)?,
         Some(1) => mac_apps::save_definition(&format!("{vm}-v{}", next.revision()), &next, m.mtm()),
         _ => (),
     }

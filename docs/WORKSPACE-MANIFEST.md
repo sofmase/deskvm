@@ -1,24 +1,45 @@
-# One setup, different instances
+# One workspace, one manifest
 
-A workspace template describes what can run. Instance values choose one use of it. The review shows the resulting permissions before any connection is granted.
+Every Browser, Terminal and Agent workspace has a `deskvm/v1` manifest. The template defines the workspace. Values select the instance name, profile and allowed overrides. The app, local commands and owner-reviewed agent edits use the same saved document.
+
+Choose **New Workspace → Browser**, **Terminal** or **Agent**. Each choice fills out the same editor. Use **Setup…** on a saved workspace or **Details → Edit setup…** on a personal instance to come back. **Open** resumes an instance with its original settings.
+
+| I want to | In the editor |
+| --- | --- |
+| Change a name or starting site | Use **Visual**. Expand **Show limits** for VM settings. |
+| Edit the full definition | Switch to **Code**. Changes appear in Visual when you switch back. Invalid edits stay in the editor for correction. |
+| Choose a profile or a public option | Open **Values…**. You can also load or save a separate values file. |
+| See what will run | **Resolved** shows the effective settings and review digest. |
+| Keep this workspace for later | **Save workspace** stores the whole document without starting a VM or granting access. |
+| Send someone a copy | **Export…** writes the full JSON document. Check public information, destinations and commands first. |
+| Use another copy | **New instance…** takes the current settings. The original keeps its own disk and sign-ins. |
+
+## Edit from a terminal
+
+```sh
+deskvm workspaces manifest init browser Accounts > accounts.json
+deskvm workspaces manifest save new accounts.json -
+deskvm workspaces list
+deskvm workspaces manifest read ID > current.json
+jq .manifest current.json > edited.json
+# Edit the document in edited.json. Preserve template fields outside the change.
+deskvm workspaces manifest save ID edited.json "$(jq -r .revision current.json)"
+deskvm workspaces manifest preview ID
+# Check the resolved settings and pass the returned sha256.
+deskvm workspaces manifest start ID REVIEWED_SHA256
+```
+
+Replace `ID` with the returned workspace ID. `read` returns `id`, `revision` and `manifest`. `show ID` returns the document alone. A stale revision rejects the write, including one from a form left open while an agent edits the same workspace. Fetch the current revision and reapply only the intended changes. The review digest for `start` covers the resolved inputs. Each command works under `deskvm api workspaces manifest` too.
+
+## Ask an agent for an edit
+
+Give the native Claude Code or Codex plugin the workspace ID and a request such as “Change the default run limit to ten minutes. Preserve the other profiles.” The `workspace_manifest` tool requests one read. The Mac shows the entire document before sharing it with the chat, which can send it to a model provider. Check for sensitive metadata. A second decision shows the proposed and current JSON before saving. Declining a request ends that step. Creating a workspace takes a proposal with `workspace_id` set to `new` and `expected_revision` set to `-`.
+
+An edit uses `workspace_id`, `expected_revision` and `manifest_json` containing the full document as a string. This tool has no inventory, file path, launch, credential or grant operation. Paired Python MCP clients still get redacted `workspace_profile` discovery only. A paired client can draft a file for the owner to review and import.
 
 ## Try a complete example
 
-Open **Workspaces → New Workspace → Import setup…** and select [workspace.json](examples/manifest/workspace.json). Its first profile, **inspect**, opens a read-only copy offline. Choose **Values → Load values…** and select [values.json](examples/manifest/values.json). The review now shows **report**, a ten-minute limit, a public setting and one command that can ask for a credential.
-
-The example only declares a command. It supplies no executable or credential. Choose **Close** to finish the preview. To run a real task, select your own reviewed code and connect a vault separately. Recheck any project that can read a real value.
-
-| In the Library | On the Mac |
-| --- | --- |
-| New Workspace → Manifest… → Create draft | `deskvm workspaces manifest init agent Feature > workspace.json` |
-| Open file… or Import setup… | `deskvm workspaces manifest render workspace.json` |
-| Values… → Load values… | `deskvm workspaces manifest render workspace.json values.json` |
-| Overview / Manifest / Resolved | Human summary / editable input / effective settings and review digest |
-| Edit JSON… / Save JSON… | Edit or save the complete input locally |
-| Values… → Save values… | Save just the instance inputs |
-| Personal Details → Manifest… or agent Setup… | `deskvm workspaces manifest show ID` |
-
-For each CLI command the local owner API accepts `deskvm api workspaces manifest …`. The JSON envelope carries `exit_code` and `output`. Project MCP clients retain read-only, redacted discovery via `workspace_profile`. They can propose the two files in chat. They cannot read the owner's inventory, approve a grant or silently select a vault login.
+Open **New Workspace → Import setup…** and choose [workspace.json](examples/manifest/workspace.json). The **inspect** profile selects an offline, read-only copy. Under **Values… → Load values…**, choose [values.json](examples/manifest/values.json). **Resolved** now shows **report**, a ten-minute limit, a public setting and one command that can ask for a credential. Switch to **Code** to see both profiles. The example contains no executable or credential. Choose **Cancel** to discard it.
 
 ## What belongs in each file
 
@@ -52,10 +73,16 @@ deskvm workspaces manifest apply workspace.json values.json REVIEWED_SHA256
 deskvm workspace template pair VERSION PROFILE HARNESS PROJECT NEW_KEY_FILE
 ```
 
-Use the full baseline, digest, saved version and profile returned by each step. Without a baseline, rendering is a policy preview. Declared dependencies require the saved files. Applying an agent manifest stores only the selected effective profile. It cannot authorize a broader sibling. A changed input or reviewed file identity requires a new digest. The digest detects changes. It does not authenticate who wrote a file or who operated an owner CLI.
+Use the full baseline, digest, saved version and profile returned by each step. Without a baseline, rendering is a policy preview. Declared dependencies require the saved files. Applying an agent manifest preserves the full source, including alternate profiles and choices. Only the selected effective profile enters the reviewed version available for pairing. A changed input or reviewed file identity requires a new digest. A matching digest alone establishes no authorship or user consent.
 
-**Keep the original template in version control.** `show` accepts a personal definition ID, a saved project version or a current linked agent workspace ID. It reconstructs a usable setup from saved settings. The chosen profile and values can already be resolved. An existing connection keeps its reviewed permissions. Editing the draft does not change a live run, an existing grant or the original template file.
+## Storage and existing workspaces
+
+DeskVM stores public documents and immutable revisions in `$DESKVM_ROOT/.workspace-definitions-v1/sources.sqlite`. Back up the full root consistently with DeskVM stopped. Preserve this catalog together with instance metadata, disks and project baselines. History can retain earlier public values. Never put a secret in a manifest. Exporting a document does not include a VM, login, live key, baseline files or vault record.
+
+An instance pins its reviewed revision. A grant also freezes the exact file baseline and policy. Updating a workspace changes future setup, including when preparing a fresh personal instance. Existing connections keep the permissions they were issued. Review a new connection for changed permissions and revoke old keys separately. Applying a change is never a way to revoke a grant.
+
+DeskVM imports earlier app profiles and paired setups when first opened. An old resolved-only record can supply only the settings it retained. Import the original JSON if an earlier build discarded alternate profiles or choices. Older profile and project-template commands remain compatibility inputs. The running VM configuration and the reviewed grant are derived from the document at creation.
 
 ## Verification
 
-`tools/test_workspace_manifest.py` checks the two example files, refusal of stale or expanded values, a private VM, the native controls, command environments in Light and standard Linux guests, scoped discovery and a provider-specific chooser canceled before authentication. The provider lookup remains an owner step. No production account is needed.
+`tools/test_workspace_manifest.py` exercises all three starters, a form-to-code round trip, owner API edits, stale writes, saved app revisions, restricted project versions and real Light and standard guests. The provider chooser is canceled before authentication. The native manifest decision test uses simulated decisions. No production account is required.

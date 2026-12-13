@@ -3,6 +3,7 @@
 use super::*;
 pub(crate) mod catalog;
 mod files;
+mod manifest;
 mod schema;
 mod starter;
 mod transport;
@@ -117,6 +118,7 @@ fn invoke(chat: &str, tool: &str, input: &Value) -> Result<Value> {
     schema::validate(tool, input)?;
     match tool {
         "deskvm_capabilities" => return catalog::describe(input["feature"].as_str()),
+        "workspace_manifest"=>return manifest::invoke(chat,input),
         "run_in_vm" => return disposable_run(input),
         "acquire_workspace" => return starter::acquire(chat, input),
         _ => (),

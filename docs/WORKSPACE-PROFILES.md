@@ -1,6 +1,6 @@
 # Share a workspace setup
 
-Open **Details → Manifest…** to view a [workspace manifest](WORKSPACE-MANIFEST.md), save a reusable copy or create another instance with lower limits.
+Open **Details → Edit setup…** to view a [workspace manifest](WORKSPACE-MANIFEST.md), save a reusable copy or create another instance with lower limits.
 
 For paired projects, [draft, export or compare setups](PORTABLE-SETUPS.md). Recipients supply their own files, connection and vault selections.
 
@@ -18,15 +18,13 @@ A **profile** describes a job and its starting conditions. A **workspace** is a 
 
 ## I want a private browser
 
-In **Workspaces**, choose **Browser** on first launch or **New Workspace… → Browser** for a single app. For reuse, go to **Settings → Saved setups → New profile… → Browser**. Name it *Admin Browser*. Add a starting host if useful. You can describe the purpose, when to use it and when to stop. Leave all three blank to omit guidance.
-
-Review the host, app, disk and network settings. **Save Profile** stores a local definition only. **Save & Create** also creates a fresh workspace. The shortcut opens that workspace again. Sign out at the website when finished. If the same account has elevated privileges in the daily browser, those privileges still apply. Separate identities or provider-side controls determine effective roles.
+Choose **New Workspace → Browser** and enter a name and optional starting site. **Guidance…** describes when to use it. Check **Resolved** before launching. **Save workspace** keeps the full setup. **Create & Open** starts a fresh instance. A shortcut opens that instance again. Sign out at the provider to end its session. Separate identities or provider controls determine the roles available in each browser.
 
 ## I want to give a colleague the same setup
 
-Choose **Details → Reuse & updates… → Save to setups** to reuse an existing setup, or **Export Profile…** to share the file. Inspect names, destinations, aliases and guidance for internal information first. In **Settings → Saved setups → Import Profile…**, the recipient reviews the file. Check the digest over a trusted channel. A matching hash confirms the content, not the author's identity. Each person gets a fresh disk and signs in separately. A check needs its own enrollment.
+Use **Setup… → Export…** to share the full manifest. Inspect names, destinations, commands, aliases and guidance before sharing. The recipient chooses **New Workspace → Import setup…**, reviews the template and values and gets a clean disk. A health check needs separate enrollment. The older **Export Profile…** format captures only the app settings for compatibility.
 
-For an agent-assisted setup, ask “Draft an Admin Browser profile for admin.example.org. Show the review and stop before saving.” Use an explicitly authorized local CLI or the personal UI. A chat connected solely to the starter MCP server can explain the route but cannot read the personal catalog or create a privileged app.
+A native agent can request a single document and propose a revision through [the manifest editor](WORKSPACE-MANIFEST.md). The Mac asks before each read and write. Project-only clients can work with a copy you choose to provide.
 
 ### Rehearse without a login
 

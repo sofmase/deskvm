@@ -1,6 +1,6 @@
 //! Local personal profiles contain no authority. The operator owns service enrollment.
 use super::*;
-use personal::profiles::{self, Guidance};
+use personal::profiles;
 
 impl Screen<'_> {
     pub(super) fn symbol(&self, x:f64, y:f64, size:f64, name:&str, color:&NSColor) {
@@ -50,8 +50,7 @@ impl Screen<'_> {
         self.task(256., "folder.badge.person.crop",&NSColor::systemPurpleColor(),"Agent",
             "Choose a project and decide what the agent can use.",Action::NewAgent);
         self.button(19.,358.,183.,"Import setup…",Action::Import);
-        self.button(210.,358.,156.,"Manifest…",Action::Manifest(None));
-        self.button(370.,358.,105.,"More…",Action::Extras);
+        self.button(210.,358.,105.,"More…",Action::Extras);
         self.button(567.,358.,242.,"Install agent plugin…",Action::Plugin);
     }
 }
@@ -84,13 +83,13 @@ impl Manager {
         let start = if start < rows.len() { start } else { 0 };
         let mut s = Screen::new(
             self,
-            "Saved setups",
-            "Reuse app settings. Sign in separately in each new workspace.",
+            "App profiles",
+            "Older profiles and CLI imports. Find your saved workspaces in Workspaces.",
         );
         s.section = 1;
         s.button(640., 14., 168., "Workspaces", Action::List(0));
-        s.primary(19.,81.,172.,"Import Profile…",Action::Import);
-        s.button(201.,81.,177.,"New profile…",Action::NewProfile(""));
+        s.primary(19.,81.,172.,"Import setup…",Action::Import);
+        s.button(201.,81.,177.,"New workspace…",Action::New);
         s.button(626.,81.,182.,"Agent connections",Action::Connections);
         if rows.is_empty() {
             s.line(129.);
@@ -151,92 +150,6 @@ impl Manager {
         Ok(())
     }
 
-    pub(super) fn edit_personal_profile(
-        &self,
-        kind: &str,
-        original: Option<Template>,
-    ) -> Result<(), String> {
-        let mut t = match original {
-            Some(t) => t.next_revision()?,
-            None => match kind {
-                "browser" => Template::browser("Browser", None),
-                "terminal" => Template::terminal("Terminal", None),
-                "check" => Template::terminal("Service Check", Some(("", ""))),
-                _ => return Err("Choose a supported personal profile.".into()),
-            },
-        };
-        let mut specs = vec![("Profile name", t.label.as_str())];
-        let browser = t.id() == "firefox";
-        let check = t.binding().is_some();
-        if browser {
-            specs.push(("Start host (optional)", t.site()));
-        }
-        if let Some((alias, share)) = t.binding() {
-            specs.extend([("Guest SSH alias", alias), ("Share name", share)])
-        }
-        let n = specs.len();
-        let g = t.guidance.as_ref();
-        specs.extend([
-            ("Purpose", g.map_or("", |g| g.purpose.as_str())),
-            ("Use when", g.map_or("", |g| g.use_when.as_str())),
-            ("Stop when", g.map_or("", |g| g.stop_when.as_str())),
-        ]);
-        let Some(values) = form(
-            self,
-            "Workspace profile",
-            "All three guidance fields are optional as a group. They describe the task and never grant access. Keep secrets out of this file.",
-            &specs,
-        ) else {
-            return Ok(());
-        };
-        t.label = values[0].clone();
-        if browser {
-            let [cpu, ram, disk] = t.sizes();
-            t.edit(&values[0], &values[1], [&cpu, &ram, &disk])?;
-        }
-        if check {
-            t.set_binding(&values[1], &values[2]);
-        }
-        t.guidance = if values[n..].iter().all(String::is_empty) {
-            None
-        } else {
-            Some(Guidance::new(&values[n], &values[n + 1], &values[n + 2])?)
-        };
-        self.offer_profile(t)
-    }
-
-    pub(super) fn offer_profile(&self, t: Template) -> Result<(), String> {
-        t.validate()?;
-        if t.is_vault() {
-            return Err("The vault is private.".into());
-        }
-        if !t.current_image() {
-            return Err(
-                "This profile uses a different image. Ask the sender for an updated revision."
-                    .into(),
-            );
-        }
-        let pin = t.digest();
-        let note = format!(
-            "{}\n\nProfile SHA-256\n{pin}\n\nSaving does not grant access or create a VM. Confirm the site and guidance with the sender.",
-            t.summary()
-        );
-        if let Some(i) = confirm(
-            self,
-            "Review profile",
-            &note,
-            &["Save Profile", "Save & Create"],
-        ) {
-            profiles::add(&t, &pin)?;
-            if i == 1 {
-                self.personal_list(0);
-                mac_apps::start_personal(t, self.mtm())
-            } else {
-                self.profile_details(&pin)?
-            }
-        }
-        Ok(())
-    }
     pub(super) fn profile_details(&self, pin: &str) -> Result<(), String> {
         let t = profiles::get_profile(pin)?;
         let mut s = Screen::new(
@@ -254,8 +167,8 @@ impl Manager {
             ),
         );
         s.section = 1;
-        s.button(658., 13., 149., "Saved setups", Action::Catalog(0));
-        if t.current_image(){s.button(520.,13.,135.,"Manifest…",Action::Definition(pin.into()));}
+        s.button(658., 13., 149., "App profiles", Action::Catalog(0));
+        if t.current_image(){s.button(520.,13.,135.,"Edit setup…",Action::Definition(pin.into()));}
         s.line(80.);
         let g = t.guidance.as_ref();
         let target = if let Some((a, n)) = t.binding() {
@@ -350,25 +263,7 @@ impl Manager {
         Ok(())
     }
     pub(super) fn start_profile(&self, pin: &str) -> Result<(), String> {
-        let t = profiles::get_profile(pin)?;
-        if !t.current_image() {
-            return Err("Update this profile first.".into());
-        }
-        if confirm(
-            self,
-            "Create a separate workspace?",
-            &format!(
-                "{}\n\nProfile SHA-256\n{pin}\n\nA new disk and shortcut will be created.",
-                t.summary()
-            ),
-            &["Create & Open"],
-        )
-        .is_some()
-        {
-            let checked = profiles::get_profile(pin)?;
-            self.personal_list(0);
-            mac_apps::start_personal(checked, self.mtm());
-        }
-        Ok(())
+        profiles::get_profile(pin)?;
+        self.fresh(pin)
     }
 }

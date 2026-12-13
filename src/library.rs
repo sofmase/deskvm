@@ -281,7 +281,7 @@ define_class!(
         #[unsafe(method(pairingOption:))]
         fn pairing_option(&self,sender:&NSButton) {
             let app=NSApplication::sharedApplication(self.mtm());
-            if !(1002..=1009).contains(&sender.tag()) || !sender.isEnabled(){return;}
+            if !(1002..=1010).contains(&sender.tag()) || !sender.isEnabled(){return;}
             if let Some(w)=app.modalWindow()
                 && w.contentView().is_some_and(|c|sender.isDescendantOf(&c)) {
                 app.stopModalWithCode(sender.tag());
@@ -3001,7 +3001,7 @@ impl Manager {
             self.rebuild();
             let name = vm.clone();
             std::thread::spawn(move || {
-                let result = create_with_template(&name, cpus, memory, disk, "kde", "debian", None, Some(app));
+                let result = create_with_template(&name, cpus, memory, disk, "kde", "debian", None, Some(app),None);
                 DispatchQueue::main().exec_async(move || MANAGER.with(|m| {
                     if let Some(m) = m.get() {
                         m.rebuild();

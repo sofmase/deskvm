@@ -47,7 +47,7 @@ Before a pilot, check vendor authentication and lock behavior using a dedicated 
 
 ## 2 · Reusable profiles
 
-**Try it.** Choose **Manage Workspaces… → Details → Reuse & updates… → Export Profile…**. Open the file with **Settings → Saved setups → Import Profile…**. Review the purpose, use and stop conditions before saving it to the local catalog. Each person gets a separate disk and machine identity. A person can write the definition or ask an agent to draft it. The reviewer controls creation. Use **New Revision…** and **Compare Update…** to replace a setup alongside the original.
+**Try it.** Choose **Workspaces → Details → Edit setup… → Export…**. Open the document with **New Workspace → Import setup…**. Review settings in **Visual**, edit JSON in **Code** and check **Resolved** before saving. Each person gets a separate disk and machine identity. A native agent can propose changes with a separate owner decision for each read and save. [One manifest and instance values](WORKSPACE-MANIFEST.md) describes the local storage model.
 
 **Technical design.** One parser validates the schema, app type, resources, starting hostname and optional check binding. A review digest covers the normalized definition. A separate SHA-256 pin identifies the starting QCOW2. Installing the browser can still fetch current packages. Settings can reveal infrastructure names. Keep them out of public repositories if sensitive.
 

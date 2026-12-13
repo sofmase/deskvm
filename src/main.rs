@@ -182,9 +182,19 @@ impl Config {
         let get = |k: &str, d: &str| kv.get(k).cloned().unwrap_or_else(|| d.to_string());
         let disk_len = std::fs::metadata(dir.join("disk")).map(|m| m.len()).unwrap_or(0);
         let display_scale = if get("display_scale", "2") == "1" { 1 } else { 2 };
-        let personal = kv.get("personal_v1").map(|s| personal::Template::parse(s)).transpose()?;
+        let mut personal = kv.get("personal_v1").map(|s| personal::Template::parse(s)).transpose()?;
         if dir.join(".personal-v1").try_exists().map_err(|e| e.to_string())? != personal.is_some() {
             return Err("Incomplete personal workspace settings. Recreate it from the reviewed template.".into());
+        }
+        if let Some(t)=&personal && let Some(pin)=personal::binding(name)? {
+            let doc=sandbox::templates::definitions::frozen(&pin)?;
+            // The old file remains a compatibility projection. Never boot if
+            // it disagrees with the instance's immutable reviewed source.
+            let rendered=doc.pinned_app()?;
+            if &rendered!=t || rendered.sizes()[0]!=get("cpus","") || rendered.sizes()[1]!=get("memory_gib",""){
+                return Err("VM settings differ from the pinned workspace manifest.".into());
+            }
+            personal=Some(rendered);
         }
         if personal.is_some() && (!get("shares", "").is_empty() || get("autoforward", "1") != "0" || get("distro", "") != "debian") {
             return Err("Personal workspaces require Debian, no shared folders and no automatic port forwarding.".into());
@@ -793,10 +803,10 @@ fn guest_password_hash_uses_linux_compatible_salt() {
 }
 
 fn create_vm(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str) -> Result<(), String> {
-    create_with_template(name, cpus, memory_gib, disk_gib, desktop, distro, None, None)
+    create_with_template(name, cpus, memory_gib, disk_gib, desktop, distro, None, None,None)
 }
 
-fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str, template: Option<&personal::Template>, quick: Option<debian::App>) -> Result<(), String> {
+fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64, desktop: &str, distro: &str, template: Option<&personal::Template>, quick: Option<debian::App>, pin:Option<&sandbox::templates::definitions::Pin>) -> Result<(), String> {
     let is_omarchy = distro.eq_ignore_ascii_case("omarchy");
     let distro = if is_omarchy {
         "omarchy"
@@ -856,7 +866,8 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
                 template_disk::create(&img, &cache, &disk, disk_gib << 30, |message| set_progress(name, message))?;
             }
             if template.is_some() {
-                std::fs::write(dir.join(".personal-v1"), b"1\n").map_err(|e| e.to_string())?;
+                let marker=if let Some(pin)=pin {serde_json::to_vec(pin).map_err(|e|e.to_string())?}else{b"1\n".to_vec()};
+                std::fs::write(dir.join(".personal-v1"), marker).map_err(|e| e.to_string())?;
             }
         } else {
             let img = base_image(name, distro)?;

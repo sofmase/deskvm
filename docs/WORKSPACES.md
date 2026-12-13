@@ -1,6 +1,6 @@
 # One workspace, separate instances
 
-For a reusable setup with instance values, open **New Workspace → Manifest…**. [Compare the overview, JSON and resolved permissions](WORKSPACE-MANIFEST.md).
+Choose **New Workspace → Browser, Terminal or Agent**. **Visual** and **Code** edit [the same manifest](WORKSPACE-MANIFEST.md). Save now or start the first instance. Use **Values…** for per-instance choices.
 
 A workspace defines what opens, which files it starts with and how it can use a service. An instance is one working copy. A browser instance can last for months. A development instance might last for one build.
 
@@ -15,19 +15,18 @@ A workspace defines what opens, which files it starts with and how it can use a 
 
 **Open** resumes the instance you selected. **Details → New instance…** creates another from the same settings on a clean base. Once two exist, select **Instances** to see their names and states. Reopening keeps files and sign-ins. Starting fresh does not copy a used disk. [Prepared disks](PREPARED-APPS.md) reduce repeat setup work. The first build and each boot take time.
 
-For an owner-authored workspace, create a file, review the exact digest, then choose the ID and an unused instance name.
+Create a workspace and its first instance with the owner CLI.
 
 ```sh
-deskvm profile browser "Accounts" > accounts.json
-deskvm profile review accounts.json
-deskvm profile add accounts.json REVIEWED_SHA256
+deskvm workspaces manifest init browser Accounts > accounts.json
+deskvm workspaces manifest save new accounts.json -
 deskvm workspaces list
-deskvm workspaces new accounts-one REVIEWED_SHA256
+deskvm workspaces new accounts-one ID
 deskvm personal open accounts-one
-deskvm workspaces show REVIEWED_SHA256
+deskvm workspaces show ID
 ```
 
-The same owner calls are available with `deskvm api`. A workspace can have zero instances. Removing a saved profile leaves existing instances intact. Matching app settings on disk can still supply an exact definition. The private vault VM stays out of this catalog. With the app closed, `live=false` means only local personal definitions and disks are listed. `unavailable=true` warns of a partial result. The owner inventory includes names and opaque identities, so keep it off public logs. Agents cannot enumerate it.
+Use the returned ID. The same owner calls are available under `deskvm api`. A saved workspace can have zero instances. Removing an imported profile leaves existing instances intact. The private vault VM stays outside this catalog. With the app closed, `live=false` indicates that the listing lacks live connections and runs. `unavailable=true` warns of a partial result. Keep inventory names and identifiers off public logs. The native agent can request one document with an owner-supplied ID and Mac approval. It cannot enumerate this inventory.
 
 Use **Details → Prepare in background** to start a Browser or Terminal before opening its window. The VM stays on and uses its normal network. **VM storage** shows [disk space and related instances](PREPARED-APPS.md#trace-a-disk).
 

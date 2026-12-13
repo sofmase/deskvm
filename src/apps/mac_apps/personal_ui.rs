@@ -1,6 +1,6 @@
 //! Personal apps use the regular signed launcher. Nothing is installed in the Dock automatically.
 use super::*;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSTextField};
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
 
 pub(crate) fn save_personal(vm: &str, t: &personal::Template) -> Result<PathBuf, String> {
     let app = bundle::builtin(t.id()).ok_or("Unknown personal app")?;
@@ -35,51 +35,7 @@ fn show_error(mtm: MainThreadMarker, msg: &str) {
     alert.setInformativeText(&ns(msg));
     alert.runModal();
 }
-fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&ns("New browser workspace"));
-    alert.setInformativeText(&ns("Reopen it from the Dock with its own files and sign-ins. Clipboard and folder sharing are off."));
-    let content = NSView::initWithFrame(
-        NSView::alloc(mtm),
-        NSRect::new(NSPoint::new(0., 0.), NSSize::new(340., 106.)),
-    );
-    let label = NSTextField::textFieldWithString(&ns("Browser"), mtm);
-    label.setTag(2161);
-    let host = NSTextField::textFieldWithString(&ns(""), mtm);
-    host.setTag(2162);
-    host.setPlaceholderString(Some(&ns("example.org")));
-    for (text, y, field) in [
-        ("Workspace name", 55., &label),
-        ("Start site (optional)", 0., &host),
-    ] {
-        let l = NSTextField::labelWithString(&ns(text), mtm);
-        l.setFrame(NSRect::new(
-            NSPoint::new(0., y + 27.),
-            NSSize::new(340., 20.),
-        ));
-        field.setFrame(NSRect::new(NSPoint::new(0., y), NSSize::new(340., 24.)));
-        content.addSubview(&l);
-        content.addSubview(field);
-    }
-    alert.setAccessoryView(Some(&content));
-    alert.window().setInitialFirstResponder(Some(&label));
-    alert.addButtonWithTitle(&ns("Create & Open"));
-    alert.addButtonWithTitle(&ns("Cancel"));
-    while alert.runModal() == 1000 {
-        let value = host.stringValue().to_string();
-        let site = browser_site(&value);
-        let t = personal::Template::browser(label.stringValue().to_string().trim(), site);
-        match t.validate() {
-            Ok(()) => return Some(t),
-            Err(e) => alert.setInformativeText(&ns(&e)),
-        }
-    }
-    None
-}
-
-// Accept a pasted HTTPS origin, without silently dropping a path, port or login.
-// All values still go through Template::validate, including an empty URL.
-fn browser_site(value: &str) -> Option<&str> {
+pub(crate) fn browser_site(value: &str) -> Option<&str> {
     let s = value.trim();
     if s.is_empty() {
         return None;
@@ -130,22 +86,6 @@ pub(crate) fn choose_template(mtm: MainThreadMarker) -> Option<personal::Templat
         }
     };
     Some(t)
-}
-fn import_template(mtm: MainThreadMarker) -> Option<personal::Template> {
-    let t = choose_template(mtm)?;
-    if !t.current_image() {
-        show_error(
-            mtm,
-            "This profile pins a different Debian image. Review an updated profile.",
-        );
-        return None;
-    }
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&ns("Create a new personal workspace?"));
-    alert.setInformativeText(&ns(&format!("{}\n\nProfile SHA-256\n{}\n\nReview the start site before signing in. This creates a fresh disk and a Mac shortcut.",t.summary(),t.digest())));
-    alert.addButtonWithTitle(&ns("Create & Open"));
-    alert.addButtonWithTitle(&ns("Cancel"));
-    (alert.runModal() == 1000).then_some(t)
 }
 pub(crate) fn new_name(label: &str) -> String {
     let slug = label
@@ -212,25 +152,14 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
         show_error(mtm, "Wait for the current launch to finish.");
         return;
     }
-    let Some(t) = (if import {
-        import_template(mtm)
-    } else {
-        make_browser(mtm)
-    }) else {
-        return;
-    };
-    start_personal(t, mtm)
+    let result=MANAGER.with(|m|{
+        let manager=m.get().ok_or("Open DeskVM first.")?;
+        if import {manager.import_setup()} else {manager.new_draft("browser","Browser")}
+    });
+    if let Err(e)=result{show_error(mtm,&e)}
 }
-pub(crate) fn start_personal(t: personal::Template, mtm: MainThreadMarker) {
-    create_personal(t, mtm, false, None);
-}
-pub(crate) fn prepare_personal(t: personal::Template, mtm: MainThreadMarker) {
-    create_personal(t, mtm, true, None);
-}
-pub(crate) fn start_named(t: personal::Template, name: String, mtm: MainThreadMarker) {
-    create_personal(t, mtm, false, Some(name));
-}
-fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool, name: Option<String>) {
+pub(crate) fn start_manifest(m:crate::sandbox::templates::manifest::Manifest,id:String,name:Option<String>,mtm:MainThreadMarker,warm:bool) {
+    let t=match m.app_target(){Ok(t)=>t,Err(e)=>{show_error(mtm,&e);return;}};
     if creating()
         || MANAGER.with(|m| {
             m.get()
@@ -254,7 +183,7 @@ fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool, nam
     });
     status_panel::refresh();
     std::thread::spawn(move || {
-        let result = personal::provision(&vm, &t);
+        let result = personal::deploy(&vm, &m, &id);
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().unwrap();
             let open = SETUP.with(|s| s.take().is_some_and(|p| p.open));

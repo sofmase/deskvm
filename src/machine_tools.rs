@@ -8,6 +8,10 @@ pub(crate) fn save_hardware(
     ram: u64,
     scale: u8,
 ) -> Result<(), String> {
+    if cfg.personal.is_some() && personal::binding(&cfg.name)?.is_some()
+        && (cfg.cpus!=cpus || cfg.memory_gib!=ram) {
+        return Err("Edit the workspace limits in Setup and start a new instance.".into())
+    }
     check_limits(cpus, ram, cfg.disk_gib.max(10))?;
     cfg.cpus = cpus;
     cfg.memory_gib = ram;
@@ -150,7 +154,8 @@ fn valid_api(args: &[String]) -> bool {
         | ["skill", "show"]
         | ["agent", "install", "codex" | "claude"]
         | ["skill", "install", "--dir", _] => true,
-        ["workspaces","manifest","init",_,_] | ["workspaces","manifest","show",_]
+        ["workspaces","manifest","init",_,_] | ["workspaces","manifest","show"|"read"|"preview",_]
+        | ["workspaces","manifest","save",_,_,_] | ["workspaces","manifest","start",_,_]
         | ["workspaces","manifest","render",_] | ["workspaces","manifest","render",_,_]
         | ["workspaces","manifest","apply",_,_] | ["workspaces","manifest","apply",_,_,_] => true,
         ["workspaces","storage"] | ["workspaces","storage",_] | ["workspaces","warm",_] | ["workspaces","list"] | ["workspaces","show",_] | ["workspaces","new",_,_] => true,

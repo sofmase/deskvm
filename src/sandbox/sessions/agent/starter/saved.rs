@@ -173,7 +173,10 @@ fn acquire_with(
             return Err("Retry the exact request or use a new ID.".into());
         }
     } else {
+        let current=||crate::sandbox::templates::definitions::approval_current(pin);
+        if !current()?{return Err("Workspace changed. Ask the owner to review a new connection.".into());}
         confirm(&original, chat, profile, ttl)?;
+        if !current()?{return Err("Workspace changed during approval. Review it again.".into());}
     }
     let current = connection(pin)?;
     if original.token != current.token

@@ -1,6 +1,8 @@
 // Native review of project contents and policy before issuing a local harness key.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct PairingSetup {
+    #[serde(default)]
+    source: Option<(crate::sandbox::templates::definitions::Pin, crate::sandbox::templates::manifest::Manifest)>,
     label: String,
     project: String,
     repository: PathBuf,
@@ -33,6 +35,7 @@ impl Default for PairingSetup {
             repositories: vec![],
             revision: "WORKTREE".into(),
             selection: None,
+            source: None,
             policy: crate::sandbox::WorkspacePolicy {
                 max_command_seconds: 60,
                 max_ttl_seconds: 3600,
@@ -392,6 +395,7 @@ impl Manager {
                 repository: if multiple { draft.repository.clone() } else { PathBuf::from(repository.stringValue().to_string().trim()) },
                 repositories: draft.repositories,
                 selection: None,
+                source: None,
                 revision: if source.indexOfSelectedItem() == 0 {
                     "WORKTREE"
                 } else {
@@ -1225,7 +1229,7 @@ impl Manager {
                 list.push_str(&format!("{}\n", path.as_str().unwrap_or("")));
             }
         }
-        let can_save = review["save_template"].is_object() && setup.selection.is_none();
+        let can_save = setup.source.is_none() && review["save_template"].is_object() && setup.selection.is_none();
         if can_save {
             let pin = &review["save_template"];
             if setup.policy.guidance.is_some() && !setup.policy.read_only {
@@ -1304,8 +1308,11 @@ impl Manager {
         }
         if !setup.policy.env.is_empty(){summary.push_str(&format!("\n{} public settings in Full details",setup.policy.env.len()));}
         use crate::sandbox::templates::manifest::Manifest;
-        let manifest=setup.selection.as_ref().and_then(|(id,p)| Manifest::saved(id,Some(p)).ok())
-            .unwrap_or_else(||Manifest::policy(&setup.project,&setup.policy)).text();
+        let mut document=setup.source.as_ref().map(|(_,m)|m.clone())
+            .or_else(||setup.selection.as_ref().and_then(|(id,p)| Manifest::saved(id,Some(p)).ok()))
+            .unwrap_or_else(||Manifest::policy(&setup.project,&setup.policy));
+        document.values.baseline=review["baseline"].as_str().map(str::to_owned);
+        let manifest=document.text();
         let labels=["Summary","Files","Full details","Manifest"].map(ns);
         let tabs=unsafe{NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
             &NSArray::from_retained_slice(&labels),NSSegmentSwitchTracking::SelectOne,Some(self),Some(sel!(projectReviewTab:)),self.mtm())};
@@ -1328,7 +1335,7 @@ impl Manager {
         dialog.addButtonWithTitle(&ns("Cancel"));
         dialog.addButtonWithTitle(&ns("Grant access"));
         if can_save {self.pairing_option_button(&content,"Save template",1002,447.,350.,133.);}
-        if setup.selection.is_none() {
+        if setup.source.is_none() && setup.selection.is_none() {
             let guidance=if can_save {1003} else {1002};
             let action=if setup.policy.guidance.is_some() {"Edit guidance…"}else{"Add guidance…"};
             self.pairing_option_button(&content,action,guidance,143.,350.,147.);
@@ -1342,7 +1349,7 @@ impl Manager {
         let guidance = if can_save { 1003 } else { 1002 };
         let resources = !setup.policy.lightweight && answer == guidance + 1;
         let load = answer == guidance + if setup.policy.lightweight {1} else {2};
-        if setup.selection.is_none() && (answer == guidance || resources || load) {
+        if setup.source.is_none() && setup.selection.is_none() && (answer == guidance || resources || load) {
             let changed = if load { self.load_setup(&mut setup) } else if resources { self.edit_resources(&mut setup,false) } else { self.edit_profile(&mut setup) };
             if changed {
                 // Recompute both the file review and template digest after an edit.
@@ -1368,7 +1375,7 @@ impl Manager {
                     .ok_or("Missing project review.")?;
                 if let Some((version, profile)) = &setup.selection {
                     let (policy, _) = crate::sandbox::templates::selection(version, profile)?;
-                    return sessions::pair_local(&setup.label, &setup.project, id, &policy);
+                    return sessions::pair_local(setup.source.as_ref(),&setup.label, &setup.project, id, &policy);
                 }
                 if setup.repositories.is_empty() {
                     crate::sandbox::projects::prepare(&setup.repository, &setup.revision, Some(id), &[])?;
@@ -1387,7 +1394,7 @@ impl Manager {
                     )?;
                     return Ok(serde_json::Value::Null);
                 }
-                sessions::pair_local(&setup.label, &setup.project, id, &setup.policy)
+                sessions::pair_local(setup.source.as_ref(),&setup.label, &setup.project, id, &setup.policy)
             })();
             DispatchQueue::main().exec_async(move || {
                 MANAGER.with(|m| {

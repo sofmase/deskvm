@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod portable;
 pub(crate) mod manifest;
+pub(crate) mod definitions;
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 128 * 1024;
 
@@ -93,6 +94,8 @@ struct Version {
     image_sha256: String,
     browser_sha256: Option<String>,
     spec: Spec,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    source: Option<String>,
     dependencies: Vec<Dependency>,
 }
 
@@ -268,6 +271,7 @@ impl Version {
             image_sha256: image(browser).into(),
             browser_sha256: browser.then(browser::version).transpose()?,
             spec,
+            source:None,
             dependencies,
         };
         Ok(version)
@@ -361,7 +365,10 @@ fn cached(id: &str) -> Result<Version> {
 
 fn verified(id: &str) -> Result<(Version, Vec<ProjectFile>)> {
     let record = cached(id)?;
-    let (current, files) = Version::create(record.spec, &record.baseline)?;
+    let (current, files) = if let Some(ref revision)=record.source {
+        let current=definitions::by_revision(revision)?.compiled_version()?;
+        (current,projects::review::template_files(&record.baseline)?)
+    }else{Version::create(record.spec, &record.baseline)?};
     if current.id()? != id {
         return Err("The guest or dependency version changed. Review a new template.".into());
     }
@@ -371,6 +378,12 @@ fn verified(id: &str) -> Result<(Version, Vec<ProjectFile>)> {
 fn store(version: &Version, reviewed: &str) -> Result<()> {
     if version.id()? != reviewed {
         return Err("The template changed after review. Preview it again.".into());
+    }
+    if version.source.is_none(){
+        // Legacy multi-profile inputs remain importable. Materialize the
+        // declaration once, before exposing a reusable version.
+        let m=manifest::Manifest::agent(version.spec.clone(),version.spec.profiles[0].name.clone(),Some(version.baseline.clone()));
+        definitions::link(reviewed,reviewed,&m)?;
     }
     let dest = path_for(reviewed)?;
     let dir = directory();

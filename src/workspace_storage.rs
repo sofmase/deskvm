@@ -296,7 +296,7 @@ pub fn inventory() -> Vec<Machine> {
         rows.push(Machine {
             origin: Origin::load(&cfg.dir, &id).unwrap_or(Origin::Unknown),
             workspace: cfg.personal.as_ref().map(|t| t.label.clone()),
-            workspace_id: cfg.personal.as_ref().map(|t| t.digest()),
+            workspace_id: cfg.personal.as_ref().map(|t| crate::personal::binding(&vm).ok().flatten().map(|p|p.id).unwrap_or_else(||t.digest())),
             disk: usage(&cfg.dir),
             vm,
             id,

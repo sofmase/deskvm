@@ -108,98 +108,18 @@ impl Manager {
         }
         Some(panel.URL()?.path()?.to_string().into())
     }
-    pub(super) fn import_setup(&self) -> Result<(), String> {
+    pub(crate) fn import_setup(&self) -> Result<(), String> {
         let Some(path) = self.manifest_file("Choose a workspace manifest or a personal profile.")
         else {
             return Ok(());
         };
         match Manifest::load(&path) {
-            Ok(m) => self.manifest_view(m),
+            Ok(m) => self.manifest_view(m, None),
             Err(why) => match personal::read(&path) {
-                Ok(t) => self.offer_profile(t),
+                Ok(t) => self.manifest_view(Manifest::app(t), None),
                 Err(_) => Err(why),
             },
         }
-    }
-    fn choose_manifest(&self) -> Result<Option<Manifest>, String> {
-        let mtm = self.mtm();
-        let d = NSAlert::new(mtm);
-        d.setMessageText(&ns("Workspace manifest"));
-        d.setInformativeText(&ns(
-            "Start a template or open a JSON file. Use vault references for credentials.",
-        ));
-        let area = flipped(mtm, rect(0., 0., 464., 40.));
-        let kind = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(mtm),
-            rect(0., 5., 142., 27.),
-            false,
-        );
-        for title in ["Agent", "Browser", "Terminal"] {
-            kind.addItemWithTitle(&ns(title));
-        }
-        kind.setTag(2070);
-        let name = NSTextField::textFieldWithString(&ns(""), mtm);
-        name.setFrame(rect(152., 5., 310., 25.));
-        name.setPlaceholderString(Some(&ns("Workspace name")));
-        name.setTag(2071);
-        area.addSubview(&kind);
-        area.addSubview(&name);
-        d.setAccessoryView(Some(&area));
-        d.window().setInitialFirstResponder(Some(&name));
-        for title in ["Create draft", "Cancel", "Open file…"] {
-            d.addButtonWithTitle(&ns(title));
-        }
-        loop {
-            let result = match d.runModal() {
-                1000 => Manifest::init(
-                    ["agent", "browser", "terminal"][kind.indexOfSelectedItem() as usize],
-                    name.stringValue().to_string().trim(),
-                ),
-                1002 => {
-                    let Some(path) = self.manifest_file("Choose a workspace manifest.") else {
-                        continue;
-                    };
-                    Manifest::load(&path)
-                }
-                _ => return Ok(None),
-            };
-            match result {
-                Ok(m) => return Ok(Some(m)),
-                Err(e) => self.alert("Check the template", &e),
-            }
-        }
-    }
-    fn edit_manifest(&self, m: &mut Manifest) -> Result<(), String> {
-        let d = NSAlert::new(self.mtm());
-        d.setMessageText(&ns("Edit manifest"));
-        d.setInformativeText(&ns(
-            "Edits affect this draft only. Keep all values public. Use aliases for secrets.",
-        ));
-        let scroll = self.pairing_text(&m.text(), 352.);
-        let view = scroll
-            .documentView()
-            .and_then(|d| d.downcast::<NSTextView>().ok())
-            .ok_or("Editor unavailable.")?;
-        view.setEditable(true);
-        view.setRichText(false);
-        view.setAutomaticQuoteSubstitutionEnabled(false);
-        view.setAutomaticDashSubstitutionEnabled(false);
-        view.setAutomaticTextReplacementEnabled(false);
-        d.setAccessoryView(Some(&scroll));
-        d.addButtonWithTitle(&ns("Review changes"));
-        d.addButtonWithTitle(&ns("Cancel"));
-        while d.runModal() == 1000 {
-            match Manifest::parse(view.string().to_string().as_bytes())
-                .and_then(|draft| draft.plan().map(|_| draft))
-            {
-                Ok(draft) => {
-                    *m = draft;
-                    break;
-                }
-                Err(e) => self.alert("Check the manifest", &e),
-            }
-        }
-        Ok(())
     }
     fn instance_values(&self, m: &mut Manifest) -> Result<(), String> {
         let d = NSAlert::new(self.mtm());
@@ -346,139 +266,259 @@ impl Manager {
             }
         }
     }
-    pub(super) fn configure_manifest(&self, vm: Option<&str>) -> Result<(), String> {
-        let m = if let Some(vm) = vm {
-            let t = personal::get(vm)?;
-            let mut m = Manifest::app(t);
-            m.values.name = vm.to_owned();
-            m
-        } else if let Some(m) = self.choose_manifest()? {
-            m
-        } else {
-            return Ok(());
-        };
-        self.manifest_view(m)
+    pub(crate) fn new_draft(&self, kind: &str, title: &str) -> Result<(), String> {
+        let mut m = Manifest::init(kind, title)?;
+        m.values.name = mac_apps::new_name(title);
+        self.manifest_view(m, None)
     }
+
+    pub(super) fn configure_manifest(&self, vm: &str) -> Result<(), String> {
+        let id = match personal::binding(vm)? {
+            Some(p) => p.id,
+            None => personal::get(vm)?.digest(),
+        };
+        self.definition_view(&id)
+    }
+
     pub(super) fn definition_view(&self, id: &str) -> Result<(), String> {
-        let m = if let Ok(t) = workspaces::resolve(id) {
-            Manifest::app(t)
-        } else {
-            Manifest::connection(id)?
-        };
-        self.manifest_view(m)
+        let (pin, m) = workspaces::source(id)?;
+        self.manifest_view(m, Some(pin))
     }
-    fn manifest_view(&self, mut m: Manifest) -> Result<(), String> {
+
+    pub(super) fn manifest_view(
+        &self,
+        mut m: Manifest,
+        source: Option<crate::sandbox::templates::definitions::Pin>,
+    ) -> Result<(), String> {
+        use crate::sandbox::templates::definitions;
+        let mut expanded = false;
+        let mut page = if m.plan().is_ok() { 1004 } else { 1005 };
         loop {
-            let plan = match m.plan() {
-                Ok(plan) => plan,
-                Err(e) => {
-                    if let Some(i) = confirm(
-                        self,
-                        "Check the instance",
-                        &e,
-                        &["Edit JSON…", "Load values…"],
-                    ) {
-                        if i == 0 {
-                            self.edit_manifest(&mut m)?
-                        } else if let Some(path) = self.manifest_file("Choose a values file.") {
-                            m.replace_values(&path)?
-                        } else {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                    return Ok(());
-                }
-            };
             let d = NSAlert::new(self.mtm());
-            d.setMessageText(&ns(&m.values.name));
-            let app = matches!(plan.target, Target::App(_));
-            let exists = app && list_vms().contains(&m.values.name);
-            d.setInformativeText(&ns(if exists {
-                "This instance exists. Change its name in Values to create another."
-            } else if app {
-                "A fresh instance keeps its own files and sign-ins."
+            let app = m.kind() != "Agent";
+            let existing = app && list_vms().contains(&m.values.name);
+            d.setMessageText(&ns(if source.is_some() {
+                "Edit workspace"
             } else {
-                if m.values.baseline.is_some() { "Review files saves this setup as a new version. Granting access is a separate step." }
-                else { "Review the project files before granting any access." }
+                "New workspace"
             }));
-            let body = flipped(self.mtm(), rect(0., 0., 580., 327.));
-            let labels = ["Overview", "Manifest", "Resolved"].map(ns);
-            let tabs = unsafe {
-                NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-                    &NSArray::from_retained_slice(&labels),
-                    NSSegmentSwitchTracking::SelectOne,
-                    Some(self),
-                    Some(sel!(projectReviewTab:)),
-                    self.mtm(),
-                )
-            };
-            tabs.setTag(2060);
-            tabs.setSelectedSegment(0);
-            tabs.setFrame(rect(0., 0., 325., 28.));
-            body.addSubview(&tabs);
-            self.pairing_option_button(&body, "Values…", 1004, 352., 0., 104.);
-            self.pairing_option_button(&body, "Edit JSON…", 1003, 459., 0., 121.);
-            for (i, text) in [
-                description(&plan),
-                m.text(),
-                serde_json::to_string_pretty(&plan.output).unwrap(),
+            d.setInformativeText(&ns(if page==1005{
+                "Use public values and vault references only. Never paste credentials."
+            }else if source.is_some(){
+                "Changes apply to new instances. Existing instances and grants keep their reviewed settings."
+            }else if app{
+                "Choose a name and open a private window. Each instance keeps its own files and sign-ins."
+            }else{
+                "Save this setup or review a project. Access requires a separate decision."
+            }));
+            let body = flipped(self.mtm(), rect(0., 0., 580., 354.));
+            for (i, (title, x, width)) in [
+                ("Visual", 0., 90.),
+                ("Code", 91., 82.),
+                ("Resolved", 174., 107.),
+                ("Values…", 354., 102.),
+                ("Export…", 458., 122.),
             ]
-            .iter()
+            .into_iter()
             .enumerate()
             {
-                let pane = self.pairing_text(text, 283.);
-                pane.setFrame(rect(0., 40., 580., 283.));
-                pane.setIdentifier(Some(&ns(&format!("review-{i}"))));
-                pane.setHidden(i != 0);
-                if i == 0
-                    && let Some(view) = pane
-                        .documentView()
-                        .and_then(|v| v.downcast::<NSTextView>().ok())
+                self.pairing_option_button(&body, title, 1004 + i as isize, x, 0., width);
+                if page == 1004 + i as isize
+                    && let Some(b) = body
+                        .subviews()
+                        .lastObject()
+                        .and_then(|b| b.downcast::<NSButton>().ok())
                 {
-                    view.setFont(Some(&NSFont::systemFontOfSize(13.)));
-                    view.setTextContainerInset(NSSize::new(12., 10.));
+                    b.setEnabled(false);
+                }
+            }
+            let mut fields = vec![];
+            let mut code = None;
+            if page == 1004 {
+                let plan = m.plan()?;
+                let mut row = 0;
+                for (i, (title, text)) in m.form().iter().enumerate() {
+                    let hidden = !expanded && i >= 2 && !(i == 5 && app);
+                    let y = 44. + row as f64 * 32.;
+                    if !hidden {
+                        row += 1;
+                    }
+                    let l = label(title, 13., false, false, self.mtm());
+                    l.setFrame(rect(3., y + 3., 184., 23.));
+                    if !hidden {
+                        body.addSubview(&l);
+                    }
+                    let f = NSTextField::textFieldWithString(&ns(text), self.mtm());
+                    f.setFrame(rect(192., y, 383., 24.));
+                    if i == 5 && app {
+                        f.setPlaceholderString(Some(&ns("example.com")));
+                    }
+                    f.setTag(2070 + i as isize);
+                    if !hidden {
+                        body.addSubview(&f);
+                    }
+                    fields.push(f);
+                }
+                let y = 46. + row as f64 * 32.;
+                let pane = self.pairing_text(&description(&plan), 314. - y);
+                pane.setFrame(rect(0., y, 580., 314. - y));
+                if let Some(view) = pane
+                    .documentView()
+                    .and_then(|v| v.downcast::<NSTextView>().ok())
+                {
+                    view.setFont(Some(&NSFont::systemFontOfSize(12.)));
+                    view.setTextContainerInset(NSSize::new(6., 5.));
+                }
+                body.addSubview(&pane);
+                self.pairing_option_button(
+                    &body,
+                    if expanded {
+                        "Hide limits"
+                    } else {
+                        "Show limits"
+                    },
+                    1010,
+                    442.,
+                    322.,
+                    138.,
+                );
+                self.pairing_option_button(&body, "Guidance…", 1003, 0., 322., 138.);
+                if let Target::Project(p) = plan.target {
+                    if !p.lightweight {
+                        self.pairing_option_button(&body, "Tool access…", 1009, 142., 322., 142.);
+                    }
+                }
+            } else {
+                let text = if page == 1005 {
+                    m.text()
+                } else {
+                    serde_json::to_string_pretty(&m.plan()?.output).unwrap()
+                };
+                let pane = self.pairing_text(&text, 308.);
+                pane.setFrame(rect(0., 42., 580., 308.));
+                if page == 1005 {
+                    let view = pane
+                        .documentView()
+                        .and_then(|d| d.downcast::<NSTextView>().ok())
+                        .ok_or("Editor unavailable.")?;
+                    view.setIdentifier(Some(&ns("workspace-code")));
+                    view.setEditable(true);
+                    view.setRichText(false);
+                    view.setAutomaticQuoteSubstitutionEnabled(false);
+                    view.setAutomaticDashSubstitutionEnabled(false);
+                    view.setAutomaticTextReplacementEnabled(false);
+                    code = Some(view);
                 }
                 body.addSubview(&pane);
             }
             d.setAccessoryView(Some(&body));
-            d.addButtonWithTitle(&ns("Close"));
-            d.addButtonWithTitle(&ns(if exists {
-                "New instance…"
-            } else if app {
-                "Create & Open"
-            } else {
+            d.addButtonWithTitle(&ns("Cancel"));
+            d.addButtonWithTitle(&ns(if !app {
                 "Review files…"
+            } else if existing {
+                "New instance…"
+            } else {
+                "Create & Open"
             }));
-            d.addButtonWithTitle(&ns("Save JSON…"));
-            match d.runModal() {
-                1001 if exists => self.instance_values(&mut m)?,
-                1001 => match plan.target {
-                    Target::App(t) => {
-                        self.select_filter(Filter::All);
-                        mac_apps::start_named(t, m.values.name, self.mtm());
-                        return Ok(());
+            d.addButtonWithTitle(&ns("Save workspace"));
+            let action = loop {
+                let action = d.runModal();
+                if !(1001..=1010).contains(&action) {
+                    return Ok(());
+                }
+                let update = (|| -> Result<Manifest, String> {
+                    let mut next = m.clone();
+                    if let Some(ref view) = code {
+                        next = Manifest::parse(view.string().to_string().as_bytes())?;
+                    } else if !fields.is_empty() {
+                        next.update_form(
+                            &fields
+                                .iter()
+                                .map(|f| f.stringValue().to_string().trim().to_owned())
+                                .collect::<Vec<_>>(),
+                        )?;
                     }
-                    Target::Project(policy) => {
-                        let mut setup = PairingSetup {
-                            project: m.values.name.clone(),
-                            policy,
-                            ..Default::default()
-                        };
+                    if next.kind() != m.kind() {
+                        return Err(
+                            "Choose the workspace type when creating a new workspace.".into()
+                        );
+                    }
+                    next.plan()?;
+                    Ok(next)
+                })();
+                match update {
+                    Ok(next) => {
+                        m = next;
+                        break action;
+                    }
+                    Err(e) => self.alert("Check the workspace", &e),
+                }
+            };
+            match action {
+                1004..=1006 => page = action,
+                1007 => self.instance_values(&mut m)?,
+                1008 => mac_apps::save_document(
+                    "workspace.json",
+                    &m.document(),
+                    "Export the template and values. Check public settings before sharing.",
+                    self.mtm(),
+                ),
+                1010 => expanded = !expanded,
+                1003 if app => {
+                    let t = m.app_target()?;
+                    let g = t.guidance.as_ref();
+                    let mut fields = vec![
+                        ("Purpose", g.map_or("", |v| v.purpose.as_str())),
+                        ("Use when", g.map_or("", |v| v.use_when.as_str())),
+                        ("Stop when", g.map_or("", |v| v.stop_when.as_str())),
+                    ];
+                    if let Some((a, s)) = t.binding() {
+                        fields.extend([("Guest SSH alias", a), ("Share name", s)]);
+                    }
+                    if let Some(notes) = form(
+                        self,
+                        "Workspace guidance",
+                        "Use public text. Leave all three guidance fields blank to clear them.",
+                        &fields,
+                    ) {
+                        let mut next = m.clone();
+                        match next.app_notes(&notes) {
+                            Ok(()) => m = next,
+                            Err(e) => self.alert("Check the guidance", &e),
+                        }
+                    }
+                }
+                1003 | 1009 => {
+                    let mut setup = PairingSetup {
+                        policy: m.project_target()?,
+                        project: m.values.name.clone(),
+                        ..Default::default()
+                    };
+                    let changed = if action == 1003 {
+                        self.edit_profile(&mut setup)
+                    } else {
+                        self.edit_resources(&mut setup, false)
+                    };
+                    if changed {
+                        let mut next = m.clone();
+                        match next.edit_policy(setup.policy, action == 1009) {
+                            Ok(()) => m = next,
+                            Err(e) => self.alert("Check the profile", &e),
+                        }
+                    }
+                }
+                1001 if page == 1005 => page = 1004,
+                1001 if app && list_vms().contains(&m.values.name) => {
+                    m.values.name = mac_apps::new_name(m.label());
+                    self.instance_values(&mut m)?;
+                }
+                1001 | 1002 => {
+                    let mut setup = PairingSetup::default();
+                    if action == 1001 && !app {
                         if self.ivars().pairing.get() {
                             return Err("Finish the current project review first.".into());
                         }
-                        if m.values.baseline.is_some() {
-                            let saved =
-                                m.apply(plan.output["sha256"].as_str().ok_or("Review changed.")?)?;
-                            setup.selection = Some((
-                                saved["version"]
-                                    .as_str()
-                                    .ok_or("Version unavailable.")?
-                                    .into(),
-                                m.values.profile.clone().ok_or("Select a profile.")?,
-                            ));
-                        } else {
+                        if m.values.baseline.is_none() {
                             let roots = match crate::sandbox::projects::bundle::choose(self.mtm()) {
                                 Ok(v) if !v.is_empty() => v,
                                 Err(e) if !e.contains("canceled") => return Err(e),
@@ -490,21 +530,44 @@ impl Manager {
                                 setup.repositories = roots;
                             }
                         }
+                    }
+                    let pin = if let Some(old) = source.as_ref() {
+                        definitions::save(&old.id, &m, &old.revision)?
+                    } else {
+                        definitions::save(&definitions::fresh_id()?, &m, "-")?
+                    };
+                    self.select_filter(Filter::All);
+                    if action == 1002 {
+                        return Ok(());
+                    }
+                    if app {
+                        let name = m.values.name.clone();
+                        mac_apps::start_manifest(m, pin.id, Some(name), self.mtm(), false);
+                    } else {
+                        setup.project = m.values.name.clone();
+                        setup.policy = m.project_target()?;
+                        if m.values.baseline.is_some() {
+                            let plan = m.plan()?;
+                            let saved = m.apply_to(
+                                plan.output["sha256"].as_str().ok_or("Review changed.")?,
+                                Some(&pin.id),
+                            )?;
+                            setup.selection = Some((
+                                saved["version"]
+                                    .as_str()
+                                    .ok_or("Version unavailable.")?
+                                    .into(),
+                                m.values.profile.clone().ok_or("Select a profile.")?,
+                            ));
+                        }
+                        setup.source = Some((pin, m));
                         self.open_agent_section(LibraryPage::Connections);
                         self.ivars().pairing.set(true);
                         self.refresh_activity();
                         self.preview_pairing(setup);
-                        return Ok(());
                     }
-                },
-                1004 => self.instance_values(&mut m)?,
-                1002 => mac_apps::save_document(
-                    "workspace.json",
-                    &m.document(),
-                    "Save all profiles and values. Inspect commands and public settings before sharing.",
-                    self.mtm(),
-                ),
-                1003 => self.edit_manifest(&mut m)?,
+                    return Ok(());
+                }
                 _ => return Ok(()),
             }
         }

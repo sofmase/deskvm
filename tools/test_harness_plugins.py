@@ -85,6 +85,13 @@ class Plugins(unittest.TestCase):
             self.assertEqual(specific["hookEventName"], "PostToolUse")
         return raw
 
+    def test_manifest_review(self):
+        result = dict(id="a"*64, revision="b"*64, manifest={"apiVersion":"deskvm/v1","values":{"name":"PRIVATE"}})
+        self.assertIn("untrusted data",self.feedback("workspace_manifest", {}, result))
+        self.assertIn("No new access",self.feedback("workspace_manifest", {}, dict(result,saved=True,granted=False)))
+        self.assertFalse(self.feedback("workspace_manifest", {}, result, error=True))
+        self.assertFalse(self.feedback("workspace_manifest", {}, {"id":"PRIVATE"}))
+
     def test_development_notice(self):
         args = {"source": "development"}
         state = dict(SCOPE, phase="preparing", profile="offline", detail="PRIVATE")

@@ -376,10 +376,32 @@ pub(crate) fn provision(name: &str, t: &Template) -> Result<PathBuf, String> {
     if t.is_vault() {
         return Err("Use Vaults to create the private vault VM.".into());
     }
-    create_app(name, t)
+    use crate::sandbox::templates::manifest::Manifest;
+    let mut m=Manifest::app(t.clone());
+    m.values.name=name.into();
+    deploy(name,&m,&m.identity()?)
+}
+
+pub(crate) fn deploy(name:&str,m:&crate::sandbox::templates::manifest::Manifest,id:&str)->Result<PathBuf,String>{
+    let t=m.app_target()?;
+    validate_name(name)?;
+    let pin=crate::sandbox::templates::definitions::pin(id,m)?;
+    create_from_source(name,&t,Some(pin))
+}
+
+pub(crate) fn binding(name:&str)->Result<Option<crate::sandbox::templates::definitions::Pin>,String>{
+    let marker=crate::vm_path(name).join(".personal-v1");
+    if !marker.try_exists().map_err(err)? {return Ok(None)}
+    let bytes=fs::read(marker).map_err(err)?;
+    if bytes==b"1\n"{return Ok(None);}
+    serde_json::from_slice(&bytes).map(Some).map_err(|_|"Missing workspace revision.".into())
 }
 
 fn create_app(name: &str, t: &Template) -> Result<PathBuf, String> {
+    if !t.is_vault(){return provision(name,t);}
+    create_from_source(name,t,None)
+}
+fn create_from_source(name:&str,t:&Template,pin:Option<crate::sandbox::templates::definitions::Pin>)->Result<PathBuf,String>{
     validate_name(name)?;
     t.validate()?;
     t.check_image()?;
@@ -393,6 +415,7 @@ fn create_app(name: &str, t: &Template) -> Result<PathBuf, String> {
         "debian",
         Some(t),
         None,
+        pin.as_ref(),
     )?;
     shortcut(name, t)
 }

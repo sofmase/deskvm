@@ -323,7 +323,7 @@ pub(super) fn acquire(chat: &str, input: &Value) -> Result<Value> {
             _ => projects::starter(source == "demo")?,
         };
         pair_client(
-            &unique()?,
+            None, &unique()?,
             if setup.is_some() {
                 "Chat workspace"
             } else {

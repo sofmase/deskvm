@@ -1,5 +1,7 @@
 # Start DeskVM from a chat
 
+For workspace configuration, use the native [manifest tool](WORKSPACE-MANIFEST.md#ask-an-agent-for-an-edit) with an owner-provided ID. The Mac asks separately before sharing the document and saving an edit.
+
 **Choose a workspace.** Start empty, try the sample project or review files to copy. An existing paired connection can offer read-only profile discovery with purpose and stop conditions. A [personal workspace](WORKSPACE-PROFILES.md) remains separate. Only its owner controls login and access decisions.
 
 On the Mac, **Workspaces** combines apps and agent runs. Select **Needs attention** and then **Review** to inspect a request. Only a separate control action changes who can act. The person can select **Settings → Activity** for live requests and history. An agent works with the exact run and lease returned in its own chat.

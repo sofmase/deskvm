@@ -82,13 +82,18 @@ pub(in crate::library) fn shortcuts() -> Vec<Retained<NSButton>> {
     })
 }
 
-pub(in crate::library) fn draft_button() -> Option<Retained<NSButton>> {
+pub(in crate::library) fn draft_button(target:Option<&str>) -> Option<Retained<NSButton>> {
     HUB.with(|c| {
         let slot = c.borrow();
         let h = slot.as_ref().filter(|h| h.visible())?;
         h.actions
             .iter()
-            .find(|(_, a, _)| matches!(a, Action::New | Action::Manifest(None)))
+            .find(|(_, a, _)| match target{
+                None=>matches!(a, Action::New | Action::NewAgent),
+                Some("browser")=>matches!(a,Action::Browser),
+                Some("terminal")=>matches!(a,Action::Terminal),
+                Some(pin)=>matches!(a,Action::Definition(id) if id==pin),
+            })
             .map(|(b, _, _)| b.clone())
     })
 }
@@ -318,6 +323,7 @@ impl Manager {
                     false,
                 );
                 let hint = match w.instances.as_slice() {
+                    [] if w.draft => "Agent · No access granted".into(),
                     [] if w.chat_request => "Agent · Ready for a task".into(),
                     [] if w.agent_run() => "Agent · Saved in the original chat".into(),
                     [] => format!("{} · Ready to start", w.kind),
@@ -334,7 +340,7 @@ impl Manager {
                     false,
                     true,
                 );
-                if w.agent_run() && w.saved {
+                if w.agent_run() && w.saved && !w.draft {
                     s.button(
                         322.,
                         y + 16.,
@@ -347,6 +353,7 @@ impl Manager {
                     b.setToolTip(Some(&ns("View workspace manifest")));
                 }
                 match w.instances.as_slice() {
+                    [] if w.draft => s.primary(608.,y+16.,183.,"Set up…",Action::Definition(w.id.clone())),
                     [] if w.agent_run() => s.button(
                         608.,
                         y + 16.,
@@ -363,8 +370,8 @@ impl Manager {
                             483.,
                             y + 16.,
                             144.,
-                            "Details",
-                            Action::ReviewProfile(w.id.clone()),
+                            "Setup…",
+                            Action::Definition(w.id.clone()),
                         );
                         s.primary(630., y + 16., 161., "Start…", Action::Fresh(w.id.clone()));
                     }
@@ -427,6 +434,9 @@ impl Manager {
         let offset = if start < w.instances.len() { start } else { 0 };
         let mut s = Screen::new(self, &w.name, "Instances");
         s.button(636., 14., 172., "‹ Workspaces", Action::List(0));
+        if w.current && (!w.agent_run() || w.saved) {
+            s.button(445.,56.,148.,"Edit setup…",Action::Definition(id.into()));
+        }
         if w.chat_request {
             s.primary(601., 56., 207., "Use in chat…", Action::Chat(id.into()));
         }
@@ -457,6 +467,12 @@ impl Manager {
             .into_iter()
             .find(|w| w.agent_run() && w.id == pin && w.saved)
             .ok_or("This connection has changed. Open Workspaces and choose again.")?;
+        if !crate::sandbox::templates::definitions::approval_current(pin)?{
+            if confirm(self,"This connection uses an earlier revision","Review the new setup before requesting another instance. Existing keys remain valid until revoked in Agent connections.",&["Review setup…"])==Some(0){
+                self.definition_view(pin)?;
+            }
+            return Ok(());
+        }
         if !w.chat_request {
             if confirm(
                 self,
@@ -474,7 +490,8 @@ impl Manager {
     }
 
     pub(super) fn fresh(&self, pin: &str) -> Result<(), String> {
-        let t = workspaces::resolve(pin)?;
+        let (source,doc)=workspaces::source(pin)?;
+        let t=doc.app_target()?;
         if !t.current_image() {
             return Err("Update this setup first.".into());
         }
@@ -492,13 +509,9 @@ impl Manager {
             &body,
             &["Create & Open", "Prepare in background"],
         ) {
-            let checked = workspaces::resolve(pin)?;
+            if workspaces::source(pin)?.0!=source{return Err("Workspace changed. Review it again.".into());}
             self.select_filter(Filter::All);
-            if choice == 1 {
-                mac_apps::prepare_personal(checked, self.mtm());
-            } else {
-                mac_apps::start_personal(checked, self.mtm());
-            }
+            mac_apps::start_manifest(doc,source.id,None,self.mtm(),choice==1);
         }
         Ok(())
     }
@@ -529,8 +542,8 @@ impl Manager {
             239.,
             "square.grid.2x2",
             &NSColor::systemBlueColor(),
-            "Saved setups",
-            "Import, edit or share a workspace definition.",
+            "App profiles",
+            "Manage older profiles and CLI imports.",
             Action::Catalog(0),
         );
         s.line(317.);

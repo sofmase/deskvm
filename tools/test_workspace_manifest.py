@@ -78,7 +78,8 @@ def check(lib):
     assert not saved["granted"] and saved["profile"] == "inspect"
     assert len(cli("workspace", "template", "list")) == 1
     exported = manifest("show", saved["version"])
-    assert exported["values"]["baseline"] == pin
+    assert exported["values"] == v and exported["template"] == m["template"]
+    assert exported["template"]["agent"]["choices"]["APP_STAGE"] == ["dev","test"]
     key = root / "project.key"
     cli("workspace", "template", "pair", saved["version"], "work", "Owner", "task", key, deny=True)
     assert not key.exists()
@@ -113,14 +114,38 @@ def check(lib):
     review = manifest("render", setup, values)
     applied = manifest("apply", setup, values, review["sha256"])
     row = manifest("show", applied["workspace"])
-    assert row["template"]["app"]["cpus"] == 1
+    assert row["template"] == t["template"] and row["values"]["cpus"] == 1
+    old = manifest("read", applied["workspace"])
+    edited = copy.deepcopy(row)
+    edited["template"]["app"]["label"] = "New console"
+    edited["values"]["name"] = "fresh"
+    setup.write_text(json.dumps(edited))
+    stored = manifest("save", old["id"], setup, old["revision"])
+    assert stored["revision"] != old["revision"] and stored["id"] == old["id"]
+    manifest("save", stored["id"], setup, old["revision"], deny=True)
+    manifest("start", stored["id"], review["sha256"], deny=True)
+    assert manifest("show", old["id"]) == edited
+    reloaded = manifest("preview", old["id"])
+    assert manifest("start", old["id"], reloaded["sha256"])["instance"] == "fresh"
+    assert {i["id"] for i in cli("workspaces","show",old["id"])["instances"]} == {"shell","fresh"}
+    setup.write_text(json.dumps(t))
     manifest("apply", setup, values, review["sha256"], deny=True)
     print("PASS private instance created stopped, smaller VM, no replacement")
     lib.start()
-    test_ui(lib)
+    test_ui(lib, cli, manifest, setup)
     cli("workspace", "template", "pair", saved["version"], "inspect", "Owner", "task", key)
     api = lib.rpc(key, "workspace_profile", project="task")
     assert "APP_STAGE" not in json.dumps(api)
+    # Updating the editable source cannot change the existing key, sibling
+    # profiles or the precise environment captured in its reviewed version.
+    original = manifest("read",saved["workspace"])
+    new = copy.deepcopy(original["manifest"])
+    new["values"]["env"]["APP_STAGE"] = "dev"
+    new["values"]["profile"] = "work"
+    setup.write_text(json.dumps(new))
+    manifest("save",original["id"],setup,original["revision"])
+    assert manifest("show",original["id"]) == new
+    assert lib.rpc(key, "workspace_profile", project="task") == api
     assert not lib.rpc(None, "activity")
     run = lib.rpc(key, "acquire", request_id="one", conversation="test", project="task",
                   profile="offline", ttl_seconds=240)
@@ -164,7 +189,7 @@ def check(lib):
     print("PASS real standard guest, saved setup discovery and Keeper-only chooser canceled before sign-in")
 
 
-def test_ui(lib):
+def test_ui(lib, cli, manifest, setup):
     def ui(action="inspect", **fields):
         reply = json.loads(lib.cli("workspace-ui", json.dumps(dict(action=action, **fields))).stdout)
         assert reply["ok"], reply
@@ -181,25 +206,81 @@ def test_ui(lib):
     ui("draft_setup")
     time.sleep(.4)
     ui("draft_setup")
-    dialog = modal("Create draft")
-    ui("field", window=dialog["window"], tag=2071, value="Project")
-    answer("Create draft")
-    review = modal("Values…")
-    for i in [1, 2, 0]:
-        ui("field", window=review["window"], tag=2060, choice=i)
-        assert modal("Values…")["review_page"] == f"review-{i}"
+    dialog = modal("Save workspace")
+    ui("field", window=dialog["window"], tag=2070, value="Design")
+    ui("field", window=dialog["window"], tag=2071, value="feature")
+    def switch(button):
+        answer(button)
+        time.sleep(.35)
+        return modal("Save workspace")
+    def get_doc(dialog):
+        return next(json.loads(t) for t in dialog["text"] if t.startswith("{") and "apiVersion" in t)
+    def field(d,tag):
+        return next(f["value"] for f in d["fields"] if f["tag"]==tag)
+    dialog = switch("Code")
+    doc = get_doc(dialog)
+    a = doc["template"]["agent"]
+    assert doc["values"]["name"] == "feature" and a["project"]["name"] == "Design"
+    doc["values"]["name"] = "feature-12"
+    doc["values"]["profile"] = "inspect"
+    a["project"]["ceiling"]["env"] = {"APP_STAGE":"dev"}
+    a["choices"] = {"APP_STAGE":["dev","test"]}
+    ui("field", window=dialog["window"],tag=2079,value=json.dumps(doc))
+    visual = switch("Visual")
+    assert field(visual,2071) == "feature-12" and "Read-only copy" in "\n".join(visual["text"])
     answer("Values…")
     instance = modal("Load values…")
-    ui("field", window=instance["window"], tag=2080, value="feature-12")
-    ui("field", window=instance["window"], tag=2090, choice=0)
+    ui("field",window=instance["window"],tag=2091,choice=2)
     answer("Review changes")
-    text = "\n".join(modal("Values…")["text"])
-    assert "feature-12" in text and "Read-only copy" in text
-    answer("Edit JSON…")
-    assert "deskvm/v1" in "\n".join(modal("Review changes")["text"])
+    modal("Save workspace")
+    assert "test" in "\n".join(switch("Resolved")["text"])
+    doc["values"]["env"]={"APP_STAGE":"test"}
+    assert get_doc(switch("Code")) == doc
+    answer("Save workspace")
+    time.sleep(.55)
+    item=next(w for w in cli("workspaces","list")["workspaces"] if w["name"]=="Design")
+    stored=manifest("read", item["id"])
+    assert stored["manifest"] == doc and item["draft"]
+    ui("draft_setup",target=item["id"])
+    dialog=modal("Save workspace")
+    doc["values"]["name"]="edited-via-api"
+    setup.write_text(json.dumps(doc))
+    result=cli("api","workspaces","manifest","save",item["id"],setup,stored["revision"])
+    assert result["exit_code"]==0, result
+    assert manifest("show",item["id"])==doc
+    ui("field",window=dialog["window"],tag=2071,value="stale")
+    answer("Save workspace")
+    conflict=until(ui,lambda r:r["modal"] and "workspace changed" in str(r["modal"]).lower(),seconds=8)["modal"]
+    answer(conflict["buttons"][0])
+    time.sleep(.5)
+    ui("draft_setup",target=item["id"])
+    assert field(modal("Save workspace"),2071)=="edited-via-api"
+    assert get_doc(switch("Code"))==doc
     answer("Cancel")
-    answer("Close")
-    print("PASS native draft, overview, code, resolved settings, profile and name edits, canceled before grant")
+    time.sleep(.35)
+    for kind in ("browser", "terminal"):
+        ui("draft_setup")
+        time.sleep(.3)
+        ui("draft_setup",target=kind)
+        form=modal("Save workspace")
+        assert 2072 not in {f.get("tag") for f in form["fields"]}
+        ui("field",window=form["window"],tag=2070,value="Private "+kind)
+        if kind == "browser":
+            ui("field",window=form["window"],tag=2075,value="https://example.org/")
+        form=switch("Show limits")
+        ui("field",window=form["window"],tag=2072,value="1")
+        doc=get_doc(switch("Code"))
+        app=doc["template"]["app"]
+        assert app["cpus"]==1 and app["label"]=="Private "+kind
+        if kind=="browser":
+            assert app["host"]=="example.org"
+        assert field(switch("Visual"),2070)==app["label"]
+        answer("Save workspace")
+        time.sleep(.5)
+        item=next(w for w in cli("workspaces","list")["workspaces"] if w["name"]==app["label"])
+        assert manifest("show",item["id"])==doc and not item["instances"]
+    print("PASS both app starters use the same editor, optional limits, hostname, save without launch")
+    print("PASS native form to Code to Values to saved workspace, owner API, concurrent editor refusal and reopen")
 
 
 if __name__ == "__main__":

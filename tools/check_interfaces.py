@@ -86,7 +86,8 @@ def check():
         if "workspace_profile" in public:
             expect(row["authority"] == "paired", "Project guidance is paired only")
     # New tools need an explicit decision about agent authority even if already present on the host.
-    permitted = {"deskvm_capabilities", "run_in_vm", "acquire_workspace", "workspace_status",
+    expect(authority.get("workspace-manifest")=="human","Keep manifests owner-reviewed")
+    permitted = {"deskvm_capabilities", "workspace_manifest", "run_in_vm", "acquire_workspace", "workspace_status",
                  "execute_in_workspace", "workspace_command_output", "cancel_workspace_command",
                  "read_workspace_file", "write_workspace_file", "ask_workspace_human", "workspace_decision",
                  "workspace_activity_link", "observe_workspace_window", "click_workspace_window",
@@ -98,7 +99,7 @@ def check():
         expect(token in read(skill), f"Skill needs development guidance for {token}")
     for filename in ("codex/hooks.json", "hooks/register.js"):
         expect("acquire_workspace" in read(plugin + filename), f"Missing development notice in {filename}")
-    for token in ("deskvm_capabilities", "acquire_workspace", "ask_workspace_human", "workspace_decision",
+    for token in ("workspace_manifest","deskvm_capabilities", "acquire_workspace", "ask_workspace_human", "workspace_decision",
                   "report_workspace_task", "web_project", "workspace_profile"):
         expect(token in read(skill), f"Skill needs {token}")
     a, b = [json.loads(read(plugin + "." + host + "-plugin/plugin.json")) for host in ("claude", "codex")]

@@ -85,7 +85,9 @@ fn put(dir: &Path, t: &Template, pin: &str) -> Result<String, String> {
     result
 }
 pub fn add(t: &Template, pin: &str) -> Result<String, String> {
-    put(&root(), t, pin)
+    let id=put(&root(), t, pin)?;
+    crate::sandbox::templates::definitions::pin(pin,&crate::sandbox::templates::manifest::Manifest::app(t.clone()))?;
+    Ok(id)
 }
 pub fn get_profile(pin: &str) -> Result<Template, String> {
     let d = root();
@@ -166,7 +168,11 @@ pub fn cli(args: &[String]) -> Result<String, String> {
         ["create", name, pin] => {
             let t = get_profile(pin)?;
             t.reviewed(pin)?;
-            Ok(provision(name, &t)?.display().to_string())
+            let (id,m)=crate::sandbox::templates::manifest::Manifest::checkout(pin,get_profile)?;
+            if m.app_target()?.digest()!=*pin {
+                return Err("This workspace changed. Review the latest manifest before creating an instance.".into());
+            }
+            Ok(deploy(name,&m,&id.id)?.display().to_string())
         }
         ["remove", pin] => {
             remove(pin)?;

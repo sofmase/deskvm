@@ -13,7 +13,7 @@ enum WorkspaceUiTest {
     Inspect,
     CloseLibrary,
     HomeFilter { index: usize },
-    DraftSetup,
+    DraftSetup { #[serde(default)] target:Option<String> },
     SwitchShortcut { session: String, run: String, #[serde(default)] hold: bool },
     DeliverShortcut,
     Section { index: usize },
@@ -105,8 +105,8 @@ impl Manager {
     fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match request {
-            WorkspaceUiTest::DraftSetup => {
-                let button=personal_hub::home::draft_button().ok_or("Open Workspaces or New Workspace.")?;
+            WorkspaceUiTest::DraftSetup{target} => {
+                let button=personal_hub::home::draft_button(target.as_deref()).ok_or("Open Workspaces or New Workspace.")?;
                 unsafe {button.performSelector_withObject_afterDelay(sel!(performClick:),None,0.01);}
                 Ok(json!({"scheduled":true}))
             }
@@ -354,6 +354,11 @@ impl Manager {
                 let content = modal.contentView().ok_or("Dialog unavailable.")?;
                 let views = descendants(&content);
                 match (value, choice) {
+                    (Some(value),None) if tag==2079=>{
+                        let editor=views.iter().filter_map(|v|v.downcast_ref::<NSTextView>())
+                            .find(|v|v.isEditable() && v.identifier().is_some_and(|s|s.to_string()=="workspace-code")).ok_or("Code view unavailable.")?;
+                        editor.setString(&ns(&value));
+                    }
                     (Some(value), None) => {
                         let field = views
                             .iter()
