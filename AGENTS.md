@@ -530,7 +530,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
-- `checked (2026-12-13)` SRC-01, SRC-02, SRC-03. REL-11 pending remote receipt. One source of truth, retained inputs and versioned review.
+- `checked (2026-12-13)` MAINT-02. REL-12 pending remote receipt. Network helper dependency maintenance and package verification.
+- `checked (2026-12-13)` SRC-01, SRC-02, SRC-03. REL-11 verified aa149c1. One source of truth, retained inputs and versioned review.
 - `checked (2026-12-13)` DEF-01, DEF-02, DEF-03. REL-10 verified 9233786. Template and instance values, manifest review, provider selection and isolated validation.
 - `checked (2026-12-13)` BASE-04, UX-12, BOOT-02. REL-09 verified ed27a99. Advanced VM origin view, isolated fast opening, private disk accounting.
 - `checked (2026-12-13)` WS-01/02/03/04, UX-11, NET-04, VAULT-02. Workspace definitions and instances, handoff and local tool access. Track REL-08 via the WORK.md release receipt.
@@ -824,6 +825,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-13 · Codex · main · MAINT-02 / REL-12 · b2d0417. Updated the helper to upstream STUN 3.1.7 with a version-specific transport adapter for NetBird 0.85.1. Check the adapter README when upgrading either upstream. The build checks the actual helper and its imports before bundling. Old helper and unexpected import fixtures rejected. Module verification, tidy diff, Go tests with and without race detection, vet, signed local build, interface checks and isolated template journeys passed, including a scoped request and replay. No live overlay or customer services. This changes dependency selection and packaging only. The network control, CLI, owner API, MCP, skill and both plugin contracts are unchanged. Verify the release through the board receipt.
 
 - 2026-12-13 · Codex · 5ea3e4a · One local manifest per workspace. Visual, Code, instance values, owner CLI/API and owner-confirmed native MCP read/save target the same revision. Both skill copies and host hooks updated. Project-only Python clients stay redacted to preserve their scoped access. Legacy profile commands are adapters. Older resolved records cannot restore discarded inputs. Development builds passed interface checks, 131 Rust tests, AppKit edits through all three starters, canceled vault chooser, stale save rejection, stable app IDs, actual Light and standard guests with immutable read grants after edits, older profiles, workspace storage, clean forks, native pairing, Deep Agents, scoped MCP and both Direct and Brokered synthetic Yarn installs. Agent manifest consent was exercised with simulated decisions. No physical human decision, live accounts or production secrets. Recheck the exact clean package and release assets under REL-11.
 

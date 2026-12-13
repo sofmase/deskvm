@@ -1,15 +1,17 @@
 # DeskVM delivery board
 
-Source snapshot · 2026-12-13 · dev.46 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.45). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
+Source snapshot · 2026-12-13 · dev.47 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.46). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
 
 ## Requests
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| SRC-01 | Checked | Core | One authoritative workspace manifest | Keep inputs and instance values, derive runtime settings, preserve legacy state and reject inconsistent sources. | 5ea3e4a · Manifest round trips and immutable instance settings, 131 Rust tests. |
-| SRC-02 | Checked | Mac | Edit the same workspace visually and as code | Replace the side entry with a single editor. Keep Quick Launch and reviewed grants. | 5ea3e4a · Native Browser, Terminal and Agent edits, Code, Values and reopen. |
-| SRC-03 | Checked | Agent | Reuse and edit the same saved manifest | Owner API and CLI share UI state. Agents can propose edits without granting themselves access. | 5ea3e4a · Owner API stale rejection, simulated agent read/save decisions and frozen guest policy. |
-| REL-11 | Active | Release | Publish dev.46 | Verify tag, package and downloads. | After isolated checks. |
+| MAINT-02 | Checked | Core | Maintain the network helper dependency set | Verify selected modules, transport compatibility and packaged versions. | b2d0417 · go mod verify, go test -race, go vet, tools/check_net_build.py, tools/test_workspace_templates.py · isolated network, dialer, module and policy checks. |
+| REL-12 | Active | Release | Publish dev.47 | Verify tag, application and plugin downloads. | After isolated checks. |
+| SRC-01 | Released | Core | One authoritative workspace manifest | Keep inputs and instance values, derive runtime settings, preserve legacy state and reject inconsistent sources. | dev.46 · aa149c1 · 5ea3e4a · Manifest round trips and immutable instance settings, 131 Rust tests. |
+| SRC-02 | Released | Mac | Edit the same workspace visually and as code | Replace the side entry with a single editor. Keep Quick Launch and reviewed grants. | dev.46 · aa149c1 · 5ea3e4a · Native Browser, Terminal and Agent edits, Code, Values and reopen. |
+| SRC-03 | Released | Agent | Reuse and edit the same saved manifest | Owner API and CLI share UI state. Agents can propose edits without granting themselves access. | dev.46 · aa149c1 · 5ea3e4a · Owner API stale rejection, simulated agent read/save decisions and frozen guest policy. |
+| REL-11 | Released | Release | Publish dev.46 | Verify tag, package and downloads. | dev.46 · aa149c1 · All four assets matched. |
 | DEF-01 | Released | Core | Define a workspace template and instance values | One readable manifest for compute, tools, env, vault references, network and policy. Reject unknown or forbidden changes. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py · declared choices, strict inputs, stale digest, smaller VM, Light and standard Linux commands, provider pin. |
 | DEF-02 | Released | Mac | Simple setup and full manifest views | Edit and preview the exact same definition and values in the UI and as code. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py and tools/test_native_pairing.py · draft, editable values, overview, source, resolved limits, project review and scoped connection. |
 | DEF-03 | Released | Agent | Generate and inspect setups as code | Offer a safe path from a generated proposal to a reviewed, isolated instance. | dev.45 · 9233786 · a0f63a8 · tools/test_workspace_manifest.py · proposal, API parity, denied expansion, read-only command, scoped discovery and release. Skill and plugin mirror updated. |
@@ -79,7 +81,7 @@ Source snapshot · 2026-12-13 · dev.46 build · [previous release](https://gith
 
 Run `python3 tools/work_board.py --html /tmp/deskvm-board.html` to render local evidence without a network request. Open the file and select **Open** to include active, planned, review and deferred work. A checked item has local evidence for its own acceptance criteria. Any outstanding reviews keep their own IDs.
 
-After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.46 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
+After publication, use a checkout of the exact tag and run `python3 tools/work_board.py --published v0.1.1-dev.47 --html /tmp/deskvm-verified.html` with GitHub CLI access. The publisher first compares both downloads and checksums against the build, checks the app, archive, tag and main, then appends a single line to the release notes. The line consists of `DeskVM verified`, the full commit hash, the release work ID and the checked IDs shipped, separated by spaces.
 
 This option checks the publisher's statement, matching tag, board and four uploaded files. It does not repeat the download checks. An absent receipt, a draft or an unverified ID fails the lookup. Unlisted work retains its recorded status. Keep the tagged commit immutable and carry the release evidence into the next source snapshot.
 
