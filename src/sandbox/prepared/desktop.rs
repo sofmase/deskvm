@@ -50,7 +50,7 @@ pub(crate) fn fork(
     minimum: u64,
     browser: bool,
     progress: impl Fn(&str),
-) -> Result<bool, String> {
+) -> Result<(bool,String), String> {
     let layer = if browser && cli::resource(PACK).is_some() {
         Base::Firefox
     } else {
@@ -91,7 +91,7 @@ pub(crate) fn fork(
             .and_then(|f| f.set_len(minimum))
             .map_err(|e| e.to_string())?;
     }
-    Ok(layer == Base::Firefox)
+    Ok((layer == Base::Firefox, key))
 }
 
 // No caller-selected paths, scripts, user accounts, browser profiles or network.

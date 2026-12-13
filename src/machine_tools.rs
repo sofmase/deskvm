@@ -150,7 +150,7 @@ fn valid_api(args: &[String]) -> bool {
         | ["skill", "show"]
         | ["agent", "install", "codex" | "claude"]
         | ["skill", "install", "--dir", _] => true,
-        ["workspaces","list"] | ["workspaces","show",_] | ["workspaces","new",_,_] => true,
+        ["workspaces","storage"] | ["workspaces","storage",_] | ["workspaces","warm",_] | ["workspaces","list"] | ["workspaces","show",_] | ["workspaces","new",_,_] => true,
         ["profile", "list" | "help"]
         | ["profile", "browser", _] | ["profile", "browser", _, _]
         | ["profile", "terminal" | "review" | "show" | "export" | "remove", _]

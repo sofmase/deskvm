@@ -11,6 +11,21 @@ Choose **Browser** for a new sign-in. Choose **Open** on an existing workspace t
 
 The first build can take tens of seconds after the download. A warm **create** can finish well before a usable **window** appears. Booting Linux, the graphical session and Firefox still takes several seconds. No guest memory, cookies or active processes are forked.
 
+## Get ready before you need the window
+
+In **Workspaces**, select a Browser or Terminal instance and choose **Details → Prepare in background**. This boots just that instance. Wait for **Ready**, then choose **Open**. The desktop connection is ready at that point. Opening an app and loading a site still take time. A running instance uses memory and its configured network until you stop it. An existing instance may have saved sessions or startup programs. Use a fresh instance for a clean start. A suspended instance needs an explicit resume.
+
+The local owner can run `deskvm workspaces warm VM` with the Mac app open. Poll `deskvm workspaces show ID` for `app_ready`. A warm request never restores another VM's memory.
+
+## Trace a disk
+
+Open **Details → VM storage** or expand **Advanced → Virtual machines → Workspace VMs**, select a VM and choose **Storage → Related VMs**. The same records are available under `deskvm workspaces storage [VM]`. Prefix the commands with `deskvm api` in place of `deskvm` for the owner API. The view omits vault VMs.
+
+- **Same setup** (`same_definition`) means the same workspace definition. Two different setups can start from the same prepared disk recipe (`same_base`). There is no running parent VM in that case. A cache rebuild may produce a different disk with the same recipe.
+- **Direct clones** record the source machine ID by digest. A source can be renamed. If it disappears or the identity is ambiguous, a matching name alone is insufficient. These clones may carry user files and logins. Older disks with no creation record show an unknown origin. Records describe creation, not current contents or an access boundary.
+- **Private** counts bytes specific to this disk file when the filesystem reports them. Allocated space includes shared blocks. Avoid summing it across instances. Capacity is the size the guest sees. None of these measures includes the whole VM directory or predicts the space freed by deleting a VM.
+- For an agent instance, `forked_from` in the workspace list identifies a recorded project fork. Agent runs are separate from this inventory of persistent VM disks.
+
 ## Scope and maintenance
 
 - Put the DeskVM root on APFS. Allow at least 10 GiB of free space for preparation plus the downloaded image and space for changed data. Each 8 GiB base has a logical size distinct from the space allocated by APFS.

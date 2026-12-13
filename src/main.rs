@@ -23,6 +23,7 @@ mod debian;
 mod firstboot;
 mod keyboard;
 mod workspace_input;
+mod workspace_storage;
 mod login;
 mod omarchy;
 mod ops;
@@ -831,6 +832,7 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
     }
     let result = (|| -> Result<(), String> {
         let disk = dir.join("disk");
+        let mut origin = None;
         if is_omarchy {
             omarchy::create(&disk, disk_gib, |message| set_progress(name, message))?;
         } else if distro == "debian" {
@@ -838,8 +840,9 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
             if quick.is_some() || template.is_some_and(|t| !t.is_vault()) {
                 let browser = template.is_some_and(personal::Template::is_browser)
                     || matches!(quick, Some(debian::App::Firefox));
-                let firefox_ready = sandbox::prepared::desktop::fork(&img, &disk, disk_gib << 30, browser,
+                let (firefox_ready, recipe) = sandbox::prepared::desktop::fork(&img, &disk, disk_gib << 30, browser,
                     |message| set_progress(name, message))?;
+                origin = Some(workspace_storage::Origin::clean(firefox_ready, recipe));
                 if let Some(t) = template && (!browser || firefox_ready) {
                     std::fs::write(dir.join(".first-app"), t.id()).map_err(|e|e.to_string())?;
                 }
@@ -918,6 +921,7 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
         }
 
         create_platform_identity(&dir)?;
+        if let Some(source) = origin { source.save(&dir)?; }
         // Publish a personal VM to the Library only after its identity and seed are ready.
         if template.is_some() {
             cfg.save().map_err(|e| e.to_string())?;
@@ -2804,7 +2808,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces list|show ID|new NAME ID | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces list|show ID|new NAME ID|storage [VM]|warm VM | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

@@ -1108,6 +1108,7 @@ pub(crate) fn clone_vm(src: &Config, new_name: &str) -> Result<(), String> {
         let id = unsafe { VZGenericMachineIdentifier::new() };
         let data = unsafe { id.dataRepresentation() };
         std::fs::write(dir.join("machine-id"), data.to_vec()).map_err(|e| e.to_string())?;
+        crate::workspace_storage::Origin::parent(&src.dir).save(&dir)?;
         Ok(())
     })();
     if result.is_err() {

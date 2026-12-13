@@ -372,6 +372,7 @@ thread_local! {
 }
 
 fn on_main(conn: u64, msg: Msg) {
+    let mut became_ready = None;
     let mtm = MainThreadMarker::new().expect("main thread");
     // Windows are closed after the borrow ends: closing calls back into the window delegate.
     let mut closing: Vec<Retained<AppView>> = Vec::new();
@@ -392,6 +393,7 @@ fn on_main(conn: u64, msg: Msg) {
         let Some(c) = s.conns.get_mut(&conn) else { return };
         match msg {
             Msg::Hello(version) => {
+                if version >= 2 && c.version < 2 { became_ready=Some(c.vm.clone()); }
                 c.version = version;
                 refresh_installed(&c.vm);
                 if version >= 2 {
@@ -480,6 +482,10 @@ fn on_main(conn: u64, msg: Msg) {
         }
     });
     closing.into_iter().for_each(dispose);
+    // Never call back into STATE under its mutable borrow.
+    if let Some(vm)=became_ready {
+        MANAGER.with(|slot| if let Some(m)=slot.get() { mac_apps::ready(m,&vm); });
+    }
 }
 
 /// Close a window for good and break the view ↔ window cycle.

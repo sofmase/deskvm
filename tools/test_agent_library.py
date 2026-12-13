@@ -102,6 +102,10 @@ def check(binary, image):
             assert api("unshare", name, share.rsplit("/", 1)[1]) == "ok"
             assert "cloned" in api("clone", name, "TestCopy")
             assert "TestCopy" in api("list")
+            source = api("workspaces", "storage", name)
+            copy = api("workspaces", "storage", "TestCopy")
+            assert source["direct_clones"] == ["TestCopy"] and copy["parent_vm"] == name
+            assert copy["origin"]["kind"] == "clone" and not copy["same_base"]
             print("PASS display settings, audio/network state, snapshots, read-only folder and disk clone", flush=True)
             assert "firefox" in api("mac-options", name)
             api("mac-options", "Absent", ok=False)

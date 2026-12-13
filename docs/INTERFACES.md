@@ -28,6 +28,8 @@ The [development guide](DEVELOPMENT.md) documents the actor boundaries. A model 
 3. Identify the implementation used by the native control, CLI, API or MCP operation and skill or plugin. Use one policy, the same identity checks, defaults, irreversible-action warnings, outcome and error semantics.
 4. Define the success case and the refusal case before implementation. If a person owns the decision, name the handoff and the information the agent may safely receive. A feature with no usable route on one surface remains open.
 
+For private Browser or Terminal instances, guide the owner to **Details → VM storage** or `deskvm api workspaces storage [VM]`. Shared disk recipes and matching workspace definitions are separate facts. Only on explicit request, point to **Prepare in background** or `deskvm api workspaces warm VM`. It starts the selected VM with its configured network and uses memory until stopped. `app_ready` reports desktop readiness. Keep this inventory and power control outside project MCP. Use `workspace_status` for the paired run.
+
 ## Who can do what
 
 | Scope | User experience | Agent behavior |

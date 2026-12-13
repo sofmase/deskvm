@@ -1,7 +1,9 @@
 use super::*;
 
 fn options(vm: &str) -> Vec<Identity> {
-    let Ok(cfg) = Config::load(vm) else { return vec![] };
+    let Ok(cfg) = Config::load(vm) else {
+        return vec![];
+    };
     if !cfg.supports_apps() {
         return vec![];
     }
@@ -29,9 +31,10 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
     let mtm = owner.mtm();
     let root = owner.item(parent, "Mac Apps", None);
     root.setEnabled(true);
-    if let Some(img) =
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns("macwindow.badge.plus"), None)
-    {
+    if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &ns("macwindow.badge.plus"),
+        None,
+    ) {
         root.setImage(Some(&img));
     }
     let menu = NSMenu::new(mtm);
@@ -42,7 +45,11 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
         mtm,
     ));
     if Config::load(vm).is_ok_and(|c| c.personal.is_some()) {
-        owner.item(&menu, "Export Workspace Profile…", Some(Action::SaveTemplate(vm.into())));
+        owner.item(
+            &menu,
+            "Export Workspace Profile…",
+            Some(Action::SaveTemplate(vm.into())),
+        );
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
     let choices = options(vm);
@@ -60,7 +67,11 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
     for app in choices {
         let saved = bundle::saved(vm, &app.id);
         let name = saved.as_ref().map_or(&app.title, |s| &s.label);
-        let item = owner.item(&menu, &format!("{name}…"), Some(Action::MacApp(vm.into(), app.id)));
+        let item = owner.item(
+            &menu,
+            &format!("{name}…"),
+            Some(Action::MacApp(vm.into(), app.id)),
+        );
         if saved.is_some() {
             item.setState(objc2_app_kit::NSControlStateValueOn);
         }
@@ -77,7 +88,9 @@ pub(crate) fn menu(owner: &AppsMenu, parent: &NSMenu, vm: &str, connected: bool)
     if idle_path(vm).exists() {
         auto.setState(objc2_app_kit::NSControlStateValueOn);
     }
-    auto.setToolTip(Some(&ns("Apps mode only. Suspending also pauses background work.")));
+    auto.setToolTip(Some(&ns(
+        "Apps mode only. Suspending also pauses background work.",
+    )));
 }
 
 pub(crate) fn add(vm: &str, id: &str) {
@@ -146,11 +159,14 @@ pub(crate) fn failed(vm: &str, msg: &str) {
 }
 
 pub(super) fn open(m: &Manager, key: &str) -> Result<(), String> {
-    let link = bundle::lookup(key).ok_or("This shortcut is no longer registered. Add it again in DeskVM.")?;
+    let link = bundle::lookup(key)
+        .ok_or("This shortcut is no longer registered. Add it again in DeskVM.")?;
     let mut vms = list_vms()
         .into_iter()
         .filter(|n| bundle::machine(n).as_ref() == Ok(&link.machine));
-    let vm = vms.next().ok_or("The original virtual machine could not be found.")?;
+    let vm = vms
+        .next()
+        .ok_or("The original virtual machine could not be found.")?;
     if vms.next().is_some() {
         return Err("Multiple VMs have this machine identity. No app was opened.".into());
     }
@@ -176,7 +192,7 @@ pub(super) fn open(m: &Manager, key: &str) -> Result<(), String> {
     });
     status_panel::expect_window(&vm, &link.app.title);
     let pending = Pending {
-        vm,
+        vm: vm.clone(),
         app: link.app,
         started: Instant::now(),
         ready: None,
@@ -185,7 +201,41 @@ pub(super) fn open(m: &Manager, key: &str) -> Result<(), String> {
     PENDING.with(|p| {
         p.borrow_mut().insert(key.into(), pending);
     });
+    if ready_for_quick_launch(&vm) {
+        ready(m, &vm);
+    }
     Ok(())
+}
+
+/// Wake only this VM on compositor readiness. The normal heartbeat remains
+/// the fallback for older guests, metadata refresh and connection retries.
+pub(crate) fn ready(m: &Manager, vm: &str) {
+    if m.is_quitting() {
+        return;
+    }
+    let keys = PENDING.with(|p| {
+        p.borrow()
+            .iter()
+            .filter(|(_, entry)| entry.vm == vm && entry.sent.is_none())
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>()
+    });
+    for key in keys {
+        let pending = PENDING.with(|p| p.borrow_mut().remove(&key));
+        if let Some(p) = pending {
+            drive(m, key, p);
+        }
+    }
+}
+
+fn drive(m: &Manager, key: String, mut p: Pending) {
+    match advance(m, &mut p) {
+        Ok(true) => (),
+        Ok(false) => PENDING.with(|q| {
+            q.borrow_mut().insert(key, p);
+        }),
+        Err(e) => error("Could not open Mac app", &e),
+    }
 }
 
 fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
@@ -231,21 +281,31 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
     // and no package to install. Use the validated shortcut target, not
     // the contents of the first-open marker, to select the command.
     let first = cfg.dir.join(".first-app");
-    if cfg.personal.as_ref().is_some_and(|t| !t.is_vault() && t.id()==p.app.id)
-        && std::fs::read_to_string(&first).ok().as_deref()==Some(p.app.id.as_str())
+    if cfg
+        .personal
+        .as_ref()
+        .is_some_and(|t| !t.is_vault() && t.id() == p.app.id)
+        && std::fs::read_to_string(&first).ok().as_deref() == Some(p.app.id.as_str())
         && p.started.elapsed() < Duration::from_secs(20)
     {
-        if !ready_for_quick_launch(vm) { return Ok(false); }
-        if !vm_apps_mode(vm) {set_mode_inner(vm,true,m.mtm(),false);}
+        if !ready_for_quick_launch(vm) {
+            return Ok(false);
+        }
+        if !vm_apps_mode(vm) {
+            set_mode_inner(vm, true, m.mtm(), false);
+        }
         let command = personal::launch_command(vm, &p.app.id, &p.app.command);
         let result = super::super::launch(vm, &command);
-        if !result.starts_with("launched") { return Err(result); }
+        if !result.starts_with("launched") {
+            return Err(result);
+        }
         let _ = std::fs::remove_file(first);
         status_panel::expect_window(vm, &p.app.title);
         p.sent = Some(Instant::now());
         return Ok(false);
     }
-    let quick = debian::App::parse(&p.app.id).filter(|a| a.command().is_some() && cfg.distro == "debian");
+    let quick =
+        debian::App::parse(&p.app.id).filter(|a| a.command().is_some() && cfg.distro == "debian");
     if ready_for_quick_launch(vm) || (quick.is_none() && connected(vm)) {
         // After resume or switching modes KWin first replays already-open windows.
         if p.ready.is_none() {
@@ -255,7 +315,9 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
             p.ready = Some(Instant::now());
             return Ok(false);
         }
-        if p.ready.is_some_and(|t| t.elapsed() < Duration::from_millis(750)) {
+        if p.ready
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(750))
+        {
             return Ok(false);
         }
     } else if quick.is_none() {
@@ -265,7 +327,9 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
     let installed = current.is_some() && ready_for_quick_launch(vm);
     // Known desktop entries launch directly over vsock. Installing a new app and
     // unlocking Chrome's per-VM keyring still go through the normal provisioner.
-    if let Some(app) = quick.filter(|a| !installed || matches!(a, debian::App::Chrome | debian::App::Craterline)) {
+    if let Some(app) =
+        quick.filter(|a| !installed || matches!(a, debian::App::Chrome | debian::App::Craterline))
+    {
         if m.quick_launch_vm().is_some_and(|v| v != *vm) {
             p.started = Instant::now();
             return Ok(false);
@@ -276,7 +340,10 @@ fn advance(m: &Manager, p: &mut Pending) -> Result<bool, String> {
             }
             if matches!(app, debian::App::Firefox | debian::App::Dolphin) {
                 // A running, already provisioned desktop can be usable without SSH.
-                let reply = super::super::launch(vm, &personal::launch_command(vm, &p.app.id, &p.app.command));
+                let reply = super::super::launch(
+                    vm,
+                    &personal::launch_command(vm, &p.app.id, &p.app.command),
+                );
                 if !reply.starts_with("launched") {
                     return Err(reply);
                 }
@@ -339,23 +406,25 @@ fn idle_due(
         state.insert(vm.into(), None);
         return false;
     }
-    let Some(when) = state.get_mut(vm) else { return false };
+    let Some(when) = state.get_mut(vm) else {
+        return false;
+    };
     let start = when.get_or_insert(now);
     now.duration_since(*start) >= Duration::from_secs(600)
 }
 
 pub(crate) fn tick(m: &Manager) {
     let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-    for (key, mut p) in pending {
-        match advance(m, &mut p) {
-            Ok(true) => (),
-            Ok(false) => PENDING.with(|q| {
-                q.borrow_mut().insert(key, p);
-            }),
-            Err(e) => error("Could not open Mac app", &e),
-        }
+    for (key, p) in pending {
+        drive(m, key, p);
     }
-    let vms = m.ivars().running.borrow().keys().cloned().collect::<Vec<_>>();
+    let vms = m
+        .ivars()
+        .running
+        .borrow()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
     IDLE.with(|i| i.borrow_mut().retain(|vm, _| vms.contains(vm)));
     for vm in vms {
         let enable = idle_path(&vm).exists()
@@ -363,7 +432,15 @@ pub(crate) fn tick(m: &Manager) {
             && connected(&vm)
             && m.quick_launch_vm().as_ref() != Some(&vm)
             && !PENDING.with(|p| p.borrow().values().any(|p| p.vm == vm));
-        if IDLE.with(|i| idle_due(&mut i.borrow_mut(), &vm, enable, window_count(&vm), Instant::now())) {
+        if IDLE.with(|i| {
+            idle_due(
+                &mut i.borrow_mut(),
+                &vm,
+                enable,
+                window_count(&vm),
+                Instant::now(),
+            )
+        }) {
             let w = m.ivars().running.borrow().get(&vm).cloned();
             if let Some(w) = w.filter(|w| w.suspend_blocker().is_none()) {
                 IDLE.with(|i| i.borrow_mut().remove(&vm));
@@ -381,23 +458,28 @@ pub(crate) fn control(m: &Manager, line: &str) -> Option<String> {
     }
     let vm = parts.next().unwrap_or("");
     if cmd == "mac-open" {
-        return Some(open(m, vm).map(|()| "ok\n".into()).unwrap_or_else(|e| format!("{e}\n")));
+        return Some(
+            open(m, vm)
+                .map(|()| "ok\n".into())
+                .unwrap_or_else(|e| format!("{e}\n")),
+        );
     }
     if !list_vms().iter().any(|v| v == vm) {
         return Some("Unknown personal VM\n".into());
     }
     let id = parts.next().unwrap_or("");
     Some(match cmd {
-        "mac-options" => options(vm).into_iter()
+        "mac-options" => options(vm)
+            .into_iter()
             .map(|app| format!("{}\t{}\n", app.id, app.title))
             .collect(),
         "mac-apps" => clients(vm)
             .iter()
             .map(|c| format!("{}\t{}\t{}\n", c.app, c.pid, c.vm))
             .collect(),
-        "mac-idle" if matches!(id, "on" | "off") => {
-            set_idle(vm, id == "on").map(|()| "ok\n".into()).unwrap_or_else(|e| e)
-        }
+        "mac-idle" if matches!(id, "on" | "off") => set_idle(vm, id == "on")
+            .map(|()| "ok\n".into())
+            .unwrap_or_else(|e| e),
         "mac-save" => {
             let Some(app) = options(vm).into_iter().find(|a| a.id == id) else {
                 return Some("error: choose an app from mac-options\n".into());
@@ -415,7 +497,16 @@ pub(crate) fn control(m: &Manager, line: &str) -> Option<String> {
         }
         "mac-action" => {
             let op = match parts.next()? {
-                "show" => return Some(if front(vm, Some(id)) { "ok\n" } else { "Not running\n" }.into()),
+                "show" => {
+                    return Some(
+                        if front(vm, Some(id)) {
+                            "ok\n"
+                        } else {
+                            "Not running\n"
+                        }
+                        .into(),
+                    );
+                }
                 key @ ("h" | "n" | "q" | "w" | "m") => Request::Shortcut(key.into()),
                 _ => return None,
             };
@@ -449,7 +540,13 @@ mod tests {
             (2300, true, 0, false),
         ] {
             assert_eq!(
-                idle_due(&mut clock, "test", enabled, windows, start + Duration::from_secs(sec)),
+                idle_due(
+                    &mut clock,
+                    "test",
+                    enabled,
+                    windows,
+                    start + Duration::from_secs(sec)
+                ),
                 expected
             );
         }

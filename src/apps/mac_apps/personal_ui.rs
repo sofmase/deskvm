@@ -65,13 +65,13 @@ fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
     alert.window().setInitialFirstResponder(Some(&label));
     alert.addButtonWithTitle(&ns("Create & Open"));
     alert.addButtonWithTitle(&ns("Cancel"));
-    while alert.runModal()==1000 {
-        let value=host.stringValue().to_string();
-        let site=browser_site(&value);
-        let t=personal::Template::browser(label.stringValue().to_string().trim(),site);
-        match t.validate(){
-            Ok(())=>return Some(t),
-            Err(e)=>alert.setInformativeText(&ns(&e)),
+    while alert.runModal() == 1000 {
+        let value = host.stringValue().to_string();
+        let site = browser_site(&value);
+        let t = personal::Template::browser(label.stringValue().to_string().trim(), site);
+        match t.validate() {
+            Ok(()) => return Some(t),
+            Err(e) => alert.setInformativeText(&ns(&e)),
         }
     }
     None
@@ -79,10 +79,12 @@ fn make_browser(mtm: MainThreadMarker) -> Option<personal::Template> {
 
 // Accept a pasted HTTPS origin, without silently dropping a path, port or login.
 // All values still go through Template::validate, including an empty URL.
-fn browser_site(value:&str)->Option<&str> {
-    let s=value.trim();
-    if s.is_empty(){return None;}
-    let host=s.strip_prefix("https://").unwrap_or(s);
+fn browser_site(value: &str) -> Option<&str> {
+    let s = value.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let host = s.strip_prefix("https://").unwrap_or(s);
     Some(host.strip_suffix('/').unwrap_or(host))
 }
 
@@ -91,10 +93,22 @@ mod input_tests {
     use super::*;
     #[test]
     fn pasted_start_site_must_be_an_origin() {
-        assert_eq!(browser_site("  https://example.org/ "),Some("example.org"));
-        assert_eq!(browser_site("  "),None);
-        for text in ["https://","https://example.org/path","http://example.org","user@example.org","example.org:443","example.org/?q=a"] {
-            assert!(personal::Template::browser("Browser",browser_site(text)).validate().is_err(),"{text}");
+        assert_eq!(browser_site("  https://example.org/ "), Some("example.org"));
+        assert_eq!(browser_site("  "), None);
+        for text in [
+            "https://",
+            "https://example.org/path",
+            "http://example.org",
+            "user@example.org",
+            "example.org:443",
+            "example.org/?q=a",
+        ] {
+            assert!(
+                personal::Template::browser("Browser", browser_site(text))
+                    .validate()
+                    .is_err(),
+                "{text}"
+            );
         }
     }
 }
@@ -208,6 +222,12 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
     start_personal(t, mtm)
 }
 pub(crate) fn start_personal(t: personal::Template, mtm: MainThreadMarker) {
+    create_personal(t, mtm, false);
+}
+pub(crate) fn prepare_personal(t: personal::Template, mtm: MainThreadMarker) {
+    create_personal(t, mtm, true);
+}
+fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool) {
     if creating()
         || MANAGER.with(|m| {
             m.get()
@@ -247,10 +267,14 @@ pub(crate) fn start_personal(t: personal::Template, mtm: MainThreadMarker) {
                     if !open {
                         return Ok(());
                     }
+                    if warm {
+                        m.warm_workspace(&vm, &personal::instance(&vm)?)?;
+                        return Ok(());
+                    }
                     let link = bundle::saved(&vm, t.id()).ok_or("Missing personal shortcut")?;
                     launch::open(m, &link.key)
                 })?;
-                if open {
+                if open && !warm {
                     let _ = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
                 }
                 Ok(())

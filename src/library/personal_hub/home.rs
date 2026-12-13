@@ -446,10 +446,20 @@ impl Manager {
         if let Some((alias, share)) = t.binding() {
             body.push_str(&format!("\nService check · {share} via {alias}"));
         }
-        if confirm(self, "Start a new instance?", &body, &["Create & Open"]).is_some() {
+        body.push_str("\n\nPrepare starts Linux with networking. It uses memory until stopped. Open the app when you need it.");
+        if let Some(choice) = confirm(
+            self,
+            "Start a new instance?",
+            &body,
+            &["Create & Open", "Prepare in background"],
+        ) {
             let checked = workspaces::resolve(pin)?;
             self.select_filter(Filter::All);
-            mac_apps::start_personal(checked, self.mtm());
+            if choice == 1 {
+                mac_apps::prepare_personal(checked, self.mtm());
+            } else {
+                mac_apps::start_personal(checked, self.mtm());
+            }
         }
         Ok(())
     }
@@ -530,7 +540,15 @@ impl Screen<'_> {
             button.setIdentifier(Some(&ns(&format!("{}/{}", i.id, i.run))));
             button.setToolTip(Some(&ns(&i.name)));
         } else if personal::instance(&i.id).ok().as_ref() == Some(&i.run) {
-            self.text(432., y + 21., 105., state, 13., false, true);
+            self.text(
+                432.,
+                y + 21.,
+                105.,
+                if i.app_ready { "Ready" } else { state },
+                13.,
+                false,
+                true,
+            );
             self.button(541., y + 16., 111., "Details", Action::Setup(i.id.clone()));
             self.buttons.last().unwrap().0.setBordered(false);
             self.button(660., y + 16., 131., "Open", Action::Open(i.id.clone()));

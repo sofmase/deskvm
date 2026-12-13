@@ -25,6 +25,8 @@ A profile describes the task. Access policy decides who may do what. Sharing a p
 
 [Download for Apple silicon](https://github.com/sofmase/deskvm/releases) · [User guide](docs/GUIDE.md) · [Agent skill](skills/deskvm/SKILL.md)
 
+For faster opening, [prepare one instance in the background](docs/PREPARED-APPS.md#get-ready-before-you-need-the-window). Its VM runs until stopped. Advanced storage details show which workspaces share a clean base and how much space is private.
+
 ## When the agent needs you
 
 > Total November’s invoices. Let me choose the account.

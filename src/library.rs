@@ -96,6 +96,8 @@ pub(crate) struct ManagerIvars {
     empty: OnceCell<Retained<FlippedView>>,
     rows: RefCell<Vec<Row>>,
     names: RefCell<Vec<String>>,
+    full_index: RefCell<Vec<(String,bool)>>,
+    reveal_apps: Cell<bool>,
     selected: RefCell<Option<String>>,
     tab: Cell<usize>,
     pane: RefCell<Pane>,
@@ -207,6 +209,26 @@ define_class!(
         fn personal_hub_action(&self, sender: &NSButton) {
             self.act_personal(sender);
         }
+        #[unsafe(method(revealApps:))]
+        fn toggle_apps(&self, sender:&NSButton) {
+            if !self.ivars().workspace_switcher.borrow().as_ref().is_some_and(|s|!s.personal.isHidden()&&sender.isDescendantOf(&s.personal)){return;}
+            let flag=&self.ivars().reveal_apps;
+            flag.set(!flag.get());
+            self.rebuild();
+        }
+        #[unsafe(method(vmOrigins:))]
+        fn origins(&self, sender:&NSButton) {
+            let Some(name)=self.sel() else{return};
+            if sender.identifier().map(|s|s.to_string()).as_ref()!=Some(&name) || !sender.isDescendantOf(self.ivars().pane_view.get().unwrap()) {return;}
+            let rows=crate::workspace_storage::inventory();
+            let Some(row)=rows.iter().find(|r|r.vm==name) else{return};
+            let a=NSAlert::new(self.mtm());
+            a.setMessageText(&ns("Disk origin and related VMs"));
+            a.setAccessoryView(Some(&self.pairing_text(&row.describe(&rows),245.)));
+            a.addButtonWithTitle(&ns("Done"));
+            a.runModal();
+        }
+
         #[unsafe(method(selectRow:))]
         fn select_row(&self, sender: &NSButton) {
             if self.ivars().sidebar.get().unwrap().isHidden() { return; }
@@ -899,6 +921,8 @@ impl Manager {
             empty: OnceCell::new(),
             rows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
+            full_index: RefCell::new(Vec::new()),
+            reveal_apps: Cell::new(false),
             selected: RefCell::new(None),
             tab: Cell::new(0),
             pane: RefCell::new(Pane::default()),
@@ -1107,11 +1131,11 @@ impl Manager {
         // Shown instead of the detail when there are no VMs.
         let empty = flipped(mtm, rect(SIDEBAR_W + 1.0, 0.0, dw, h));
         empty.setAutoresizingMask(fill);
-        let e1 = label("No virtual machines yet", 22.0, true, false, mtm);
+        let e1 = label("Virtual machines", 22.0, true, false, mtm);
         e1.setFrame(rect(40.0, 200.0, dw - 80.0, 30.0));
         empty.addSubview(&e1);
         let e2 = NSTextField::wrappingLabelWithString(
-            &ns("Create one with “New VM”. deskvm downloads Ubuntu 24.04, installs a desktop (about 10 minutes) and signs you in."),
+            &ns("Create a general-purpose VM here. Dedicated browsers and terminals are grouped under Workspace VMs in the sidebar."),
             mtm,
         );
         e2.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -1147,7 +1171,7 @@ impl Manager {
 
     // ------------------------------------------------------------------ sidebar
 
-    fn all_names() -> Vec<String> {
+    fn all_names() -> Vec<(String,bool)> {
         let mut names = list_vms();
         for n in PREPARING.lock().unwrap().keys() {
             if !names.contains(n) {
@@ -1155,13 +1179,23 @@ impl Manager {
             }
         }
         names.sort();
-        names
+        names.into_iter().map(|n|{
+            let grouped=vm_path(&n).join(".personal-v1").is_file()
+                && crate::personal::get(&n).is_ok_and(|t|!t.is_vault());
+            (n,grouped)
+        }).collect()
     }
 
     /// Rebuild the sidebar rows (when the set of VMs changes).
     pub(crate) fn rebuild(&self) {
         let mtm = self.mtm();
-        let names = Self::all_names();
+        let index=Self::all_names();
+        let grouped=index.iter().filter(|(_,group)| *group).count();
+        let expanded=self.ivars().reveal_apps.get();
+        let mut names=index.iter().filter(|(_,g)|!*g).map(|(n,_)|n.clone()).collect::<Vec<_>>();
+        let ordinary=names.len();
+        if expanded {names.extend(index.iter().filter(|(_,g)|*g).map(|(n,_)|n.clone()));}
+        *self.ivars().full_index.borrow_mut()=index;
         let sidebar = self.ivars().sidebar.get().unwrap();
         let mut previous_switcher = self.ivars().workspace_switcher.borrow_mut().take();
         let focused_shortcut = self.window().firstResponder().and_then(|r| r.downcast::<NSButton>().ok())
@@ -1224,7 +1258,17 @@ impl Manager {
         list_scroll.setHasVerticalScroller(true);
         list_scroll.setAutohidesScrollers(true);
         list_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
-        let list=flipped(mtm,rect(0.0,0.0,SIDEBAR_W-14.0,(names.len() as f64*ROW_H).max(1.0)));
+        let extra=if grouped>0 {40.}else{0.};
+        let list=flipped(mtm,rect(0.0,0.0,SIDEBAR_W-14.0,(names.len() as f64*ROW_H+extra).max(1.0)));
+        if grouped>0 {
+            let title=format!("{}  Workspace VMs ({grouped})",if expanded {"▾"}else{"▸"});
+            let button=make_button(&title,sel!(revealApps:),self,mtm);
+            button.setIdentifier(Some(&ns("workspace-vms")));
+            button.setFrame(rect(16.,ordinary as f64*ROW_H+2.,SIDEBAR_W-36.,30.));
+            button.setBordered(false);
+            button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+            list.addSubview(&button);
+        }
         list_scroll.setDocumentView(Some(&list));
         sidebar.addSubview(&list_scroll);
         let switcher = match previous_switcher.take() {
@@ -1239,7 +1283,7 @@ impl Manager {
         *self.ivars().workspace_switcher.borrow_mut() = Some(switcher);
         let mut rows = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let y = 0.0 + i as f64 * ROW_H;
+            let y = i as f64 * ROW_H + if i>=ordinary {extra} else {0.};
             let bg = NSBox::initWithFrame(NSBox::alloc(mtm), rect(8.0, y, SIDEBAR_W - 28.0, ROW_H - 4.0));
             bg.setBoxType(NSBoxType::Custom);
             bg.setTitlePosition(NSTitlePosition::NoTitle);
@@ -1250,7 +1294,10 @@ impl Manager {
             let dot = label("●", 12.0, false, false, mtm);
             dot.setFrame(rect(18.0, y + 9.0, 14.0, 16.0));
             list.addSubview(&dot);
-            let t = label(name, 13.0, true, false, mtm);
+            let friendly=if i>=ordinary {
+                crate::personal::get(name).ok().map(|t|apps::mac_apps::personal_label(name,&t))
+            }else{None};
+            let t = label(friendly.as_deref().unwrap_or(name), 13.0, true, false, mtm);
             t.setFrame(rect(36.0, y + 8.0, SIDEBAR_W - 56.0, 18.0));
             list.addSubview(&t);
             let sub = label("", 11.0, false, true, mtm);
@@ -1260,6 +1307,7 @@ impl Manager {
             let hit = make_button(name, sel!(selectRow:), self, mtm);
             hit.setTransparent(true);
             hit.setIdentifier(Some(&ns(name)));
+            hit.setToolTip(Some(&ns(name)));
             hit.setFrame(rect(8.0, y, SIDEBAR_W - 28.0, ROW_H - 4.0));
             list.addSubview(&hit);
             rows.push(Row { bg, dot, sub });
@@ -1292,7 +1340,32 @@ impl Manager {
         personal_hub::home::leave();
         self.leave_workspace_page();
         self.window().setTitle(&ns("DeskVM"));
+        if let Some(n)=&name && !self.ivars().names.borrow().contains(n) &&
+           crate::personal::get(n).is_ok_and(|t|!t.is_vault()) {
+            self.ivars().reveal_apps.set(true);
+            self.rebuild();
+        }
         self.update_personal_selection(name);
+    }
+
+    fn open_vm_storage(&self,vm:&str){
+        self.ivars().tab.set(2);
+        self.ivars().tabs.get().unwrap().setSelectedSegment(2);
+        self.show_vm(vm);
+        self.build_pane();
+    }
+
+    pub(crate) fn warm_workspace(&self,vm:&str,id:&str)->Result<String,String>{
+        if !valid_name(vm) || self.is_quitting() || crate::personal::instance(vm)?!=id ||
+            crate::personal::get(vm)?.is_vault(){
+            return Err("Choose a current browser or terminal instance.".into());
+        }
+        if self.is_up(vm){
+            return Ok(if apps::ready_for_quick_launch(vm)&&!ops::guest_screen_locked(vm){"ready"}else{"running"}.into());
+        }
+        if crate::suspend_file_exists(vm) {return Err("Open this suspended instance to resume its existing session.".into());}
+        let result=self.start_vm_with_desktop(vm,false);
+        if result=="starting" { Ok(result) } else { Err(result) }
     }
 
     fn update_personal_selection(&self, name: Option<String>) {
@@ -1835,6 +1908,21 @@ impl Manager {
         p.labels.insert("disk", c);
         p.labels.insert("host", f.text("Space on your Mac", ""));
         p.labels.insert("free", f.text("Free on your Mac", ""));
+        if !cfg.personal.as_ref().is_some_and(|t|t.is_vault()) {
+            let rows=crate::workspace_storage::inventory();
+            if let Some(row)=rows.iter().find(|m|m.vm==cfg.name) {
+                f.section("Disk origin");
+                let from=row.parent_vm.as_ref().map(|p|format!("VM · {p}")).unwrap_or_else(||row.origin.title());
+                f.text("Created from",&from);
+                if let Some(name)=&row.workspace {f.text("Workspace",name);}
+                let button=make_button("Related VMs…",sel!(vmOrigins:),self,f.mtm);
+                button.setIdentifier(Some(&ns(&cfg.name)));
+                button.setFrame(rect(Form::X+LABEL_W,f.y-3.,159.,28.));
+                f.view.addSubview(&button);
+                f.y+=33.;
+                f.note("Private bytes belong to this disk alone. Allocated space includes shared blocks. Do not add it across VMs.");
+            }
+        }
         f.section("Grow the disk");
         f.key("New size");
         let field = NSTextField::textFieldWithString(&ns(&(cfg.disk_gib + 20).to_string()), f.mtm);
@@ -1849,7 +1937,7 @@ impl Manager {
         p.fields.insert("grow", field);
         f.y += 36.0;
         f.note(
-            "Disks only grow. The file on your Mac is sparse, so it takes only the space the VM really uses. \
+            "Disks only grow. New writes can use more space on your Mac. \
              The VM grows its partition and filesystem by itself when it starts. If it is running, deskvm shuts it \
              down, grows the disk and starts it again.",
         );
@@ -2537,7 +2625,7 @@ impl Manager {
                         }
                     }
                 }
-                set("host", &format!("{} for the disk (sparse; up to {} GB)", gib(cfg.disk_used()), cfg.disk_gib));
+                set("host",&crate::workspace_storage::disk_label(&cfg.dir));
                 if !cfg.overlay.is_empty() {
                     let t = match if up { ops::net_status(&cfg.name) } else { None } {
                         _ if cfg.overlay_paused => "turned off (Network tab)".to_string(),
@@ -2570,7 +2658,7 @@ impl Manager {
                         set("disk", if up { "waiting for the VM…" } else { "start the VM to see this" });
                     }
                 }
-                set("host", &format!("{} (snapshots share most of it)", gib(cfg.disk_used())));
+                set("host",&crate::workspace_storage::disk_label(&cfg.dir));
                 set("free", &gib(ops::host_free_bytes()));
             }
             3 => {
@@ -2668,6 +2756,7 @@ impl Manager {
         personal_hub::home::leave();
         self.leave_workspace_page();
         self.window().setTitle(&ns("DeskVM"));
+        if crate::personal::get(name).is_ok_and(|t|!t.is_vault()) {self.ivars().reveal_apps.set(true);}
         *self.ivars().selected.borrow_mut() = Some(name.to_string());
         self.rebuild();
         self.show_library();
@@ -3222,7 +3311,7 @@ impl Manager {
                 if nav.title().to_string()!=title {nav.setTitle(&ns(&title));}
             }
         }
-        if Self::all_names() != *self.ivars().names.borrow() {
+        if Self::all_names() != *self.ivars().full_index.borrow() {
             self.rebuild();
         } else {
             self.refresh_sidebar();
@@ -3523,6 +3612,11 @@ impl Manager {
                 "ok\n".into()
             }
             "workspace-list" => workspaces::inventory(self),
+            "workspace-warm" => {
+                let id=parts.next().unwrap_or("");
+                if parts.next().is_some(){return "Invalid workspace identity.".into();}
+                self.warm_workspace(&name,id).unwrap_or_else(|e|format!("error: {e}"))
+            },
             "personal-hub" => { self.show_personal_hub(); "Opened Workspaces\n".into() }
             "status" => self.vm_state(&name) + "\n",
             "hardware" | "ports" | "logs" => match machine_tools::library_request(line) {

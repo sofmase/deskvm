@@ -31,6 +31,10 @@ pub(super) struct Instance {
     pub status: String,
     pub running: bool,
     pub attention: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
+    #[serde(default)]
+    pub app_ready: bool,
 }
 
 impl Workspace {
@@ -114,6 +118,10 @@ impl Snapshot {
                     name: crate::apps::mac_apps::personal_label(&vm, &t),
                     running: manager
                         .is_some_and(|m| m.vz_state(&vm) == VZVirtualMachineState::Running),
+                    app_ready: manager.is_some()
+                        && apps::ready_for_quick_launch(&vm)
+                        && !ops::guest_screen_locked(&vm),
+                    forked_from: None,
                     id: vm,
                     run,
                     status,
@@ -166,6 +174,8 @@ impl Snapshot {
                                 attention: workspace_group(&item) == 0,
                                 running: item.phase == "ready",
                                 status: workspace_state(&item).into(),
+                                forked_from: item.parent,
+                                app_ready: false,
                                 id: item.session,
                                 run: item.run,
                             }),
@@ -211,22 +221,39 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
             .map_err(|_| "Update the running app to read its workspace list.".to_owned()),
         None => Ok(Snapshot::read(None)),
     };
-    let value = match parts.as_slice() {
-        ["list"] => serde_json::json!(snapshot()?),
-        ["show", pin] => serde_json::json!(
-            snapshot()?
-                .workspaces
-                .into_iter()
-                .find(|w| w.id == *pin)
-                .ok_or("Workspace not found.")?
-        ),
-        ["new", name, pin] => {
-            let t = resolve(pin)?;
-            personal::provision(name, &t)?;
-            serde_json::json!({"workspace":pin,"instance":name,"run":personal::instance(name)?})
-        }
-        _ => return Err("Usage: deskvm workspaces list | show ID | new NAME ID".into()),
-    };
+    let value =
+        match parts.as_slice() {
+            ["list"] => serde_json::json!(snapshot()?),
+            ["storage"] => crate::workspace_storage::query(None)?,
+            ["storage", name] if crate::valid_name(name) => {
+                crate::workspace_storage::query(Some(name))?
+            }
+            ["warm", name] if crate::valid_name(name) => {
+                let identity = personal::instance(name)?;
+                let reply = crate::send(&format!("workspace-warm {name} {identity}"))
+                    .ok_or("Open DeskVM first.")?;
+                if !matches!(reply.trim(), "starting" | "ready" | "running") {
+                    return Err(reply.trim().to_owned());
+                }
+                serde_json::json!({"instance":name,"state":reply.trim()})
+            }
+            ["show", pin] => serde_json::json!(
+                snapshot()?
+                    .workspaces
+                    .into_iter()
+                    .find(|w| w.id == *pin)
+                    .ok_or("Workspace not found.")?
+            ),
+            ["new", name, pin] => {
+                let t = resolve(pin)?;
+                personal::provision(name, &t)?;
+                serde_json::json!({"workspace":pin,"instance":name,"run":personal::instance(name)?})
+            }
+            _ => return Err(
+                "Usage: deskvm workspaces list | show ID | new NAME ID | storage [VM] | warm VM"
+                    .into(),
+            ),
+        };
     Ok(value.to_string())
 }
 

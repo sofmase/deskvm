@@ -8,6 +8,8 @@ Choose **Browser**. Name it for the work you do there. Optionally enter a site s
 
 The browser keeps its own cookies and downloads on a separate VM disk. Your website determines the account's privileges. Closing a window can leave you signed in. Sign out at the site to end that session. [How personal workspaces work](PERSONAL-WORKSPACES.md)
 
+For a faster next open, choose **Details → Prepare in background**. Wait for **Ready**. Stop the instance when you are done to release memory and turn off its network.
+
 ## I want a terminal I can come back to
 
 Choose **Terminal** and name it. **Open** resumes the existing instance. **Details → New instance…** starts another from the same settings, on a clean disk. With several copies choose **Instances**. To share a configuration, choose **Details → Reuse & updates…**.

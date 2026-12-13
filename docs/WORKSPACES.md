@@ -27,6 +27,8 @@ deskvm workspaces show REVIEWED_SHA256
 
 The same owner calls are available with `deskvm api`. A workspace can have zero instances. Removing a saved profile leaves existing instances intact. Matching app settings on disk can still supply an exact definition. The private vault VM stays out of this catalog. With the app closed, `live=false` means only local personal definitions and disks are listed. `unavailable=true` warns of a partial result. The owner inventory includes names and opaque identities, so keep it off public logs. Agents cannot enumerate it.
 
+Use **Details → Prepare in background** to start a Browser or Terminal before opening its window. The VM stays on and uses its normal network. **VM storage** shows [disk space and related instances](PREPARED-APPS.md#trace-a-disk).
+
 ## Let the agent set up a workspace
 
 Ask “Build the export feature in a reusable workspace. Let me choose the two repositories.” The agent calls `acquire_workspace`. A source such as `development` needs Mac review. An empty offline workspace can start immediately.
