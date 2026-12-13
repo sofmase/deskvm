@@ -1496,6 +1496,19 @@ pub(crate) fn activity_snapshot(history: bool) -> Result<(Vec<Session>, Vec<disp
         .unwrap();
     Ok((b.db.library_activity(history)?, b.db.calls()?))
 }
+/// Reconstruct the effective setup only. Never read a client key or follow a
+/// user-supplied path. The project-scoped MCP interface uses visible_limits.
+pub(crate) fn definition(pin: &str) -> Result<(String, super::WorkspacePolicy, Option<String>)> {
+    let db = Journal::read_clients(&root())?;
+    for row in db.clients()? {
+        let (Some(client), Some(project))=(row["client"].as_str(),row["project"].as_str()) else {continue};
+        if row["revoked"]==false && workspace_id(client,project,None)==pin {
+            return Ok((project.into(),db.client_policy(client)?,row["baseline"].as_str().map(String::from)));
+        }
+    }
+    Err("Select a current workspace or saved template.".into())
+}
+
 pub(crate) fn connections() -> Result<Vec<Value>> {
     let b = SERVICE
         .get()

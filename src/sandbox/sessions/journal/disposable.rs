@@ -84,6 +84,7 @@ impl<'a> Recording<'a> {
             // A disposable command always starts empty and offline. Keep resource, time and write limits.
             policy.browser = false;
             policy.outbound = None;
+            policy.vault_provider = None;
             policy.template = None;
             Some(id)
         } else {

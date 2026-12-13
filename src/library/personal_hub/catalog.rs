@@ -49,8 +49,9 @@ impl Screen<'_> {
         self.line(256.);
         self.task(256., "folder.badge.person.crop",&NSColor::systemPurpleColor(),"Agent",
             "Choose a project and decide what the agent can use.",Action::NewAgent);
-        self.button(19.,358.,193.,"Import setup…",Action::Import);
-        self.button(220.,358.,132.,"More…",Action::Extras);
+        self.button(19.,358.,183.,"Import setup…",Action::Import);
+        self.button(210.,358.,156.,"Manifest…",Action::Manifest(None));
+        self.button(370.,358.,105.,"More…",Action::Extras);
         self.button(567.,358.,242.,"Install agent plugin…",Action::Plugin);
     }
 }
@@ -254,6 +255,7 @@ impl Manager {
         );
         s.section = 1;
         s.button(658., 13., 149., "Saved setups", Action::Catalog(0));
+        if t.current_image(){s.button(520.,13.,135.,"Manifest…",Action::Definition(pin.into()));}
         s.line(80.);
         let g = t.guidance.as_ref();
         let target = if let Some((a, n)) = t.binding() {

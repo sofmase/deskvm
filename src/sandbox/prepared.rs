@@ -215,7 +215,7 @@ fn iso(dir: &Path) -> Result<(), String> {
 pub(super) fn launch_seed(
     dir: &Path,
     baseline: Option<&str>,
-    read_only: bool,
+    policy: &WorkspacePolicy,
     recipe: &str,
 ) -> Result<(), String> {
     let seed = dir.join("seed");
@@ -225,7 +225,7 @@ pub(super) fn launch_seed(
             .map_err(|e| e.to_string())?;
     }
     let data =
-        serde_json::json!({"schema":1,"recipe":recipe,"read_only":read_only,"baseline":baseline});
+        serde_json::json!({"schema":1,"recipe":recipe,"read_only":policy.read_only,"env":policy.env,"baseline":baseline});
     fs::write(
         seed.join("launch.json"),
         serde_json::to_vec(&data).map_err(|e| e.to_string())?,

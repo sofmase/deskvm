@@ -1,5 +1,7 @@
 # Use DeskVM from an agent harness
 
+Agents can draft [workspace manifests](WORKSPACE-MANIFEST.md) and values in chat. Only the owner reviews them and grants a connection. Never put vault values or connection keys in the draft.
+
 **Use the installed plugin with a saved workspace.** The Mac owner chooses **Use in chat…**, adds the task and confirms the instance. Only an owner-enrolled definition may request its configured HTTPS access. For a fresh setup the agent can supply a name and optional guidance. [Commands and boundaries](WORKSPACES.md)
 
 Choose the [starter experience](AGENT-START.md) for an offline task. For a paired project, read its [workspace profile](WORKSPACE-TEMPLATES.md) before acquisition if available. A [personal profile](WORKSPACE-PROFILES.md) is managed locally by the owner. The MCP connection cannot open an admin browser or approve a credential request.

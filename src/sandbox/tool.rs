@@ -146,7 +146,7 @@ fn path(s: &str) -> bool {
         })
 }
 
-fn direct_key(key: &str) -> bool {
+pub(super) fn direct_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     (1..=80).contains(&key.len())
         && key.as_bytes()[0].is_ascii_alphabetic()

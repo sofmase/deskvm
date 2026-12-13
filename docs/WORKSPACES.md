@@ -1,5 +1,7 @@
 # One workspace, separate instances
 
+For a reusable setup with instance values, open **New Workspace → Manifest…**. [Compare the overview, JSON and resolved permissions](WORKSPACE-MANIFEST.md).
+
 A workspace defines what opens, which files it starts with and how it can use a service. An instance is one working copy. A browser instance can last for months. A development instance might last for one build.
 
 | Task | Start | Finish |

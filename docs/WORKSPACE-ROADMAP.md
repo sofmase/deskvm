@@ -10,6 +10,8 @@
 
 **Current delivery**
 
+**Workspace setup as code.** [Manifest and values](WORKSPACE-MANIFEST.md) use one local review path for app settings, public command variables, external vault references, egress and project limits. Distribution, organization-wide approvals and revocation across Macs remain separate work.
+
 **Clean starts.** [Prepared app disks](PREPARED-APPS.md) separate the one-time setup from each new VM. Track time to create and time to a usable window independently.
 
 **One workspace list.** Open a browser, a terminal or a project from Workspaces. The list combines dedicated apps and agent runs. It keeps personal sign-ins, project permissions and approvals separate. Choose **Settings → Activity** for run history or **Settings → Agent connections** to review access. See [the Mac guide](GUIDE.md).

@@ -1,5 +1,7 @@
 # Connect a vault to a development run
 
+A [workspace manifest](WORKSPACE-MANIFEST.md) can pin a single provider in `project.ceiling.vault_provider`. With `keeper` or `bitwarden` set, the chooser and runtime require that provider. Sample data is available only when the provider is unpinned.
+
 On one trusted Mac, let an agent run a normal command with an environment variable or temporary configuration file. The owner chooses the records in a separate vault VM. A local Direct or Brokered profile needs neither a customer gateway nor a separately installed proxy. A paired standard workspace and a dedicated vault VM are required. Use synthetic data for evaluation.
 
 ## First run

@@ -8,6 +8,7 @@ mod catalog;
 pub(super) mod home;
 use home::{Filter, Snapshot};
 mod forms;
+mod manifest;
 mod vault_ui;
 use forms::*;
 use personal::vault;
@@ -33,6 +34,8 @@ enum Action {
     Terminal,
     Check,
     Import,
+    Manifest(Option<String>),
+    Definition(String),
     Filter(Filter),
     Run(String, String),
     History,
@@ -72,6 +75,7 @@ impl Action {
             | Self::Reuse(v)
             | Self::Technical(v)
             | Self::Storage(v)
+            | Self::Manifest(Some(v))
             | Self::Warm(v)
             | Self::Setup(v)
             | Self::AddToCatalog(v)
@@ -318,7 +322,15 @@ impl Manager {
             Action::Technical(vm.into()),
         );
         s.button(474., 471., 154., "VM storage…", Action::Storage(vm.into()));
-        if !t.current_image() {
+        if t.current_image() {
+            s.button(
+                641.,
+                471.,
+                167.,
+                "Manifest…",
+                Action::Manifest(Some(vm.into())),
+            );
+        } else {
             s.text(639., 475., 162., "Older base image", 12., true, false);
         }
         s.commit(None);
@@ -417,11 +429,9 @@ impl Manager {
                     self.select_filter(Filter::All);
                 }
             }
-            Action::Import => {
-                if let Some(t) = mac_apps::choose_template(mtm) {
-                    self.offer_profile(t)?;
-                }
-            }
+            Action::Definition(id) => self.definition_view(&id)?,
+            Action::Manifest(vm) => self.configure_manifest(vm.as_deref())?,
+            Action::Import => self.import_setup()?,
             Action::New => self.new_workspace(),
             Action::Instances(id, page) => self.instances(&id, page),
             Action::Fresh(pin) => self.fresh(&pin)?,

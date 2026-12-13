@@ -1,5 +1,7 @@
 # DeskVM interface checklist
 
+The [manifest](WORKSPACE-MANIFEST.md) is the common input for a draft and explicit instance values. Include `tools/test_workspace_manifest.py` in checks that affect instance policy. Project MCP exposes only the grant summary. The local owner reviews full settings.
+
 **Owner inventory.** Use [workspaces list, show and new](WORKSPACES.md) through the CLI or owner API. The native plugin may create a scoped definition with `setup` and reuse its baseline in the same chat. A paired definition requires `source=workspace`, the supplied ID and a Mac decision. The owner inventory and decision are never MCP tools. `tools/test_workspace_journey.py` checks handoff and continuation on a synthetic guest page.
 
 A person should be able to ask for a result in an existing agent workflow. The first ordinary Linux task should not require creating a key, copying a project path, describing a resource profile or identifying a chat.

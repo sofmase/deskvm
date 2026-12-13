@@ -292,7 +292,7 @@ define_class!(
         fn project_review_tab(&self,sender:&NSSegmentedControl) {
             let Some(parent)=(unsafe {sender.superview()}) else {return};
             let index=sender.selectedSegment();
-            if !(0..=2).contains(&index){return;}
+            if index<0 || index>=sender.segmentCount(){return;}
             for view in parent.subviews().iter() {
                 if let Some(scroll)=view.downcast_ref::<NSScrollView>() {
                     scroll.setHidden(scroll.identifier().is_none_or(|s|s.to_string()!=format!("review-{index}")));

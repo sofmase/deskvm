@@ -87,6 +87,12 @@ def run():
         search += ":/opt/deskvm/bin"
     command.extend(["--", "/usr/bin/env", "-i", "--", "PATH=" + search,
                     "HOME=/workspace", "LANG=C.UTF-8"])
+    for name, value in policy.get("env", {}).items():
+        if (not name.startswith(("APP_", "PROJECT_", "WORKSPACE_"))
+                or not name.isascii() or not name.replace("_", "").isalnum()
+                or not isinstance(value, str) or "\0" in value):
+            raise ValueError("Invalid public workspace setting")
+        command.append(name + "=" + value)
     canceled = False
     with subprocess.Popen(command + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:

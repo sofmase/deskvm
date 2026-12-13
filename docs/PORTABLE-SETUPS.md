@@ -1,5 +1,7 @@
 # Share a project setup and review changes
 
+For per-instance values on the same Mac, use [workspace manifests](WORKSPACE-MANIFEST.md). Portable export below is the narrower format for another owner.
+
 A colleague wants to work on the same feature. Send the setup, let them choose their repositories and let them decide which tools and records to connect. They can keep working offline. An exported setup contains the template specification, including all profiles. It excludes project contents, the saved baseline, grants, vault record selections and pairing keys.
 
 ## Start with a task

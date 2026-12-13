@@ -1,5 +1,7 @@
 # deskvm roadmap
 
+[Local templates and instance values](docs/WORKSPACE-MANIFEST.md) are part of the open source workflow. [Track verification](WORK.md).
+
 **Local delivery.** The [workspace model](docs/WORKSPACES.md) separates reusable definitions from instances. The Mac app, declarative files and chat share this language. A central catalog, group assignments and independent approvals require a separate design and remain deferred.
 
 [Delivery board](WORK.md) · Requests, acceptance checks and remaining work

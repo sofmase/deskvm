@@ -409,6 +409,7 @@ impl Manager {
                     outbound: None,
                     template: None,
                     guidance: None,
+                    ..Default::default()
                 },
             };
             if answer == 1004 {
@@ -1295,14 +1296,24 @@ impl Manager {
             summary.push_str("\nNo network access, shared folders or clipboard.\n");
         }
         summary.push_str("\nReview files and permissions before granting. Saving a template alone grants no access.");
-        let labels=["Summary","Files","Full details"].map(ns);
+        if let Some(provider)=&setup.policy.vault_provider {
+            summary.push_str(&format!("\nRequired vault · {provider}"));
+        }
+        for (name,value) in &setup.policy.env {
+            list.push_str(&format!("\nPublic environment   {name} = {value:?}"));
+        }
+        if !setup.policy.env.is_empty(){summary.push_str(&format!("\n{} public settings in Full details",setup.policy.env.len()));}
+        use crate::sandbox::templates::manifest::Manifest;
+        let manifest=setup.selection.as_ref().and_then(|(id,p)| Manifest::saved(id,Some(p)).ok())
+            .unwrap_or_else(||Manifest::policy(&setup.project,&setup.policy)).text();
+        let labels=["Summary","Files","Full details","Manifest"].map(ns);
         let tabs=unsafe{NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
             &NSArray::from_retained_slice(&labels),NSSegmentSwitchTracking::SelectOne,Some(self),Some(sel!(projectReviewTab:)),self.mtm())};
         tabs.setSelectedSegment(0);
         tabs.setTag(2060);
-        tabs.setFrame(rect(0.,51.,355.,28.));
+        tabs.setFrame(rect(0.,51.,474.,28.));
         content.addSubview(&tabs);
-        for (i,text) in [summary.as_str(),files.as_str(),list.as_str()].into_iter().enumerate() {
+        for (i,text) in [summary.as_str(),files.as_str(),list.as_str(),manifest.as_str()].into_iter().enumerate() {
             let pane=self.pairing_text(text,243.);
             pane.setFrame(rect(0.,88.,580.,243.));
             pane.setIdentifier(Some(&ns(&format!("review-{i}"))));

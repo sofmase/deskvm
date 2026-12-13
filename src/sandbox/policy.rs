@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WorkspacePolicy {
+    /// Non-secret application settings. Included in the reviewed version.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String,String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_provider: Option<String>,
     pub cpus: usize,
     pub memory_gib: u64,
     pub max_command_seconds: u32,
@@ -24,6 +29,8 @@ fn is_false(value: &bool) -> bool { !*value }
 impl Default for WorkspacePolicy {
     fn default() -> Self {
         Self {
+            env: Default::default(),
+            vault_provider: None,
             cpus: 2,
             memory_gib: 2,
             max_command_seconds: 600,
@@ -43,6 +50,7 @@ impl WorkspacePolicy {
     pub(crate) fn development_resources(&mut self, host: &str, names: &str, port: &str) -> Result<(), String> {
         if host.is_empty() && names.is_empty() && port.is_empty() {
             self.outbound = None;
+            self.vault_provider = None;
             return Ok(());
         }
         let local_vault = host == LOCAL_VAULT;
@@ -74,6 +82,26 @@ impl WorkspacePolicy {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.env.len() > 16 || serde_json::to_vec(&self.env).map_or(true, |v|v.len()>2048) {
+            return Err("Keep public settings under 2 KiB and at most 16 entries.".into());
+        }
+        for (key,value) in &self.env {
+            if !["APP_", "PROJECT_", "WORKSPACE_"].iter().any(|p| key.starts_with(p) && key.len()>p.len())
+                || key.len()>64 || !key.bytes().all(|c|c.is_ascii_uppercase() || c.is_ascii_digit() || c==b'_')
+                || ["TOKEN", "PASSWORD", "SECRET", "CREDENTIAL", "PRIVATE_KEY", "API_KEY"].iter().any(|s|key.contains(s))
+                || !super::tool::direct_key(key) || value.len()>256 || value.chars().any(char::is_control) {
+                return Err("Use APP_, PROJECT_ or WORKSPACE_ names and short public values. Put credentials in vault bindings.".into());
+            }
+            if let Some(r)=&self.outbound && r.tools.iter().any(|t|
+                 t.endpoints.contains_key(key) || t.brokered.as_ref().and_then(|b|b.endpoint_env.as_ref())==Some(key)
+                 || t.deliveries().iter().any(|d|d.env.as_ref()==Some(key) || d.path_env.as_ref()==Some(key))) {
+                return Err("Public settings cannot shadow a tool delivery.".into());
+            }
+        }
+        if let Some(provider)=&self.vault_provider && (!matches!(provider.as_str(),"bitwarden"|"keeper")
+            || !self.outbound.as_ref().is_some_and(|r|r.local_vault)) {
+            return Err("A provider pin requires a local vault and either bitwarden or keeper.".into());
+        }
         if let Some(guidance) = &self.guidance {
             guidance.validate()?;
         }

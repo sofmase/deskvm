@@ -13,6 +13,7 @@ enum WorkspaceUiTest {
     Inspect,
     CloseLibrary,
     HomeFilter { index: usize },
+    DraftSetup,
     SwitchShortcut { session: String, run: String, #[serde(default)] hold: bool },
     DeliverShortcut,
     Section { index: usize },
@@ -104,6 +105,11 @@ impl Manager {
     fn drive_workspace_ui(&self, request: WorkspaceUiTest) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match request {
+            WorkspaceUiTest::DraftSetup => {
+                let button=personal_hub::home::draft_button().ok_or("Open Workspaces or New Workspace.")?;
+                unsafe {button.performSelector_withObject_afterDelay(sel!(performClick:),None,0.01);}
+                Ok(json!({"scheduled":true}))
+            }
             WorkspaceUiTest::HomeFilter { index } => {
                 let b = personal_hub::home::filter_button(index).ok_or("Workspace filters are unavailable.")?;
                 unsafe { b.performClick(None) };
@@ -356,9 +362,10 @@ impl Manager {
                             .ok_or("Editable field unavailable.")?;
                         field.setStringValue(&ns(&value));
                     }
-                    (None,Some(index)) if tag==2060 && index<3 => {
+                    (None,Some(index)) if tag==2060 && index<4 => {
                         let tabs=views.iter().filter_map(|v|v.downcast_ref::<NSSegmentedControl>())
                             .find(|t|t.tag()==tag).ok_or("Project review unavailable.")?;
+                        if index>=tabs.segmentCount() as usize {return Err("Unknown review section.".into());}
                         tabs.setSelectedSegment(index as isize);
                         self.project_review_tab(sel!(projectReviewTab:),tabs);
                     }

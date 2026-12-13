@@ -174,7 +174,7 @@ fn seed(
             direct_aliases.insert(&d.resource, alias);
         }
     }
-    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only,"tools":tools,"direct_aliases":direct_aliases}))
+    let encoded = serde_json::to_string(&serde_json::json!({"read_only":policy.read_only,"env":policy.env,"tools":tools,"direct_aliases":direct_aliases}))
         .map_err(|e| e.to_string())?;
     data.push_str(&format!("  - path: /etc/deskvm-workspace-policy.json\n    permissions: '0444'\n    content: |\n      {encoded}\n"));
     data.push_str("runcmd:\n  - [install, -d, -m, '0700', -o, deskvm-runner, -g, deskvm-runner, /workspace]\n");
@@ -796,7 +796,7 @@ fn prepare_traced(
                     .and_then(|t| t.browser_sha256.as_deref()),
             )?;
         }
-        prepared::launch_seed(dir, baseline, policy.read_only, &recipe)?;
+        prepared::launch_seed(dir, baseline, policy, &recipe)?;
     } else {
         seed(dir, &mac, baseline, policy, outbound)?;
     }

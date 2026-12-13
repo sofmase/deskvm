@@ -22,7 +22,8 @@ def decode(data, recipe):
         raise ValueError('Oversized workspace configuration')
     config = json.loads(data, object_pairs_hook=unique_fields)
     if (not isinstance(config, dict)
-            or set(config) != {'schema', 'recipe', 'read_only', 'baseline'}
+            or set(config) - {'env'} != {'schema', 'recipe', 'read_only', 'baseline'}
+            or not isinstance(config.get('env', {}), dict)
             or type(config['schema']) is not int or config['schema'] != 1
             or type(config['read_only']) is not bool
             or config['recipe'] != recipe
@@ -53,7 +54,7 @@ def initialize():
         root.chmod(0o700)
         policy = Path('/etc/deskvm-workspace-policy.json')
         with policy.open('x') as stream:
-            json.dump({'read_only': config['read_only']}, stream)
+            json.dump({'read_only': config['read_only'], 'env': config.get('env', {})}, stream)
         policy.chmod(0o444)
         if config['baseline'] is not None:
             archive = source / 'baseline.gz'

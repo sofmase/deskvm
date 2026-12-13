@@ -237,12 +237,16 @@ impl Manager {
             let dialog=NSAlert::new(m.mtm());
             dialog.setMessageText(&ns("Connect vault for this run"));
             dialog.setInformativeText(&ns(&format!("{} · {} · {} control\nRun {}\n\nSelect records in the vault VM. Direct commands can copy real values. Brokered commands get placeholders for approved reads. Access ends after at most 15 minutes or on a control change. Sample data uses test values.",s.label,s.project,s.owner,s.run)));
-            for item in ["Cancel","Bitwarden","Keeper","Use sample data"] {
-                dialog.addButtonWithTitle(&ns(item));
+            dialog.addButtonWithTitle(&ns("Cancel"));
+            let choices=[(Provider::Bitwarden,"Bitwarden"),(Provider::Keeper,"Keeper"),(Provider::Sample,"Use sample data")];
+            let mut options=vec![];
+            for (provider,title) in choices {
+                if s.policy.vault_provider.as_deref().is_none_or(|pin|pin==provider.id()) {
+                    options.push(provider);
+                    dialog.addButtonWithTitle(&ns(title));
+                }
             }
-            let provider=match dialog.runModal(){
-                1001=>Provider::Bitwarden,1002=>Provider::Keeper,1003=>Provider::Sample,_=>return
-            };
+            let Some(&provider)=options.get((dialog.runModal()-1001) as usize) else{return};
             let Ok(ticket)=vault::Ticket::acquire() else {return};
             std::thread::spawn(move||{
                 let result=vault::local::start(ticket,provider,s);

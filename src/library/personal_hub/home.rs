@@ -82,6 +82,17 @@ pub(in crate::library) fn shortcuts() -> Vec<Retained<NSButton>> {
     })
 }
 
+pub(in crate::library) fn draft_button() -> Option<Retained<NSButton>> {
+    HUB.with(|c| {
+        let slot = c.borrow();
+        let h = slot.as_ref().filter(|h| h.visible())?;
+        h.actions
+            .iter()
+            .find(|(_, a, _)| matches!(a, Action::New | Action::Manifest(None)))
+            .map(|(b, _, _)| b.clone())
+    })
+}
+
 pub(in crate::library) fn filter_button(index: usize) -> Option<Retained<NSButton>> {
     let filter = *[Filter::All, Filter::Attention, Filter::Running].get(index)?;
     HUB.with(|c| {
@@ -297,7 +308,15 @@ impl Manager {
                     _ => ("terminal", NSColor::systemGreenColor()),
                 };
                 s.symbol(34., y + 14., 18., icon, &color);
-                s.text(91., y + 9., 328., &name, 14., true, false);
+                s.text(
+                    91.,
+                    y + 9.,
+                    if w.agent_run() && w.saved { 228. } else { 328. },
+                    &name,
+                    14.,
+                    true,
+                    false,
+                );
                 let hint = match w.instances.as_slice() {
                     [] if w.chat_request => "Agent · Ready for a task".into(),
                     [] if w.agent_run() => "Agent · Saved in the original chat".into(),
@@ -306,7 +325,27 @@ impl Manager {
                     [_] => w.kind.clone(),
                     many => format!("{} · {} instances", w.kind, many.len()),
                 };
-                s.text(91., y + 32., 328., &hint, 12., false, true);
+                s.text(
+                    91.,
+                    y + 32.,
+                    if w.agent_run() && w.saved { 228. } else { 328. },
+                    &hint,
+                    12.,
+                    false,
+                    true,
+                );
+                if w.agent_run() && w.saved {
+                    s.button(
+                        322.,
+                        y + 16.,
+                        88.,
+                        "Setup…",
+                        Action::Definition(w.id.clone()),
+                    );
+                    let b = &s.buttons.last().unwrap().0;
+                    b.setBordered(false);
+                    b.setToolTip(Some(&ns("View workspace manifest")));
+                }
                 match w.instances.as_slice() {
                     [] if w.agent_run() => s.button(
                         608.,

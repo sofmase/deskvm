@@ -2,6 +2,8 @@
 
 For private Browser or Terminal instances, guide the owner to **Details → VM storage** or `deskvm api workspaces storage [VM]`. Shared disk recipes and matching workspace definitions are separate facts. Only on explicit request, point to **Prepare in background** or `deskvm api workspaces warm VM`. It starts the selected VM with its configured network and uses memory until stopped. `app_ready` reports desktop readiness. Keep this inventory and power control outside project MCP. Use `workspace_status` for the paired run.
 
+**Propose a setup.** Ask the plugin to draft a `deskvm/v1` workspace with a values file. The shared skill describes `workspaces manifest init` and `render`. Use **New Workspace → Import setup…** on the Mac to review it. A proposal carries public settings and references only. Granting a connection remains an owner action.
+
 **One setup, multiple instances.** Ask the plugin to create a named workspace. For a fresh copy in the same chat use the original setup and source, a new request ID and `reuse` with the original request ID. From the Mac, **Use in chat…** gives a request for a saved project. Paste it with the task and confirm on the Mac. The Claude mod and Codex hook show a fixed notice without including the project, ID or command. The agent waits during human control. A returned page can carry a signed-in session. Keep real credentials off agent-built pages.
 
 A dedicated browser belongs to the person. A new one starts from a clean disk. The plugin cannot use its sign-in. Use the paired workspace tools for a project preview.

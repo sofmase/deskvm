@@ -1,0 +1,78 @@
+{
+  "apiVersion": "deskvm/v1",
+  "template": {
+    "agent": {
+      "image_sha256": "823aa6046c15fb257d7ce962a7a720643f5d4165ce720f2c77aec8f74560284f",
+      "choices": {
+        "APP_STAGE": [
+          "development",
+          "test"
+        ]
+      },
+      "project": {
+        "name": "Reports",
+        "environment": "Debian 13 arm64",
+        "ceiling": {
+          "cpus": 2,
+          "memory_gib": 2,
+          "max_ttl_seconds": 1800,
+          "max_command_seconds": 60,
+          "read_only": true,
+          "browser": false,
+          "env": {
+            "APP_STAGE": "development"
+          },
+          "vault_provider": "keeper",
+          "outbound": {
+            "local_vault": true,
+            "hosts": [
+              "vault.deskvm.invalid/deskvm/v1/report-reader"
+            ],
+            "bindings": [
+              {
+                "name": "report",
+                "destination": "vault.deskvm.invalid/deskvm/v1/report-reader"
+              }
+            ],
+            "tools": [
+              {
+                "argv": [
+                  "python3",
+                  "report.py"
+                ],
+                "approval": "ask",
+                "direct": [
+                  {
+                    "resource": "report",
+                    "env": "REPORT_TOKEN"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "profiles": [
+          {
+            "name": "inspect",
+            "read_only": true
+          },
+          {
+            "name": "report",
+            "https_hosts": [
+              "vault.deskvm.invalid/deskvm/v1/report-reader"
+            ],
+            "guidance": {
+              "purpose": "Read a report in the project copy",
+              "use_when": "The owner has reviewed report.py",
+              "stop_when": "A write or a new destination is required"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "values": {
+    "name": "inspect-reports",
+    "profile": "inspect"
+  }
+}

@@ -142,7 +142,8 @@ def check(lib):
     summary=modal("Grant access")
     assert "VM lifetime ceiling: 900 seconds" in "\n".join(summary["text"])
     assert summary["review_page"]=="review-0" and "15 minutes per run" in "\n".join(summary["text"])
-    for choice in (1,2,0):
+    assert 'deskvm/v1' in '\n'.join(summary['text'])
+    for choice in (1,2,3,0):
         ui("field",window=summary["window"],tag=2060,choice=choice)
         assert modal("Grant access")["review_page"]==f"review-{choice}"
     no_grant()

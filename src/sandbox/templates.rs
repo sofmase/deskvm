@@ -11,6 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod portable;
+pub(crate) mod manifest;
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 128 * 1024;
 
@@ -157,6 +158,7 @@ impl Profile {
         policy.read_only = self.read_only.unwrap_or(ceiling.read_only);
         if self.https_hosts.is_empty() {
             policy.outbound = None;
+            policy.vault_provider = None;
         } else {
             let route = policy
                 .outbound

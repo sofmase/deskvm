@@ -134,6 +134,9 @@ fn publish(path: PathBuf, receipt: Receipt) -> Result<Published> {
 }
 
 pub(crate) fn start(_ticket: Ticket, provider: Provider, s: Session) -> Result<()> {
+    if s.policy.vault_provider.as_deref().is_some_and(|expected|expected != provider.id()) {
+        return Err("The selected vault does not match the reviewed workspace provider.".into());
+    }
     let key = scope(&s);
     let current = || {
         sessions::library_session(&s.session).is_ok_and(|row| eligible(&row) && scope(&row) == key)

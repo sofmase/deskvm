@@ -1,5 +1,7 @@
 # Start a task in DeskVM
 
+Have a setup file? Use **Workspaces → New Workspace → Import setup…**. Start with the [example](WORKSPACE-MANIFEST.md) to try it without a real credential.
+
 Open **Workspaces**. The first time, choose a task. When something is already there, select **Open** to continue or **New Workspace…** to start something else. **Quick Launch** stays at the bottom of the sidebar.
 
 ## I need a second browser

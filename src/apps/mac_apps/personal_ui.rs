@@ -222,12 +222,15 @@ pub(crate) fn personal_dialog(import: bool, mtm: MainThreadMarker) {
     start_personal(t, mtm)
 }
 pub(crate) fn start_personal(t: personal::Template, mtm: MainThreadMarker) {
-    create_personal(t, mtm, false);
+    create_personal(t, mtm, false, None);
 }
 pub(crate) fn prepare_personal(t: personal::Template, mtm: MainThreadMarker) {
-    create_personal(t, mtm, true);
+    create_personal(t, mtm, true, None);
 }
-fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool) {
+pub(crate) fn start_named(t: personal::Template, name: String, mtm: MainThreadMarker) {
+    create_personal(t, mtm, false, Some(name));
+}
+fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool, name: Option<String>) {
     if creating()
         || MANAGER.with(|m| {
             m.get()
@@ -241,7 +244,7 @@ fn create_personal(t: personal::Template, mtm: MainThreadMarker, warm: bool) {
         show_error(mtm, &e);
         return;
     }
-    let vm = new_name(&t.label);
+    let vm = name.unwrap_or_else(|| new_name(&t.label));
     SETUP.with(|s| {
         s.replace(Some(Setup {
             vm: vm.clone(),

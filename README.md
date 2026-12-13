@@ -25,6 +25,8 @@ A profile describes the task. Access policy decides who may do what. Sharing a p
 
 [Download for Apple silicon](https://github.com/sofmase/deskvm/releases) · [User guide](docs/GUIDE.md) · [Agent skill](skills/deskvm/SKILL.md)
 
+Use [a workspace manifest and instance values](docs/WORKSPACE-MANIFEST.md) to review the same setup in the Mac app or as code. Try the [sample template](docs/examples/manifest/workspace.json) with [an alternate set of values](docs/examples/manifest/values.json).
+
 For faster opening, [prepare one instance in the background](docs/PREPARED-APPS.md#get-ready-before-you-need-the-window). Its VM runs until stopped. Advanced storage details show which workspaces share a clean base and how much space is private.
 
 ## When the agent needs you

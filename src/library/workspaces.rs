@@ -223,6 +223,7 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
     };
     let value =
         match parts.as_slice() {
+            ["manifest", rest @ ..] => crate::sandbox::templates::manifest::cli(rest, resolve)?,
             ["list"] => serde_json::json!(snapshot()?),
             ["storage"] => crate::workspace_storage::query(None)?,
             ["storage", name] if crate::valid_name(name) => {
@@ -250,10 +251,13 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
                 serde_json::json!({"workspace":pin,"instance":name,"run":personal::instance(name)?})
             }
             _ => return Err(
-                "Usage: deskvm workspaces list | show ID | new NAME ID | storage [VM] | warm VM"
+                "Usage: deskvm workspaces manifest | list | show ID | new NAME ID | storage [VM] | warm VM"
                     .into(),
             ),
         };
+    if matches!(parts.first(), Some(&"manifest")) {
+        return serde_json::to_string_pretty(&value).map_err(|e| e.to_string());
+    }
     Ok(value.to_string())
 }
 

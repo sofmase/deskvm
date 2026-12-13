@@ -1,5 +1,7 @@
 # Reuse a reviewed project
 
+A [workspace manifest](WORKSPACE-MANIFEST.md) wraps this project specification. Pick a profile, narrow limits and choose public variables per instance. Use **Manifest** in the file review to inspect the setup.
+
 For dedicated browser, terminal and service check setups, use [personal profiles](WORKSPACE-PROFILES.md). This guide covers agent project templates. Read-only guidance describes a task. The reviewed file, network and lifetime limits are enforced separately.
 
 [Draft, export or compare a setup](PORTABLE-SETUPS.md) before creating a connection.

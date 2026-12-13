@@ -1,0 +1,8 @@
+{
+  "name": "daily-report",
+  "profile": "report",
+  "max_ttl_seconds": 600,
+  "env": {
+    "APP_STAGE": "test"
+  }
+}
