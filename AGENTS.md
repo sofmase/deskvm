@@ -529,7 +529,8 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 
 ## Backlog
 
-- `checked (2026-12-13)` BASE-04, UX-12, BOOT-02. REL-09 pending remote verification. Advanced VM origin view, isolated fast opening, private disk accounting.
+- `checked (2026-12-13)` DEF-01, DEF-02, DEF-03. REL-10 pending remote receipt. Template and instance values, manifest review, provider selection and isolated validation.
+- `checked (2026-12-13)` BASE-04, UX-12, BOOT-02. REL-09 verified ed27a99. Advanced VM origin view, isolated fast opening, private disk accounting.
 - `checked (2026-12-13)` WS-01/02/03/04, UX-11, NET-04, VAULT-02. Workspace definitions and instances, handoff and local tool access. Track REL-08 via the WORK.md release receipt.
 - `done (2026-12-12)` BOOT-01 and UX-10. Reuse clean prepared disks and keep navigation fixed. Follow with NET-04 and VAULT-02.
 - `done (2026-12-12)` Task-first Library, access and agent journeys.
@@ -821,6 +822,9 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-13 · Codex · a0f63a8 · Typed template + instance values, native review and JSON, command settings and vault provider pin. Isolated tests on the development builds passed 130 Rust tests, real Light and standard VM command environments, saved project reuse, provider filtering canceled before sign-in, read-only files, owner API, project-scoped discovery, native pairing, templates and Deep Agents. No production account, external provider sign-in or real person decision. Manifest show reconstructs reviewed settings. Keep the source for reuse. The owner applies a new agent version before granting separately. See docs/WORKSPACE-MANIFEST.md. REL-10 needs the final packaged checks and remote receipt.
+- 2026-12-13 · Codex · ed27a99 · dev.44 verified at the same main and tag. Downloaded, compared and checked both archives, both hashes and embedded plugin skill.
 
 - 2026-12-13 · Codex · 5ca2dfa · Prepared app starts, clean-base receipts and private disk usage under Advanced. Isolated dev build, 126 Rust tests, native Library, APFS desktop and Firefox forks, explicit clone, owner API and warm launch passed. One local trial took 51 ms to create the second copy, 8.1 s to a cold Firefox surface and 1.6 s after 6.2 s preparation. No live logins or shared memory. Old disks can share the definition without a known origin. REL-09 requires final packaged checks and download receipt. Template and instance values tracked under DEF-01 through DEF-03.
 
