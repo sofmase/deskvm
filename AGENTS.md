@@ -44,6 +44,17 @@ After release verification, follow [the board receipt procedure](WORK.md#release
 > same change.** Keep install instructions, examples and tests in sync. Verify the affected
 > workflows before marking the change complete, including human handoff when it changes.
 
+> **Build for the product, not for this Mac or one VM (owner decision, 2026-12-16).**
+> “every feature we develop is not specifically for this computer / vm instance but for
+> the product so it should work on any mac after clean installations”. A feature is done
+> only when it works on any Apple silicon Mac after a clean install of the release DMG,
+> and in a new VM made from the shipped templates. Every guest-side change needs a
+> delivery path, through DeskVM or the template build: the helper, udev rules, packages,
+> kernel modules, settings. A manual install in the owner's VM proves the idea but does
+> not ship it. Don't depend on state left on the development Mac: local builds, caches,
+> keychain items, `~/vms` files. Verify on a fresh VM, or record under Progress that
+> this wasn't done and what is still missing.
+
 1. Read this whole file before you change anything.
 2. When you start an item, mark it `in progress` in the Backlog with the date.
 3. When you finish or stop, update the Backlog item **and** add an entry to the Progress log
