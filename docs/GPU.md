@@ -437,6 +437,42 @@ Building: `tools/gpu/build-deps.sh` builds libepoxy and virglrenderer from pinne
 that patch into `target/gpu/lib`; `build.sh` copies both into the app. Without them the setting
 is not offered.
 
+### Apps mode windows on the GPU (protocol v3)
+
+At first Apps mode still sent pixels: KWin read each window back from the GPU into shared
+memory, `deskvm-coherence` compared it with the last frame on the CPU and sent the changed boxes
+over vsock, and DeskVM copied them into IOSurfaces. For an animated Firefox window at 2946×1530
+that was 493 MB/s, the guest shown 31 frames a second while Firefox drew 60.
+
+Now the guest asks KWin for GPU buffers (DMA-BUF) and sends only the buffer's virtio-gpu
+resource id (GpuFrame, docs/SEAMLESS-APPS.md). DeskVM looks the resource up in virglrenderer and
+copies the window's crop on the GPU into an IOSurface (three per window, skipping one still on
+screen), then answers GpuDone so the guest returns the buffer to KWin. Windows of Mac app
+shortcuts live in their own process: they get the IOSurface itself as a Mach port, never the
+pixels. In Apps mode the hidden desktop's picture is not copied on each flush (once when the
+desktop window comes back). While a VM runs DeskVM holds a latency-critical activity, so App Nap cannot throttle it
+when all its windows belong to Mac app processes, and the GPU queue and window stream threads
+run at the user-interactive QoS.
+
+Measured on the M4 Pro, Firefox animation benchmark (`fps=60` in the guest) in a 2946×1530 Mac
+app window, 5 s:
+
+| | Pixels (protocol v2) | GPU buffers (v3) |
+| --- | --- | --- |
+| Pictures shown | 31/s | 52–55/s |
+| Pixels over vsock | 493 MB/s | 0 |
+| DeskVM | 69% | 15–22% |
+| Virtualization process | 129% | 26–36% |
+| deskvm-coherence (guest) | 22% | 1% |
+
+KWin itself now hands over 46–55 pictures a second (the guest counts them with `--verbose`), so
+the rest of the gap to 60 is in the guest's frame. `deskvm` `appstats` shows the device: about
+520 fences a second, each waiting about 1.6 ms for the GPU (polling every 100 µs instead of
+500 µs made no difference), the queue busy 9%.
+
+Debian VMs get `deskvm-coherence` from the Debian template, which does not have protocol v3
+yet: such a guest keeps sending pixels until the template is rebuilt or the helper is updated.
+
 Not done: Venus (Vulkan), blob resources, a cursor plane, saving GPU state for suspend, other
 distributions (Omarchy's Hyprland would need its own device selection).
 

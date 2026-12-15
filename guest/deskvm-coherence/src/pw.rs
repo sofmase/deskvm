@@ -1,6 +1,8 @@
 //! PipeWire thread: one input stream per mirrored window (the node KWin's screencast gave us).
-//! Buffers are shared memory (no GPU in the VM); the newest one is copied into the window's
-//! `Store` and the main loop is told the window is dirty.
+//! With the VM's virgl GPU, KWin renders each window into a GPU buffer (DMA-BUF): only the
+//! buffer's host resource id goes to the Mac, which shows that texture without a copy, and the
+//! buffer stays ours until the host is done with it. Otherwise buffers are shared memory: the
+//! newest one is copied into the window's `Store` and the main loop is told the window is dirty.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,14 +14,46 @@ use pipewire as pw;
 use pw::spa;
 use pw::{properties::properties, spa::pod::Pod};
 
-use crate::frame::Store;
+use crate::frame::{Store, R};
+use crate::gpu::{self, Gpu};
 use crate::Ev;
 
 pub enum Cmd {
-    Connect { id: u32, node: u32, store: Arc<Mutex<Store>> },
+    /// `gpu`: the host can show GPU buffers (protocol 3).
+    Connect { id: u32, node: u32, store: Arc<Mutex<Store>>, gpu: bool },
     Disconnect { id: u32 },
     /// Pause (false) or resume (true) a window's stream.
     Active { id: u32, on: bool },
+    /// The host has shown the window's GPU buffer `serial`: give it back to KWin and send the
+    /// next one. An answer for a buffer this stream no longer holds out is ignored.
+    Released { id: u32, serial: u32 },
+}
+
+/// A window picture in a GPU buffer, for the host.
+pub struct GpuFrame {
+    pub id: u32,
+    pub res: u32,
+    pub size: (i32, i32),
+    /// The window's content inside the buffer (pixels).
+    pub crop: R,
+    pub opaque: bool,
+    /// Numbers the buffers sent for this window; the host's answer names it.
+    pub serial: u32,
+}
+
+/// GPU buffers kept from KWin while the host uses them.
+#[derive(Default)]
+struct Held {
+    /// Sent to the host (with its serial), until it answers.
+    shown: Option<(*mut pw::sys::pw_buffer, u32)>,
+    /// The last serial used; kept across new formats so a late answer never matches.
+    serial: u32,
+    /// The newest picture that came meanwhile.
+    next: Option<(*mut pw::sys::pw_buffer, GpuFrame)>,
+    /// Pictures from KWin, sent to the host, and replaced by a newer one before they could go
+    /// (logged with --verbose every 5 s).
+    counts: [u32; 3],
+    since: Option<std::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -41,9 +75,25 @@ struct Ud {
     bgra: bool,
     opaque: bool,
     verbose: bool,
+    gpu: Option<Rc<Gpu>>,
+    /// The negotiated buffers are GPU buffers.
+    dmabuf: bool,
+    /// Host resource id of each GPU buffer (by pw_buffer).
+    res: HashMap<usize, u32>,
+    held: Rc<RefCell<Held>>,
 }
 
-type Streams = Rc<RefCell<HashMap<u32, (pw::stream::Stream, pw::stream::StreamListener<Ud>)>>>;
+type Streams = Rc<RefCell<HashMap<u32, (pw::stream::Stream, pw::stream::StreamListener<Ud>, Rc<RefCell<Held>>)>>>;
+
+/// The DMA-BUF of a buffer's first plane.
+unsafe fn dmabuf_fd(b: *mut pw::sys::pw_buffer) -> Option<i32> {
+    let buf = (*b).buffer;
+    if buf.is_null() || (*buf).n_datas == 0 || (*buf).datas.is_null() {
+        return None;
+    }
+    let d = &*(*buf).datas;
+    (d.type_ == spa::sys::SPA_DATA_DmaBuf && d.fd >= 0).then_some(d.fd as i32)
+}
 
 pub fn start(ev: Sender<Ev>, verbose: bool) -> Result<Pw, String> {
     let (tx, rx) = pw::channel::channel::<Cmd>();
@@ -69,10 +119,15 @@ pub fn start(ev: Sender<Ev>, verbose: bool) -> Result<Pw, String> {
                     .register();
                 let st = streams.clone();
                 let ev2 = ev.clone();
+                let gpu = Gpu::open().map(Rc::new);
+                if verbose {
+                    eprintln!("deskvm-coherence: virgl GPU {}", if gpu.is_some() { "found: windows stream as GPU buffers" } else { "not found" });
+                }
                 let _recv = rx.attach(mainloop.loop_(), move |cmd| match cmd {
-                    Cmd::Connect { id, node, store } => {
+                    Cmd::Connect { id, node, store, gpu: host_gpu } => {
                         st.borrow_mut().remove(&id);
-                        match connect(&core, id, node, store, ev2.clone(), verbose) {
+                        let g = if host_gpu { gpu.clone() } else { None };
+                        match connect(&core, id, node, store, ev2.clone(), verbose, g) {
                             Ok(s) => {
                                 st.borrow_mut().insert(id, s);
                             }
@@ -82,16 +137,37 @@ pub fn start(ev: Sender<Ev>, verbose: bool) -> Result<Pw, String> {
                         }
                     }
                     Cmd::Active { id, on } => {
-                        if let Some((s, _)) = st.borrow().get(&id) {
+                        if let Some((s, _, _)) = st.borrow().get(&id) {
                             if let Err(e) = s.set_active(on) {
                                 eprintln!("deskvm-coherence: stream {id}: set_active({on}): {e}");
                             }
                         }
                     }
                     Cmd::Disconnect { id } => {
-                        if let Some((s, l)) = st.borrow_mut().remove(&id) {
+                        if let Some((s, l, _)) = st.borrow_mut().remove(&id) {
                             let _ = s.disconnect();
                             drop(l);
+                        }
+                    }
+                    Cmd::Released { id, serial } => {
+                        if let Some((s, _, held)) = st.borrow().get(&id) {
+                            let mut h = held.borrow_mut();
+                            if h.shown.is_none_or(|(_, out)| out != serial) {
+                                return;
+                            }
+                            if let Some((b, _)) = h.shown.take() {
+                                unsafe { s.queue_raw_buffer(b) };
+                            }
+                            if let Some((b, mut f)) = h.next.take() {
+                                if let Some(fd) = unsafe { dmabuf_fd(b) } {
+                                    gpu::wait_written(fd, 100);
+                                }
+                                h.counts[1] += 1;
+                                h.serial = h.serial.wrapping_add(1);
+                                f.serial = h.serial;
+                                h.shown = Some((b, f.serial));
+                                let _ = ev2.send(Ev::GpuFrame(f));
+                            }
                         }
                     }
                 });
@@ -120,7 +196,8 @@ fn connect(
     store: Arc<Mutex<Store>>,
     ev: Sender<Ev>,
     verbose: bool,
-) -> Result<(pw::stream::Stream, pw::stream::StreamListener<Ud>), pw::Error> {
+    gpu: Option<Rc<Gpu>>,
+) -> Result<(pw::stream::Stream, pw::stream::StreamListener<Ud>, Rc<RefCell<Held>>), pw::Error> {
     let stream = pw::stream::Stream::new(
         core,
         &format!("deskvm-coherence-{id}"),
@@ -133,7 +210,11 @@ fn connect(
     // Plasma 5.27 at 2x: the pictures come from screenshots (shot.rs); the stream is kept for the
     // cursor only, so KWin may render the window into it at most once a second.
     let slow = store.lock().unwrap().hires;
-    let ud = Ud { id, store, ev, size: (0, 0), bgra: true, opaque: false, verbose };
+    let held = Rc::new(RefCell::new(Held::default()));
+    // Plasma 5.27's 2x pictures come from screenshots; keep its streams on shared memory.
+    let gpu = if slow { None } else { gpu };
+    let offer_gpu = gpu.is_some();
+    let ud = Ud { id, store, ev, size: (0, 0), bgra: true, opaque: false, verbose, gpu, dmabuf: false, res: HashMap::new(), held: held.clone() };
     let listener = stream
         .add_local_listener_with_user_data(ud)
         .state_changed(|_, ud, old, new| {
@@ -166,6 +247,13 @@ fn connect(
             if info.parse(param).is_err() {
                 return;
             }
+            // A new format means new buffers: forget the old ones (PipeWire takes them back).
+            ud.res.clear();
+            {
+                let mut h = ud.held.borrow_mut();
+                *h = Held { serial: h.serial, ..Held::default() };
+            }
+            ud.dmabuf = ud.gpu.is_some() && has_modifier(param);
             let f = info.format();
             use spa::param::video::VideoFormat as F;
             ud.bgra = matches!(f, F::BGRA | F::BGRx);
@@ -177,7 +265,17 @@ fn connect(
             }
             ud.size = size;
             if ud.verbose {
-                eprintln!("deskvm-coherence: stream {}: format {f:?} {}x{}", ud.id, ud.size.0, ud.size.1);
+                eprintln!("deskvm-coherence: stream {}: format {f:?} {}x{}{}", ud.id, ud.size.0, ud.size.1, if ud.dmabuf { " (GPU buffers)" } else { "" });
+            }
+        })
+        .remove_buffer(|_, ud, b| {
+            ud.res.remove(&(b as usize));
+            let mut h = ud.held.borrow_mut();
+            if h.shown.is_some_and(|(s, _)| s == b) {
+                h.shown = None;
+            }
+            if h.next.as_ref().is_some_and(|n| n.0 == b) {
+                h.next = None;
             }
         })
         .process(|stream, ud| unsafe {
@@ -198,6 +296,10 @@ fn connect(
                 raw = b;
             }
             if raw.is_null() {
+                return;
+            }
+            if ud.dmabuf {
+                gpu_frame(stream, ud, raw);
                 return;
             }
             let buf = (*raw).buffer;
@@ -277,19 +379,106 @@ fn connect(
             value: spa::pod::Value::Fraction(spa::utils::Fraction { num: 1, denom: 1 }),
         });
     }
-    let values: Vec<u8> =
-        spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
+    let ser = |o: spa::pod::Object| -> Result<Vec<u8>, pw::Error> {
+        Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(o))
             .map_err(|_| pw::Error::CreationFailed)?
             .0
-            .into_inner();
-    let mut params = [Pod::from_bytes(&values).ok_or(pw::Error::CreationFailed)?];
+            .into_inner())
+    };
+    // GPU buffers first (linear, or whatever KWin picks), shared memory as the fallback.
+    let mut blobs = Vec::new();
+    if offer_gpu {
+        let mut g = obj.clone();
+        g.properties.push(spa::pod::Property {
+            key: FormatProperties::VideoModifier.as_raw(),
+            // SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE (the crate gates the latter).
+            flags: spa::pod::PropertyFlags::from_bits_retain(1 << 3 | 1 << 4),
+            value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Long(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Enum { default: DRM_FORMAT_MOD_LINEAR, alternatives: vec![DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID] },
+            ))),
+        });
+        blobs.push(ser(g)?);
+    }
+    blobs.push(ser(obj)?);
+    let mut params: Vec<&Pod> = blobs.iter().map(|b| Pod::from_bytes(b).ok_or(pw::Error::CreationFailed)).collect::<Result<_, _>>()?;
     stream.connect(
         spa::utils::Direction::Input,
         Some(node),
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
         &mut params,
     )?;
-    Ok((stream, listener))
+    Ok((stream, listener, held))
+}
+
+/// The negotiated format carries a DRM modifier: the buffers are DMA-BUFs.
+fn has_modifier(param: &Pod) -> bool {
+    use spa::pod::deserialize::PodDeserializer;
+    let Ok((_, spa::pod::Value::Object(o))) = PodDeserializer::deserialize_any_from(param.as_bytes()) else { return false };
+    o.properties.iter().any(|p| p.key == spa::param::format::FormatProperties::VideoModifier.as_raw())
+}
+
+const DRM_FORMAT_MOD_LINEAR: i64 = 0;
+const DRM_FORMAT_MOD_INVALID: i64 = 0x00ff_ffff_ffff_ffff;
+
+/// The newest GPU buffer `raw` (already dequeued): send it to the host now if none is out,
+/// else keep it as the next one (handing back the one it replaces).
+unsafe fn gpu_frame(stream: &pw::stream::StreamRef, ud: &mut Ud, raw: *mut pw::sys::pw_buffer) {
+    let back = |b| stream.queue_raw_buffer(b);
+    let (Some(fd), Some(gpu)) = (dmabuf_fd(raw), ud.gpu.clone()) else { return back(raw) };
+    let buf = (*raw).buffer;
+    let ch = &*(*(*buf).datas).chunk;
+    if ch.flags & spa::sys::SPA_CHUNK_FLAG_CORRUPTED as i32 != 0 || ud.size.0 <= 0 || ud.size.1 <= 0 {
+        return back(raw);
+    }
+    // Only found resources are remembered: a failed lookup is tried again with the next picture.
+    let res = match ud.res.get(&(raw as usize)) {
+        Some(&r) => r,
+        None => {
+            let r = gpu.resource(fd).unwrap_or(0);
+            if r != 0 {
+                ud.res.insert(raw as usize, r);
+            }
+            r
+        }
+    };
+    if res == 0 {
+        if ud.verbose {
+            eprintln!("deskvm-coherence: stream {}: no host resource for a GPU buffer", ud.id);
+        }
+        return back(raw);
+    }
+    let crop = ud.store.lock().unwrap().crop(ud.size.0, ud.size.1);
+    let mut f = GpuFrame { id: ud.id, res, size: ud.size, crop, opaque: ud.opaque, serial: 0 };
+    let mut h = ud.held.borrow_mut();
+    h.counts[0] += 1;
+    if h.shown.is_none() {
+        gpu::wait_written(fd, 100);
+        h.counts[1] += 1;
+        h.serial = h.serial.wrapping_add(1);
+        f.serial = h.serial;
+        h.shown = Some((raw, f.serial));
+        let _ = ud.ev.send(Ev::GpuFrame(f));
+    } else if let Some((old, _)) = h.next.replace((raw, f)) {
+        h.counts[2] += 1;
+        back(old);
+    }
+    if ud.verbose {
+        let now = std::time::Instant::now();
+        let since = *h.since.get_or_insert(now);
+        if now - since >= std::time::Duration::from_secs(5) {
+            let s = (now - since).as_secs_f32();
+            let [got, sent, replaced] = std::mem::take(&mut h.counts);
+            eprintln!(
+                "deskvm-coherence: stream {}: {:.1}/s from KWin, {:.1}/s sent, {:.1}/s replaced while one was out",
+                ud.id,
+                got as f32 / s,
+                sent as f32 / s,
+                replaced as f32 / s
+            );
+            h.since = Some(now);
+        }
+    }
 }
 
 /// Largest cursor bitmap we take (KWin sends the cursor at the output's scale; 2x of a large

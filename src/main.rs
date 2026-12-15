@@ -42,7 +42,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use std::ptr::NonNull;
-use std::sync::{mpsc, LazyLock, Mutex};
+use std::sync::{mpsc, LazyLock, Mutex, OnceLock};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -1859,6 +1859,7 @@ impl VmWindow {
     /// Apps mode hides the desktop window (the VM keeps running); Desktop mode shows it again.
     pub(crate) fn set_apps_mode(&self, on: bool) {
         self.ivars().apps_mode.set(on);
+        gpu::set_display_hidden(&self.ivars().cfg.dir, on);
         vm_log(&self.ivars().cfg, if on { "apps mode" } else { "desktop mode" });
         self.fit_display();
         if on {
@@ -1972,8 +1973,12 @@ impl VmWindow {
         let handler = RcBlock::new(move |err: *mut NSError| {
             match unsafe { err.as_ref() } {
                 Some(err) => vm_log(&this.ivars().cfg, &format!("start failed: {}", err.localizedDescription())),
-                None if this.supports_apps() => apps::listen(this.vm(), &this.ivars().cfg.name, this.mtm()),
-                None => {}
+                None => {
+                    keep_responsive(&this.ivars().cfg.name, true);
+                    if this.supports_apps() {
+                        apps::listen(this.vm(), &this.ivars().cfg.name, this.mtm());
+                    }
+                }
             }
         });
         unsafe { self.vm().startWithCompletionHandler(&handler) };
@@ -1982,6 +1987,7 @@ impl VmWindow {
     /// After a resume the guest clock is behind by however long it was suspended.
     fn after_resume(&self) {
         let cfg = self.ivars().cfg.clone();
+        keep_responsive(&cfg.name, true);
         vm_log(&cfg, "resumed from suspend");
         if cfg.supports_apps() {
             apps::listen(self.vm(), &cfg.name, self.mtm());
@@ -2135,6 +2141,7 @@ impl VmWindow {
     }
 
     fn after_stop(&self) {
+        keep_responsive(&self.ivars().cfg.name, false);
         self.stop_network();
         apps::vm_stopped(&self.ivars().cfg.name);
         // Stopped while in Apps mode: show the window again so the state is visible.
@@ -2285,19 +2292,24 @@ fn serve_control_socket() {
     let Ok(listener) = UnixListener::bind(&path) else { return };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut line = String::new();
-            if BufReader::new(&stream).read_line(&mut line).is_err() {
-                continue;
-            }
-            let line = line.trim().to_string();
-            let (tx, rx) = mpsc::channel();
-            DispatchQueue::main().exec_async(move || {
-                let out = MANAGER.with(|m| m.get().map(|m| m.handle(&line)).unwrap_or_default());
-                let _ = tx.send(out);
+            // One thread per client, and a client that never sends its line times out, so no
+            // client can hold up the others.
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    return;
+                }
+                let line = line.trim().to_string();
+                let (tx, rx) = mpsc::channel();
+                DispatchQueue::main().exec_async(move || {
+                    let out = MANAGER.with(|m| m.get().map(|m| m.handle(&line)).unwrap_or_default());
+                    let _ = tx.send(out);
+                });
+                let reply = rx.recv().unwrap_or_default();
+                let mut s = &stream;
+                let _ = s.write_all(reply.as_bytes());
             });
-            let reply = rx.recv().unwrap_or_default();
-            let mut s = &stream;
-            let _ = s.write_all(reply.as_bytes());
         }
     });
 }
@@ -2365,20 +2377,72 @@ fn install_full_screen_hotkey() {
     std::mem::forget(monitor);
 }
 
+thread_local! {
+    /// A macOS activity per running VM (main thread).
+    static ACTIVITIES: RefCell<HashMap<String, Retained<ProtocolObject<dyn NSObjectProtocol>>>> = RefCell::new(HashMap::new());
+}
+
+/// While a VM runs, tell macOS that DeskVM does latency-critical work. In Apps mode all its
+/// windows can belong to Mac app processes, and App Nap would otherwise throttle the GPU
+/// device and the window streams of an app with no visible window.
+fn keep_responsive(vm: &str, on: bool) {
+    ACTIVITIES.with(|a| {
+        let mut a = a.borrow_mut();
+        if !on {
+            if let Some(token) = a.remove(vm) {
+                unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&token) };
+            }
+        } else if !a.contains_key(vm) {
+            let options = objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | objc2_foundation::NSActivityOptions::LatencyCritical;
+            let token = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &NSString::from_str(&format!("Running the virtual machine {vm}")));
+            a.insert(vm.to_string(), token);
+        }
+    });
+}
+
+/// Holds `<root>/.deskvm.lock` for the app's lifetime and reports whether this process got it.
+/// Only the lock's holder serves the control socket, so an instance that could not reach a busy
+/// app never replaces that app's socket (which left the running app unreachable).
+fn take_gui_lock() -> bool {
+    use std::os::fd::AsRawFd;
+    static LOCK: OnceLock<std::fs::File> = OnceLock::new();
+    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(vms_root().join(".deskvm.lock")) else {
+        return true;
+    };
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return false;
+    }
+    let _ = LOCK.set(file);
+    true
+}
+
 fn run_gui(start: Option<String>, quick: Option<debian::App>, link: Option<String>) {
     std::fs::create_dir_all(vms_root()).ok();
-    if UnixStream::connect(socket_path()).is_ok() {
-        if let Some(url) = link {
-            let value = if sandbox::sessions::links::parse(&url).is_ok() { &url } else { "unavailable" };
-            print!("{}", send(&format!("open-workspace {value}")).unwrap_or_default());
-        } else if let Some(n) = start {
-            print!("{}", send(&format!("start {n}")).unwrap_or_default());
-        } else if let Some(app) = quick {
-            print!("{}", send(&format!("quick-app {}", app.id())).unwrap_or_default());
-        } else {
-            workspace_launch::forward();
+    // Hand the request to the running app; wait for one that holds the lock but is still
+    // starting (its socket comes up shortly after).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if UnixStream::connect(socket_path()).is_ok() {
+            if let Some(url) = link {
+                let value = if sandbox::sessions::links::parse(&url).is_ok() { &url } else { "unavailable" };
+                print!("{}", send(&format!("open-workspace {value}")).unwrap_or_default());
+            } else if let Some(n) = start {
+                print!("{}", send(&format!("start {n}")).unwrap_or_default());
+            } else if let Some(app) = quick {
+                print!("{}", send(&format!("quick-app {}", app.id())).unwrap_or_default());
+            } else {
+                workspace_launch::forward();
+            }
+            return;
         }
-        return;
+        if take_gui_lock() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            eprintln!("deskvm is already running but does not answer");
+            exit(1)
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);

@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 mod bundle;
 mod launch;
+mod mach;
 mod presenter;
 mod personal_ui;
 pub(crate) use personal_ui::{browser_site, start_manifest, new_name, choose_template, save_definition, save_document};
@@ -220,6 +221,10 @@ pub(super) struct Router {
 }
 
 impl Router {
+    pub(super) fn vm(&self) -> &str {
+        &self.vm
+    }
+
     pub(super) fn new(vm: &str, scale: u32, tx: mpsc::Sender<Vec<u8>>) -> Self {
         Self {
             conn: 0,
@@ -282,7 +287,11 @@ impl Router {
         let timeout = Some(Duration::from_millis(1500));
         control.set_read_timeout(timeout).map_err(err)?;
         control.set_write_timeout(timeout).map_err(err)?;
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        if let Some(service) = mach::service() {
+            command.env("DESKVM_SURFACES", service);
+        }
+        let mut child = command
             .args(["--present", &self.vm, &self.scale.to_string()])
             .stdin(Stdio::from(OwnedFd::from(child_in)))
             .stdout(Stdio::from(OwnedFd::from(child_out)))
@@ -306,6 +315,7 @@ impl Router {
             Self::inputs(&mut input, conn, pid, &tx);
             drop(input);
             let _ = child.wait();
+            mach::forget(pid);
             if weak.upgrade().is_some() {
                 let unexpected = {
                     let mut live = LIVE.lock().unwrap();
@@ -373,6 +383,18 @@ impl Router {
                 }
             }
         }
+    }
+
+    /// Window `id` of this connection belongs to a Mac app's own process.
+    pub(super) fn owns(&self, id: u32) -> bool {
+        LIVE.lock().unwrap().windows.contains_key(&(self.conn, id))
+    }
+
+    /// Hands the picture of window `id` to its Mac app's process without copying it. False
+    /// when that process cannot take one, so the caller sends the pixels instead.
+    pub(super) fn picture(&self, id: u32, surface: &Surface) -> bool {
+        let pid = LIVE.lock().unwrap().windows.get(&(self.conn, id)).map(|c| c.pid);
+        pid.is_some_and(|pid| mach::send(pid, id, surface))
     }
 
     pub(super) fn route(&self, kind: u16, head: &[u8], body: &[u8]) -> bool {

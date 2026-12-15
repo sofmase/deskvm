@@ -212,7 +212,15 @@ fn present(vm: String, scale: u32, name: &str) {
         );
     });
     std::thread::spawn(move || writer(output, rx));
-    std::thread::spawn(move || reader(1, input, None));
+    // Pictures the GPU drew come as IOSurface ports; any other picture over the socket.
+    if let Ok(service) = std::env::var("DESKVM_SURFACES") {
+        super::mach::pictures(&service, |id, surface| {
+            if LATEST.lock().unwrap().insert((1, id), surface).is_none() {
+                DispatchQueue::main().exec_async(move || on_main(1, Msg::Image { id }));
+            }
+        });
+    }
+    std::thread::spawn(move || reader(1, input, None, None));
     std::thread::spawn(move || {
         while let Some(packet) = read_packet(&mut commands) {
             let Ok((id, req)) = serde_json::from_slice::<(u64, Request)>(&packet) else {

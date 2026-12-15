@@ -8,6 +8,7 @@
 //! - input: KWin fake input; clipboard: wlr data control (`wl.rs`).
 
 mod frame;
+mod gpu;
 mod kwin;
 mod proto;
 mod pw;
@@ -37,6 +38,8 @@ pub enum Ev {
     /// The stream's size changed (window resized).
     Renegotiated { id: u32 },
     Dirty(u32),
+    /// A window picture in a GPU buffer (the host shows it without a copy).
+    GpuFrame(pw::GpuFrame),
     /// Plasma 5.27: the window changed; take a screenshot at the display's scale.
     Shoot(u32),
     /// Plasma 5.27: KWin says the window changed; `done` answers the script once the picture is in.
@@ -249,6 +252,8 @@ struct App {
     can_raise: bool,
     /// KWin 6 (Plasma 6); else 5.27.
     k6: bool,
+    /// The host shows GPU buffers (protocol 3).
+    host_gpu: bool,
     keys_down: HashSet<u32>,
     buttons_down: HashSet<u32>,
     key_map: HashMap<u32, u32>,
@@ -342,6 +347,7 @@ fn main() {
         active: String::new(),
         can_raise: false,
         k6: true,
+        host_gpu: false,
         keys_down: HashSet::new(),
         buttons_down: HashSet::new(),
         key_map: key_map(),
@@ -445,7 +451,7 @@ impl App {
                         if self.verbose {
                             eprintln!("deskvm-coherence: window {id} stream node {node}");
                         }
-                        self.pw.send(pw::Cmd::Connect { id, node, store: w.store.clone() });
+                        self.pw.send(pw::Cmd::Connect { id, node, store: w.store.clone(), gpu: self.host_gpu });
                     }
                 }
             }
@@ -528,6 +534,23 @@ impl App {
                     w.pic_at = Instant::now();
                 }
                 self.flush(id)
+            }
+            Ev::GpuFrame(f) => {
+                let id = f.id;
+                let shown = match self.wins.get_mut(&id) {
+                    Some(w) if w.announced && self.host.is_some() && self.hello => {
+                        w.retries = 0;
+                        w.pic_at = Instant::now();
+                        let c = [f.crop.x, f.crop.y, f.crop.w, f.crop.h];
+                        self.stats.2 += 1;
+                        self.send(proto::gpu_frame(id, f.res, f.size, c, f.opaque, f.serial), None)
+                    }
+                    _ => false,
+                };
+                // Nobody to show it: hand the buffer back at once.
+                if !shown {
+                    self.pw.send(pw::Cmd::Released { id, serial: f.serial });
+                }
             }
             Ev::Cursor { w, h, hot, bgra } => {
                 use std::hash::{Hash, Hasher};
@@ -708,7 +731,7 @@ impl App {
 
     fn on_msg(&mut self, m: HostMsg) {
         if self.workspace.is_some() && !matches!(&m, HostMsg::Hello { .. } | HostMsg::SetMode { .. } | HostMsg::Workspace(_)) { return; }
-        if self.verbose && !matches!(m, HostMsg::PointerMove { .. } | HostMsg::Workspace(_)) {
+        if self.verbose && !matches!(m, HostMsg::PointerMove { .. } | HostMsg::Workspace(_) | HostMsg::GpuDone { .. }) {
             match &m {
                 HostMsg::Clipboard { text } => eprintln!("deskvm-coherence: host Clipboard ({} bytes)", text.len()),
                 m => eprintln!("deskvm-coherence: host {m:?}"),
@@ -720,6 +743,7 @@ impl App {
                     eprintln!("deskvm-coherence: host protocol version {version}, ours {}", proto::VERSION);
                 }
                 self.scale = scale.clamp(1, 4) as i32;
+                self.host_gpu = version >= 3;
                 self.hello = true;
                 self.last_cursor = 0; // a new host has no cursor yet
             }
@@ -730,6 +754,7 @@ impl App {
                 }
                 self.set_apps(apps, true);
             }
+            HostMsg::GpuDone { id, serial } => self.pw.send(pw::Cmd::Released { id, serial }),
             HostMsg::Clipboard { text } => {
                 if self.last_clip.as_deref() != Some(text.as_str()) {
                     self.last_clip = Some(text.clone());

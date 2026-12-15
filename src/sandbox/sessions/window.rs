@@ -140,7 +140,9 @@ impl Link {
             let mut c = Cursor::new(data.as_slice());
             if kind == 1 {
                 self.state.lock().unwrap().hello = true;
-                if number(&mut c)? != 2 {
+                // Version 3 guests also speak 2; answering 2 keeps them on shared memory, which
+                // this channel reads.
+                if !matches!(number(&mut c)?, 2 | 3) {
                     return Err("Unsupported Apps Mode protocol.".into());
                 }
                 let mut writer = self.writer.lock().unwrap();

@@ -119,6 +119,31 @@ v1 plus: HostHello and Hello `version=2`;
   guest closes all mirrored windows, the connection stays for the clipboard).
 The host reads v1 WindowNew from a v1 guest.
 
+## Wire protocol v3 (GPU windows)
+
+v2 plus: HostHello and Hello `version=3`. A host that draws with the Mac GPU says 3; the guest
+then offers KWin GPU buffers (DMA-BUF, linear) for each window stream before shared memory, and
+sends GPU windows as references to the buffer instead of pixels:
+- Guest → host 14 GpuFrame: `u32 id, u32 resource, i32 w, i32 h, i32 crop_x, i32 crop_y,
+  i32 crop_w, i32 crop_h, u32 flags, u32 serial` (flags bit 0: opaque; `serial` numbers the
+  window's buffers). `resource` is the buffer's virtio-gpu
+  resource id (the host's virglrenderer resource), found with `DRM_IOCTL_VIRTGPU_RESOURCE_INFO`
+  on the guest's render node. The guest waits for the buffer's GPU writes (poll on the
+  DMA-BUF) before sending it, and keeps it from KWin until the host answers.
+- Host → guest 113 GpuDone: `u32 id, u32 serial`. The host copied the buffer (on the GPU, into an
+  IOSurface of its own); the guest hands it back to KWin and sends the newest buffer that came
+  meanwhile. One buffer per window is out at a time; an answer whose serial is not the buffer
+  out (the stream got new buffers meanwhile) is ignored. Only the VM with the GPU device gets its
+  GpuFrames shown.
+A window whose buffers are shared memory still sends Frame (4). A v2 host never gets GpuFrame.
+
+The host copies a GpuFrame's crop into one of three IOSurfaces per window, skipping one the
+window server still shows. For a window shown by a Mac app's own process (Mac app shortcuts),
+DeskVM hands that process the IOSurface as a Mach port: DeskVM checks in a random bootstrap name,
+passes it to the presenter it starts (`DESKVM_SURFACES`), the presenter says hello with a port
+of its own, and DeskVM only sends to the process ids of presenters it started (from the audit
+trailer). Without that rendezvous the pixels go over the presenter's socket as a Frame.
+
 ## Stages and tester checks
 
 Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):

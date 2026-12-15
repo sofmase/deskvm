@@ -148,6 +148,8 @@ pub struct GpuIvars {
     polling: AtomicBool,
     /// The display-changed event is raised in the device config.
     display_event: AtomicBool,
+    /// Apps mode: the desktop window is hidden, so the display's picture is not copied.
+    hidden: AtomicBool,
 }
 
 /// The newest frame of each VM (by VM folder) not yet on screen.
@@ -209,6 +211,29 @@ pub fn set_display_size(dir: &Path, w: u32, h: u32) {
     queue.exec_async(move || {
         let dev = dev;
         dev.0.set_config(true);
+    });
+}
+
+/// The VM `name` draws with the Mac GPU (its window pictures may name GPU resources).
+pub fn is_virgl(name: &str) -> bool {
+    KEEP.lock().unwrap().iter().any(|k| k._device.ivars().virgl && k.dir.file_name().is_some_and(|n| n == name))
+}
+
+/// Apps mode hides the desktop window: stop copying the display's picture (the GPU time goes to
+/// the guest's windows instead), and show the current one again when the window comes back.
+pub fn set_display_hidden(dir: &Path, hidden: bool) {
+    let keep = KEEP.lock().unwrap();
+    let Some(k) = keep.iter().find(|k| k.dir == dir) else { return };
+    if k._device.ivars().hidden.swap(hidden, Ordering::Relaxed) == hidden || hidden {
+        return;
+    }
+    let Some(queue) = k._device.ivars().queue.lock().unwrap().clone() else { return };
+    let dev = Owned(k._device.clone());
+    queue.exec_async(move || {
+        let dev = dev;
+        if let Some(frame) = virgl::with(|r| r.present_scanout()).flatten() {
+            dev.0.show(frame);
+        }
     });
 }
 
@@ -307,6 +332,7 @@ impl GpuDevice {
             pending: Mutex::new(Vec::new()),
             polling: AtomicBool::new(false),
             display_event: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -334,7 +360,14 @@ impl GpuDevice {
             }
             let req = read_request(&el);
             let kind = u32::from_le_bytes(req.get(0..4).and_then(|b| b.try_into().ok()).unwrap_or([0; 4]));
-            let outcome = virgl::with(|r| r.handle(&req, &map));
+            let t0 = std::time::Instant::now();
+            let hidden = self.ivars().hidden.load(Ordering::Relaxed);
+            let outcome = virgl::with(|r| {
+                r.hide_scanout = hidden;
+                r.handle(&req, &map)
+            });
+            virgl::stat(0, 1);
+            virgl::stat(1, t0.elapsed().as_micros() as u64);
             let reply = match outcome {
                 Some(o) => {
                     if let Some(frame) = o.frame {
@@ -372,6 +405,9 @@ impl GpuDevice {
     /// Answers the fenced commands whose fences signalled, and polls again shortly while any
     /// are still waiting.
     fn poll_fences(&self) {
+        // A fence mostly waits on the GPU itself (about 1.6 ms for a desktop frame); polling
+        // every 100 µs instead of 500 µs measured no difference.
+        const POLL_US: u64 = 500;
         // A device replaced by a restart must not take the new device's fence signals.
         if !KEEP.lock().unwrap().iter().any(|k| std::ptr::eq(&*k._device, self)) {
             return;
@@ -388,6 +424,10 @@ impl GpuDevice {
             }
         }
         for p in done {
+            let waited = p.since.elapsed().as_micros() as u64;
+            virgl::stat(3, 1);
+            virgl::stat(4, waited);
+            virgl::STATS[5].fetch_max(waited, Ordering::Relaxed);
             self.respond(p.element, &p.response);
         }
         if self.ivars().pending.lock().unwrap().is_empty() || self.ivars().polling.swap(true, Ordering::SeqCst) {
@@ -397,7 +437,7 @@ impl GpuDevice {
         // The callback owns a reference, so a restart that replaces this device cannot free it
         // under a pending poll.
         let dev = Owned(self.retain());
-        let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_micros(500)).unwrap_or(dispatch2::DispatchTime::NOW);
+        let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_micros(POLL_US)).unwrap_or(dispatch2::DispatchTime::NOW);
         let _ = queue.after(when, move || {
             let dev = dev;
             dev.0.ivars().polling.store(false, Ordering::SeqCst);
@@ -667,7 +707,10 @@ pub fn add_device(
         ("probe".to_string(), 0)
     };
     device.log(&format!("configuring virtio-gpu custom device: {note}"));
-    let queue = DispatchQueue::new("io.github.sofmase.deskvm.gpu", None);
+    // The guest waits on this queue for every frame: run it at the user-interactive QoS so
+    // macOS neither delays nor coalesces its work and fence polls.
+    let interactive = DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInteractive));
+    let queue = DispatchQueue::new_with_target("io.github.sofmase.deskvm.gpu", None, Some(&interactive));
     *device.ivars().queue.lock().unwrap() = Some(queue.clone());
     unsafe {
         let dc: Retained<VZCustomVirtioDeviceConfiguration> = msg_send![VZCustomVirtioDeviceConfiguration::class(), new];

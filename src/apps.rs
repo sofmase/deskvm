@@ -21,7 +21,8 @@ mod status_panel;
 pub(crate) mod mac_apps;
 
 pub(crate) const PORT: u32 = 7100;
-const VERSION: u32 = 2;
+/// 3: the host shows windows from the guest's GPU buffers (GPU_FRAME, GPU_DONE).
+const VERSION: u32 = 3;
 
 // Host → guest
 const HOST_HELLO: u16 = 100;
@@ -36,6 +37,7 @@ const LAUNCH: u16 = 108;
 const POINTER_LEAVE: u16 = 109;
 const SET_MODE: u16 = 110;
 const CLIPBOARD_TO_GUEST: u16 = 111;
+const GPU_DONE: u16 = 113;
 
 // Guest → host
 const HELLO: u16 = 1;
@@ -50,6 +52,7 @@ const CLIPBOARD_FROM_GUEST: u16 = 9;
 const CURSOR_IMAGE: u16 = 10;
 const WINDOW_SIZE: u16 = 11;
 const WINDOW_MINIMIZE: u16 = 12;
+const GPU_FRAME: u16 = 14;
 
 // ------------------------------------------------------------------ codec
 
@@ -244,6 +247,35 @@ struct Pixels {
     carry: Vec<(usize, usize, usize, usize)>,
 }
 
+/// Runs this thread at the user-interactive QoS: window pictures and input wait on it.
+pub(crate) fn interactive() {
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
+/// A FRAME message (header, body) with the whole picture of `sf`, for a Mac app's process.
+fn frame_message(id: u32, sf: &Surface) -> (Vec<u8>, Vec<u8>) {
+    let s = &sf.0;
+    let (w, h) = (s.width(), s.height());
+    let mut body = Vec::with_capacity(32 + w * h * 4);
+    for v in [id, w as u32, h as u32, 1, 0, 0, w as u32, h as u32] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    unsafe {
+        s.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+        let stride = s.bytes_per_row();
+        let base = s.base_address().as_ptr() as *const u8;
+        for row in 0..h {
+            body.extend_from_slice(std::slice::from_raw_parts(base.add(row * stride), w * 4));
+        }
+        s.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+    }
+    let mut head = Vec::with_capacity(8);
+    head.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    head.extend_from_slice(&FRAME.to_le_bytes());
+    head.extend_from_slice(&[0, 0]);
+    (head, body)
+}
+
 /// Copy rectangles (pixels) from one locked surface to another of the same size.
 unsafe fn copy_rects(from: &IOSurfaceRef, to: &IOSurfaceRef, rects: &[(usize, usize, usize, usize)]) {
     let (fs, ts) = (from.bytes_per_row(), to.bytes_per_row());
@@ -255,11 +287,15 @@ unsafe fn copy_rects(from: &IOSurfaceRef, to: &IOSurfaceRef, rects: &[(usize, us
     }
 }
 
-fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Router>) {
+fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Router>, guest: Option<mpsc::Sender<Vec<u8>>>) {
+    interactive();
     let mut pixels: HashMap<u32, Pixels> = HashMap::new();
     let mut head = [0u8; 8];
     let mut body = Vec::new();
     let mut version = if router.is_some() { 1 } else { VERSION };
+    // Only the VM that draws with the Mac GPU names GPU resources; another VM's guest must not
+    // get the GPU VM's textures into its windows.
+    let gpu_vm = router.as_ref().is_some_and(|rt| crate::gpu::is_virgl(rt.vm()));
     loop {
         if stream.read_exact(&mut head).is_err() {
             break;
@@ -272,6 +308,11 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
         body.resize(len - 4, 0);
         if stream.read_exact(&mut body).is_err() {
             break;
+        }
+        // A closing window drops its GPU copies here: a Mac app's window is routed below.
+        if kind == WINDOW_CLOSE && router.is_some() && body.len() >= 4 {
+            let id = u32::from_le_bytes(body[..4].try_into().unwrap());
+            crate::virgl::forget_windows(|k| *k != (conn, id));
         }
         // Both compositor versions share the window prefix. Version 1 omits
         // parent and position, which decode as zero in the presenter.
@@ -351,6 +392,35 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
                 }
                 Msg::Image { id }
             }
+            GPU_FRAME => {
+                let (id, res) = (r.u32(), r.u32());
+                let _size = (r.i32(), r.i32());
+                let crop = (r.i32(), r.i32(), r.i32(), r.i32());
+                let opaque = r.u32() & 1 != 0;
+                let serial = r.u32();
+                let t0 = Instant::now();
+                let shown = if gpu_vm { crate::virgl::present_window((conn, id), res, crop, opaque) } else { None };
+                // The guest keeps the buffer from KWin until this answer, then sends the next.
+                if let Some(tx) = &guest {
+                    let _ = tx.send(Out::new(GPU_DONE).u32(id).u32(serial).done());
+                }
+                let Some(shown) = shown else { continue };
+                stat(0, 1);
+                stat(3, t0.elapsed().as_micros() as u64);
+                // A Mac app's own process shows this window: it gets the pixels.
+                if let Some(rt) = router.as_ref().filter(|rt| rt.owns(id)) {
+                    if !rt.picture(id, &shown) {
+                        let (head, body) = frame_message(id, &shown);
+                        rt.route(FRAME, &head, &body);
+                    }
+                    continue;
+                }
+                if LATEST.lock().unwrap().insert((conn, id), shown).is_some() {
+                    stat(4, 1);
+                    continue;
+                }
+                Msg::Image { id }
+            }
             WINDOW_CLOSE => {
                 let id = r.u32();
                 pixels.remove(&id);
@@ -375,6 +445,9 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
         DispatchQueue::main().exec_async(move || on_main(conn, msg));
     }
     let presenter = router.is_none();
+    if !presenter {
+        crate::virgl::forget_windows(|k| k.0 != conn);
+    }
     DispatchQueue::main().exec_async(move || {
         on_main(conn, Msg::Gone);
         if presenter {
@@ -384,6 +457,7 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
 }
 
 fn writer(mut stream: std::fs::File, rx: mpsc::Receiver<Vec<u8>>) {
+    interactive();
     while let Ok(m) = rx.recv() {
         if stream.write_all(&m).is_err() {
             break;
@@ -716,6 +790,7 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
     let _ = tx.send(Out::new(HOST_HELLO).u32(VERSION).u32(scale).done());
     let mut old = Vec::new();
     let mut router = mac_apps::Router::new(&vm, scale, tx.clone());
+    let tx_for_reader = tx.clone();
     let id = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.next += 1;
@@ -734,7 +809,8 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
     old.into_iter().for_each(dispose);
     std::thread::spawn(move || writer(wf, rx));
     router.connect(id);
-    std::thread::spawn(move || reader(id, rf, Some(router)));
+    let guest = tx_for_reader;
+    std::thread::spawn(move || reader(id, rf, Some(router), Some(guest)));
     true
 }
 
@@ -2465,8 +2541,9 @@ pub(crate) fn stats_text() -> String {
     let now = Instant::now();
     let secs = LAST.lock().unwrap().replace(now).map(|t| (now - t).as_secs_f64()).unwrap_or(1.0).max(0.001);
     let [rx, shown, bytes, us, skipped] = take_stats();
+    let gpu = crate::virgl::stats_text(secs);
     format!(
-        "{:.1} s: received {:.1}/s, shown {:.1}/s, skipped {skipped}, {:.1} MB/s, write {:.2} ms/frame\n",
+        "{:.1} s: received {:.1}/s, shown {:.1}/s, skipped {skipped}, {:.1} MB/s, write {:.2} ms/frame\n{gpu}",
         secs,
         rx as f64 / secs,
         shown as f64 / secs,

@@ -153,6 +153,9 @@ unsafe extern "C" {
     fn glDeleteTextures(n: i32, ids: *const u32);
     fn glBindTexture(target: u32, tex: u32);
     fn glFlush();
+    fn glColorMask(r: u8, g: u8, b: u8, a: u8);
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
 }
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
@@ -367,14 +370,80 @@ fn restore_current() {
 
 // --- Showing the scanout ---------------------------------------------------------------------
 
-/// Copies the scanout texture into IOSurfaces, on the GPU, with its own GL context in
-/// virglrenderer's share group. Two surfaces used in turn, so the one on screen is not written.
-struct Presenter {
-    ctx: usize,
-    fbos: [u32; 2],
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceIsInUse(s: *const c_void) -> u8;
+}
+
+/// IOSurfaces a picture is copied into, used in turn so the one on screen is not written.
+#[derive(Default)]
+struct Targets {
     size: (u32, u32),
     surfaces: Vec<(crate::apps::Surface, u32)>,
     back: usize,
+}
+
+impl Targets {
+    /// The next surface, (re)made at `size` with `count` surfaces; its GL texture alongside.
+    fn next(&mut self, ctx: usize, size: (u32, u32), count: usize) -> Option<(crate::apps::Surface, u32)> {
+        if self.size != size {
+            self.free();
+            // Until all surfaces exist no size is valid, so a failure retries on the next frame.
+            for _ in 0..count {
+                let surface = crate::apps::new_surface(size.0 as usize, size.1 as usize)?;
+                let mut t = 0u32;
+                unsafe {
+                    glGenTextures(1, &mut t);
+                    glBindTexture(GL_TEXTURE_RECTANGLE, t);
+                    let ptr = crate::apps::surface_ptr(&surface);
+                    if CGLTexImageIOSurface2D(
+                        ctx as *mut c_void,
+                        GL_TEXTURE_RECTANGLE,
+                        GL_RGBA,
+                        size.0 as i32,
+                        size.1 as i32,
+                        GL_BGRA,
+                        GL_UNSIGNED_INT_8_8_8_8_REV,
+                        ptr,
+                        0,
+                    ) != 0
+                    {
+                        glDeleteTextures(1, &t);
+                        return None;
+                    }
+                }
+                self.surfaces.push((surface, t));
+            }
+            self.size = size;
+        }
+        // Skip a surface the window server still shows while another one is free, so a new
+        // picture never lands on the one on screen.
+        let n = self.surfaces.len();
+        let pick = (0..n)
+            .map(|i| (self.back + i) % n)
+            .find(|&i| unsafe { IOSurfaceIsInUse(crate::apps::surface_ptr(&self.surfaces[i].0)) } == 0)
+            .unwrap_or(self.back % n);
+        self.back = (pick + 1) % n;
+        Some(self.surfaces[pick].clone())
+    }
+
+    fn free(&mut self) {
+        for (_, t) in self.surfaces.drain(..) {
+            unsafe { glDeleteTextures(1, &t) };
+        }
+        self.size = (0, 0);
+        self.back = 0;
+    }
+}
+
+/// Copies guest textures into IOSurfaces, on the GPU, with its own GL context in
+/// virglrenderer's share group: the display's scanout, and in Apps mode each window's buffer.
+struct Presenter {
+    ctx: usize,
+    fbos: [u32; 2],
+    scanout: Targets,
+    /// Apps mode windows by (connection, window id).
+    windows: HashMap<(u64, u32), Targets>,
 }
 
 impl Presenter {
@@ -395,61 +464,66 @@ impl Presenter {
             switch_context(ctx);
             glGenFramebuffers(2, fbos.as_mut_ptr());
         }
-        Some(Presenter { ctx: ctx as usize, fbos, size: (0, 0), surfaces: Vec::new(), back: 0 })
+        Some(Presenter { ctx: ctx as usize, fbos, scanout: Targets::default(), windows: HashMap::new() })
     }
 
-    /// Copies texture `tex` (w x h) into the next surface and returns it. `flip` turns it
-    /// upside down on the way.
+    /// Copies texture `tex` (w x h) into the next scanout surface and returns it. `flip` turns
+    /// it upside down on the way.
     fn copy(&mut self, tex: u32, w: u32, h: u32, flip: bool) -> Option<crate::apps::Surface> {
         switch_context(self.ctx as *mut c_void);
-        if self.size != (w, h) {
-            for (_, t) in self.surfaces.drain(..) {
-                unsafe { glDeleteTextures(1, &t) };
+        let (surface, target) = self.scanout.next(self.ctx, (w, h), 2)?;
+        self.blit(tex, h, (0, 0, w as i32, h as i32), target, flip, false);
+        Some(surface)
+    }
+
+    /// Copies the `crop` rectangle (x, y, w, h; picture coordinates, top-down) of texture `tex`
+    /// (`th` rows) into the next surface of an Apps mode window. Three surfaces: one on screen,
+    /// one waiting to be shown, one being written.
+    fn copy_window(&mut self, key: (u64, u32), tex: u32, th: u32, crop: (i32, i32, i32, i32), flip: bool, opaque: bool) -> Option<crate::apps::Surface> {
+        switch_context(self.ctx as *mut c_void);
+        let ctx = self.ctx;
+        let (surface, target) = self.windows.entry(key).or_default().next(ctx, (crop.2 as u32, crop.3 as u32), 3)?;
+        self.blit(tex, th, crop, target, flip, opaque);
+        Some(surface)
+    }
+
+    fn forget(&mut self, keep: impl Fn(&(u64, u32)) -> bool) {
+        switch_context(self.ctx as *mut c_void);
+        self.windows.retain(|k, t| {
+            let k = keep(k);
+            if !k {
+                t.free();
             }
-            // Until both surfaces exist no size is valid, so a failure retries on the next frame.
-            self.size = (0, 0);
-            self.back = 0;
-            for _ in 0..2 {
-                let surface = crate::apps::new_surface(w as usize, h as usize)?;
-                let mut t = 0u32;
-                unsafe {
-                    glGenTextures(1, &mut t);
-                    glBindTexture(GL_TEXTURE_RECTANGLE, t);
-                    let ptr = crate::apps::surface_ptr(&surface);
-                    if CGLTexImageIOSurface2D(
-                        self.ctx as *mut c_void,
-                        GL_TEXTURE_RECTANGLE,
-                        GL_RGBA,
-                        w as i32,
-                        h as i32,
-                        GL_BGRA,
-                        GL_UNSIGNED_INT_8_8_8_8_REV,
-                        ptr,
-                        0,
-                    ) != 0
-                    {
-                        return None;
-                    }
-                }
-                self.surfaces.push((surface, t));
-            }
-            self.size = (w, h);
-        }
-        let (surface, target) = self.surfaces[self.back].clone();
-        self.back ^= 1;
-        let (w, h) = (w as i32, h as i32);
+            k
+        });
+    }
+
+    /// Blits `crop` of `tex` into `target` (a rectangle texture of crop's size). Without `flip`
+    /// texture row r is picture row r; with it, picture row r is texture row th - 1 - r.
+    /// `opaque`: the alpha channel is undefined (an X8 format), so it is set to one.
+    fn blit(&self, tex: u32, th: u32, crop: (i32, i32, i32, i32), target: u32, flip: bool, opaque: bool) {
+        let (x, y, w, h) = crop;
         unsafe {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, self.fbos[0]);
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.fbos[1]);
             glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, target, 0);
-            let (y0, y1) = if flip { (h, 0) } else { (0, h) };
-            glBlitFramebuffer(0, 0, w, h, 0, y0, w, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            if flip {
+                let top = th as i32 - y;
+                glBlitFramebuffer(x, top - h, x + w, top, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            } else {
+                glBlitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
+            if opaque {
+                glColorMask(0, 0, 0, 1);
+                glClearColor(0.0, 0.0, 0.0, 1.0);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glColorMask(1, 1, 1, 1);
+            }
             glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glFlush();
         }
-        Some(surface)
     }
 }
 
@@ -478,12 +552,35 @@ pub struct Pending<E> {
     fence: u64,
     ctx: u32,
     ring: Option<u32>,
+    pub since: std::time::Instant,
 }
 
 impl<E> Pending<E> {
     pub fn new(element: E, response: Vec<u8>, fence: u64, ctx: u32, ring: Option<u32>) -> Self {
-        Pending { element, response, fence, ctx, ring }
+        Pending { element, response, fence, ctx, ring, since: std::time::Instant::now() }
     }
+}
+
+/// Device counters for `appstats`: commands, their time on the device queue (µs), display
+/// flushes, fences answered, fence wait (µs) and the longest wait (µs).
+pub static STATS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+pub fn stat(i: usize, v: u64) {
+    STATS[i].fetch_add(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The GPU line of `appstats` over `secs` seconds; resets the counters.
+pub fn stats_text(secs: f64) -> String {
+    let [cmds, busy, flushes, fences, wait, max] = std::array::from_fn(|i| STATS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    format!(
+        "gpu: {:.0} commands/s, queue busy {:.0}%, {:.1} display flushes/s, {:.0} fences/s waiting {:.2} ms on average, {:.1} ms at most\n",
+        cmds as f64 / secs,
+        busy as f64 / secs / 1e4,
+        flushes as f64 / secs,
+        fences as f64 / secs,
+        if fences > 0 { wait as f64 / fences as f64 / 1000.0 } else { 0.0 },
+        max as f64 / 1000.0
+    )
 }
 
 /// Removes and returns the waiting commands a signal completes (fences signal in order, so a
@@ -523,6 +620,8 @@ pub struct Renderer {
     pub display: (u32, u32),
     /// The resource the guest shows on the display, if any.
     scanout: Option<u32>,
+    /// Nobody sees the display (Apps mode): flushes copy nothing.
+    pub hide_scanout: bool,
     presenter: Option<Presenter>,
 }
 // Used only on the device's serial queue (and behind RENDERER's lock).
@@ -575,6 +674,7 @@ pub fn start() -> Result<String, String> {
         info: String::new(),
         display: (1280, 800),
         scanout: None,
+        hide_scanout: false,
         presenter: None,
     };
     restore_current();
@@ -612,6 +712,22 @@ pub fn with<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
 /// Runs `f` on the renderer's bookkeeping, without touching GL (any thread).
 pub fn with_state<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
     RENDERER.lock().unwrap().as_mut().map(f)
+}
+
+/// Apps mode: copies window `key`'s picture, the `crop` (x, y, w, h, pixels from the top-left)
+/// of guest resource `res`, into an IOSurface for its Mac window. On the GPU: the guest only
+/// names the buffer KWin rendered the window into.
+pub fn present_window(key: (u64, u32), res: u32, crop: (i32, i32, i32, i32), opaque: bool) -> Option<crate::apps::Surface> {
+    with(|r| r.present_window(key, res, crop, opaque)).flatten()
+}
+
+/// Frees the copies of the windows `keep` says no to.
+pub fn forget_windows(keep: impl Fn(&(u64, u32)) -> bool) {
+    with(|r| {
+        if let Some(p) = r.presenter.as_mut() {
+            p.forget(keep);
+        }
+    });
 }
 
 /// Polls fences and returns what signalled since the last call.
@@ -946,13 +1062,40 @@ impl Renderer {
             CMD_RESOURCE_FLUSH => {
                 // rect x, y, w, h; resource id.
                 need(20)?;
-                if self.scanout == Some(w(4)) {
+                stat(2, 1);
+                if self.scanout == Some(w(4)) && !self.hide_scanout {
                     *frame = self.present(w(4));
                 }
                 Ok(ok())
             }
             _ => Err(RESP_ERR_UNSPEC),
         }
+    }
+
+    fn present_window(&mut self, key: (u64, u32), res: u32, crop: (i32, i32, i32, i32), opaque: bool) -> Option<crate::apps::Surface> {
+        if !self.resources.contains(&res) {
+            return None;
+        }
+        let mut info = ResourceInfo::default();
+        if unsafe { (self.lib.resource_get_info)(res as c_int, &mut info) } != 0 || info.tex_id == 0 {
+            return None;
+        }
+        let (tw, th) = (info.width as i64, info.height as i64);
+        let (x, y, w, h) = (crop.0 as i64, crop.1 as i64, crop.2 as i64, crop.3 as i64);
+        if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > tw || y + h > th {
+            return None;
+        }
+        if self.presenter.is_none() {
+            self.presenter = Presenter::new();
+        }
+        let flip = info.flags & 1 != 0;
+        self.presenter.as_mut()?.copy_window(key, info.tex_id, info.height, crop, flip, opaque)
+    }
+
+    /// The display's current picture, for a window shown again.
+    pub fn present_scanout(&mut self) -> Option<crate::apps::Surface> {
+        let res = self.scanout?;
+        self.present(res)
     }
 
     /// Copies the scanout resource's picture into a surface for the window.
@@ -991,7 +1134,7 @@ mod tests {
     use super::*;
 
     fn p(fence: u64, ctx: u32, ring: Option<u32>) -> Pending<u32> {
-        Pending { element: fence as u32, response: Vec::new(), fence, ctx, ring }
+        Pending { element: fence as u32, response: Vec::new(), fence, ctx, ring, since: std::time::Instant::now() }
     }
 
     #[test]

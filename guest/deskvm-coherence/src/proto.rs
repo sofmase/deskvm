@@ -1,9 +1,10 @@
-//! Wire protocol v2 (docs/SEAMLESS-APPS.md): `u32 len`, `u16 type`, `u16 reserved`, payload.
+//! Wire protocol v3 (docs/SEAMLESS-APPS.md): `u32 len`, `u16 type`, `u16 reserved`, payload.
 //! Little-endian; `str` = `u32 byte length` + UTF-8.
 
 use std::io::{self, Read};
 
-pub const VERSION: u32 = 2;
+/// 3: the host shows GPU buffers (GpuFrame, GpuDone).
+pub const VERSION: u32 = 3;
 
 // Guest -> host
 pub const T_HELLO: u16 = 1;
@@ -18,6 +19,7 @@ pub const T_CURSOR_IMAGE: u16 = 10;
 pub const T_WINDOW_SIZE: u16 = 11;
 pub const T_WINDOW_MINIMIZE: u16 = 12;
 pub const T_WORKSPACE_REPLY: u16 = 13;
+pub const T_GPU_FRAME: u16 = 14;
 
 /// WindowNew kinds.
 pub const KIND_NORMAL: u32 = 0;
@@ -38,6 +40,8 @@ pub enum HostMsg {
     Scroll { id: u32, dx: f64, dy: f64 },
     Launch { command: String },
     PointerLeave { id: u32 },
+    /// The host has shown the window's last GpuFrame.
+    GpuDone { id: u32, serial: u32 },
     SetMode { apps: bool },
     Clipboard { text: String },
     Unknown { ty: u16 },
@@ -91,6 +95,7 @@ pub fn read_msg(r: &mut impl Read) -> io::Result<HostMsg> {
         109 => HostMsg::PointerLeave { id: p.u32().ok_or_else(bad)? },
         110 => HostMsg::SetMode { apps: p.u32().ok_or_else(bad)? != 0 },
         111 => HostMsg::Clipboard { text: p.str().ok_or_else(bad)? },
+        113 => HostMsg::GpuDone { id: p.u32().ok_or_else(bad)?, serial: p.u32().ok_or_else(bad)? },
         112 if p.b.len() <= 4096 => HostMsg::Workspace(serde_json::from_slice(p.b).map_err(|_| bad())?),
         _ => HostMsg::Unknown { ty },
     };
@@ -202,6 +207,15 @@ pub fn cursor_image(w: u32, h: u32, hot_x: i32, hot_y: i32, bgra: &[u8]) -> Vec<
     let mut m = Msg::with_capacity(T_CURSOR_IMAGE, 16 + bgra.len()).u32(w).u32(h).i32(hot_x).i32(hot_y);
     m.0.extend_from_slice(bgra);
     m.finish()
+}
+/// The window's picture is the host's GPU resource `res` (`size` pixels; the window's content
+/// at `crop`); flags bit 0: opaque (ignore alpha). The host's GpuDone echoes `serial`.
+pub fn gpu_frame(id: u32, res: u32, size: (i32, i32), crop: [i32; 4], opaque: bool, serial: u32) -> Vec<u8> {
+    let mut m = Msg::with_capacity(T_GPU_FRAME, 40).u32(id).u32(res).i32(size.0).i32(size.1);
+    for v in crop {
+        m = m.i32(v);
+    }
+    m.u32(opaque as u32).u32(serial).finish()
 }
 pub fn clipboard(text: &str) -> Vec<u8> {
     Msg::with_capacity(T_CLIPBOARD, text.len() + 4).str(text).finish()
