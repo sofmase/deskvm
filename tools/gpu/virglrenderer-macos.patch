@@ -1,5 +1,36 @@
+deskvm's changes to virglrenderer for macOS's OpenGL 4.1 core profile.
+
+1. GLSL. The macOS compiler lists no extension whose language is core in its
+   GLSL versions and rejects "#extension ... : require" for those, and it does
+   not take #version 130. Shaders use the GLSL version that made a required
+   extension core when the host has it, and leave out directives the version
+   already includes; the blitter uses #version 140.
+2. Integer vertex inputs. macOS converts glVertexAttribIPointer data to float
+   for inputs declared float, so integer inputs are declared as integers there
+   (as upstream already does for ARM). Upstream recorded which attributes are
+   integers only on hosts with ARB_vertex_attrib_binding (GL 4.3), so that
+   happens for every host now, and shaders with integer inputs or colour
+   outputs require the bit-conversion builtins (GLSL 3.30 or
+   ARB_shader_bit_encoding), which upstream only met on GLES hosts.
+   Constant (zero-stride) integer inputs are loaded with the integer entry
+   points.
+3. Multisampling. macOS has ARB_texture_storage but not
+   ARB_texture_storage_multisample, so upstream probed no multisample format
+   and the guest fell back to OpenGL 2.1. Probing, sample-count queries and
+   allocation fall back to glTexImage2DMultisample. The caps query also asked
+   for GL_ALIASED_POINT_SIZE_RANGE, which core profiles lack; macOS's error
+   then failed the 4-sample probe (GLES keeps the aliased query). With both
+   fixed the guest gets OpenGL 4.1 with real 4x multisampling. Image views,
+   which need immutable storage, are made only for immutable textures.
+4. CLEAR_TEXTURE on a host without clear_texture is refused rather than
+   calling a missing GL entry point, which aborts the process.
+
+Regenerate from a checkout of the pinned commit with the changes committed:
+  git diff <pin> HEAD > tools/gpu/virglrenderer-macos.patch (then restore
+  this header).
+
 diff --git a/src/vrend/vrend_blitter.h b/src/vrend/vrend_blitter.h
-index 91e2435..a4c0222 100644
+index 91e24352..a4c0222f 100644
 --- a/src/vrend/vrend_blitter.h
 +++ b/src/vrend/vrend_blitter.h
 @@ -30,7 +30,7 @@
@@ -20,31 +51,411 @@ index 91e2435..a4c0222 100644
     "// Blitter\n"                               \
  
  #define HEADER_GLES                             \
+diff --git a/src/vrend/vrend_formats.c b/src/vrend/vrend_formats.c
+index 670b3a40..ec34bd05 100644
+--- a/src/vrend/vrend_formats.c
++++ b/src/vrend/vrend_formats.c
+@@ -650,8 +650,14 @@ void vrend_check_texture_multisample(struct vrend_format_table *table,
+ {
+    bool is_desktop_gl = epoxy_is_desktop_gl();
+    for (int i = 0; i < VIRGL_FORMAT_MAX_EXTENDED; i++) {
+-      bool function_available =
+-         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) ? enable_storage : is_desktop_gl;
++      /* Formats with immutable storage still fall back to
++       * glTexImage2DMultisample on desktop GL when the multisample variant of
++       * texture storage is missing (macOS's GL 4.1 has ARB_texture_storage
++       * but not ARB_texture_storage_multisample). Skipping them would leave
++       * the guest with no multisample format and so without GL 3.0. */
++      bool use_storage = enable_storage &&
++                         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE);
++      bool function_available = use_storage || is_desktop_gl;
+ 
+       if (table[i].internalformat != 0 &&
+           !(table[i].flags & VIRGL_TEXTURE_CAN_MULTISAMPLE) &&
+@@ -659,7 +665,7 @@ void vrend_check_texture_multisample(struct vrend_format_table *table,
+          GLuint tex_id;
+          glGenTextures(1, &tex_id);
+          glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex_id);
+-         if (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) {
++         if (use_storage) {
+             glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2,
+                                       table[i].internalformat, 32, 32, GL_TRUE);
+          } else {
+@@ -702,7 +708,8 @@ bool vrend_check_framebuffer_mixed_color_attachements(void)
+ }
+ 
+ 
+-unsigned vrend_renderer_query_multisample_caps(unsigned max_samples, struct virgl_caps_v2 *caps)
++unsigned vrend_renderer_query_multisample_caps(unsigned max_samples, struct virgl_caps_v2 *caps,
++                                               bool use_storage)
+ {
+    GLuint tex;
+    GLuint fbo;
+@@ -724,7 +731,10 @@ unsigned vrend_renderer_query_multisample_caps(unsigned max_samples, struct virg
+          continue;
+       glGenTextures(1, &tex);
+       glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex);
+-      glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, test_num_samples[i], GL_RGBA32F, 64, 64, GL_TRUE);
++      if (use_storage)
++         glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, test_num_samples[i], GL_RGBA32F, 64, 64, GL_TRUE);
++      else
++         glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, test_num_samples[i], GL_RGBA32F, 64, 64, GL_TRUE);
+       status = glGetError();
+       if (status == GL_NO_ERROR) {
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 760813ad..b826e670 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -3456,6 +3456,13 @@ void vrend_bind_vertex_elements_state(struct vrend_context *ctx,
+       return;
+    }
+ 
++   /* The shader key needs the integer attributes also on hosts without
++    * vertex attrib binding (macOS's GL 4.1), which bind them at draw time. */
++   for (uint32_t i = 0; i < v->count; i++)
++      UPDATE_INT_SIGN_MASK(v->elements[i].base.src_format, i,
++                           v->signed_int_bitmask,
++                           v->unsigned_int_bitmask);
++
+    if (has_feature(feat_gles31_vertex_attrib_binding) && v->id == 0) {
+       glGenVertexArrays(1, &v->id);
+       glBindVertexArray(v->id);
+@@ -3464,9 +3471,6 @@ void vrend_bind_vertex_elements_state(struct vrend_context *ctx,
+          GLint size = !vrend_state.use_gles && (v->zyxw_bitmask & (1 << i)) ? GL_BGRA : ve->nr_chan;
+ 
+          if (util_format_is_pure_integer(ve->base.src_format)) {
+-            UPDATE_INT_SIGN_MASK(ve->base.src_format, i,
+-                                 v->signed_int_bitmask,
+-                                 v->unsigned_int_bitmask);
+             glVertexAttribIFormat(i, size, ve->type, ve->base.src_offset);
+          }
+          else
+@@ -4868,6 +4872,13 @@ int vrend_clear_texture(struct vrend_context* ctx,
+ {
+    GLenum format, type;
+ 
++   /* Without the extension the GL entry point is missing and libepoxy would
++    * abort the whole process; refuse the command instead. */
++   if (!has_feature(feat_clear_texture)) {
++      virgl_error("CLEAR_TEXTURE without host support for it\n");
++      return EINVAL;
++   }
++
+    enum virgl_formats fmt = res->base.format;
+    format = tex_conv_table[fmt].glformat;
+    type = tex_conv_table[fmt].gltype;
+@@ -5132,7 +5143,19 @@ static void vrend_draw_bind_vertex_legacy(struct vrend_context *ctx,
+          /* for 0 stride we are kinda screwed */
+          data = glMapBufferRange(GL_ARRAY_BUFFER, vbo->base.buffer_offset, ve->nr_chan * sizeof(GLfloat), GL_MAP_READ_BIT);
+ 
+-         switch (ve->nr_chan) {
++         bool is_sint = va->signed_int_bitmask & (1u << i);
++         bool is_uint = va->unsigned_int_bitmask & (1u << i);
++         if (is_sint || is_uint) {
++            /* Integer inputs take the integer entry points; the float ones
++             * would hand the shader converted values. */
++            GLint value[4] = {0, 0, 0, 1};
++            if (data)
++               memcpy(value, data, ve->nr_chan * sizeof(GLint));
++            if (is_sint)
++               glVertexAttribI4iv(loc, value);
++            else
++               glVertexAttribI4uiv(loc, (const GLuint *)value);
++         } else switch (ve->nr_chan) {
+          case 1:
+             glVertexAttrib1fv(loc, data);
+             break;
+@@ -5513,7 +5536,9 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+          /* Do we need a texture view? */
+          uint32_t num_layers = iview->u.tex.last_layer - first_layer + 1;
+ 
++         /* A view needs immutable storage; a mutable texture is bound whole. */
+          if (layered &&
++             has_bit(iview->texture->storage_bits, VREND_STORAGE_GL_IMMUTABLE) &&
+              (iview->u.tex.first_layer != 0 ||
+               num_layers != MAX2(iview->texture->base.array_size,  iview->texture->base.depth0))) {
+ 
+@@ -7560,6 +7585,11 @@ static bool use_integer(void) {
+        return false;
+    if (strcmp(a, "ARM") == 0)
+       return true;
++   /* macOS's OpenGL converts integer vertex data (glVertexAttribIPointer) to
++    * float when the shader declares the input as float, so the guest would
++    * see the value where it expects its bits. */
++   if (strcmp(a, "Apple") == 0)
++      return true;
+    return false;
+ }
+ 
+@@ -8683,7 +8713,10 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+    const bool format_can_texture_storage = has_feature(feat_texture_storage) &&
+         (tex_conv_table[format].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE);
+ 
+-   if (format_can_texture_storage)
++   /* Multisample textures get immutable storage only with
++    * ARB_texture_storage_multisample; see the allocation below. */
++   if (format_can_texture_storage &&
++       (pr->nr_samples <= 1 || has_feature(feat_storage_multisample)))
+       gr->storage_bits |= VREND_STORAGE_GL_IMMUTABLE;
+ 
+    if (!image_oes) {
+@@ -8755,7 +8788,7 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+       }
+ 
+       if (pr->nr_samples > 1) {
+-         if (format_can_texture_storage) {
++         if (format_can_texture_storage && has_feature(feat_storage_multisample)) {
+             if (gr->target == GL_TEXTURE_2D_MULTISAMPLE) {
+                glTexStorage2DMultisample(gr->target, pr->nr_samples,
+                                          internalformat, pr->width0, pr->height0,
+@@ -12449,7 +12482,13 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+    if (llvmpipe_string)
+       memcpy(llvmpipe_string, "LLVMPIPE", 8);
+ 
+-   glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, range);
++   /* GL_ALIASED_POINT_SIZE_RANGE is not in desktop core profiles: macOS's
++    * raises GL_INVALID_ENUM and leaves range unset, and the stale error then
++    * fails the next multisample probe (4 samples), capping the guest at 2
++    * samples and OpenGL 2.1. GL_POINT_SIZE_RANGE is the core equivalent.
++    * GLES has only the aliased query. */
++   glGetFloatv(vrend_state.use_core_profile && !vrend_state.use_gles ?
++               GL_POINT_SIZE_RANGE : GL_ALIASED_POINT_SIZE_RANGE, range);
+    caps->v2.min_aliased_point_size = range[0];
+    caps->v2.max_aliased_point_size = range[1];
+ 
+@@ -12562,8 +12601,13 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+          glGetIntegerv(GL_MAX_IMAGE_SAMPLES, (GLint*)&caps->v2.max_image_samples);
+    }
+ 
+-   if (has_feature(feat_storage_multisample))
+-      caps->v1.max_samples = vrend_renderer_query_multisample_caps(caps->v1.max_samples, &caps->v2);
++   /* Desktop GL can measure sample counts with glTexImage2DMultisample when
++    * the host lacks ARB_texture_storage_multisample (macOS's GL 4.1). */
++   if (has_feature(feat_storage_multisample) ||
++       (gl_ver > 0 && has_feature(feat_multisample)))
++      caps->v1.max_samples =
++         vrend_renderer_query_multisample_caps(caps->v1.max_samples, &caps->v2,
++                                               has_feature(feat_storage_multisample));
+ 
+    caps->v2.capability_bits |= VIRGL_CAP_TGSI_INVARIANT | VIRGL_CAP_SET_MIN_SAMPLES |
+                                VIRGL_CAP_TGSI_PRECISE | VIRGL_CAP_APP_TWEAK_SUPPORT;
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 8b59c2f7..a9840ecf 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -600,7 +600,8 @@ unsigned vrend_context_has_debug_flag(const struct vrend_context *ctx,
+                                       enum virgl_debug_flags flag);
+ 
+ unsigned vrend_renderer_query_multisample_caps(unsigned max_samples,
+-                                               struct virgl_caps_v2 *caps);
++                                               struct virgl_caps_v2 *caps,
++                                               bool use_storage);
+ 
+ struct gl_version {
+    uint32_t major;
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
-index 0bb26a3..f33d910 100644
+index 0bb26a35..2bcdf34a 100644
 --- a/src/vrend/vrend_shader.c
 +++ b/src/vrend/vrend_shader.c
-@@ -6371,7 +6371,8 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+@@ -1342,6 +1342,9 @@ iter_declaration(struct tgsi_iterate_context *iter,
+          ctx->inputs[i].type = get_type(ctx->key->vs.attrib_signed_int_bitmask,
+                                         ctx->key->vs.attrib_unsigned_int_bitmask,
+                                         decl->Range.First);
++         /* Integer inputs are converted with [u]intBitsToFloat. */
++         if (ctx->inputs[i].type != VEC_FLOAT)
++            ctx->shader_req_bits |= SHADER_REQ_INTS;
+       }
+       ctx->inputs[i].name = decl->Semantic.Name;
+       ctx->inputs[i].sid = decl->Semantic.Index;
+@@ -1748,6 +1751,9 @@ iter_declaration(struct tgsi_iterate_context *iter,
+             ctx->outputs[i].type = get_type(ctx->key->fs.cbufs_signed_int_bitmask,
+                                             ctx->key->fs.cbufs_unsigned_int_bitmask,
+                                             ctx->outputs[i].sid);
++            /* Integer colour outputs are written with floatBitsTo[U]int. */
++            if (ctx->outputs[i].type != VEC_FLOAT)
++               ctx->shader_req_bits |= SHADER_REQ_INTS;
+             name_prefix = ctx->key->fs.logicop_enabled ? "fsout_tmp" : "fsout";
+          } else {
+             if (ctx->glsl_ver_required < 140) {
+@@ -6245,6 +6251,54 @@ static void emit_ext(struct vrend_glsl_strbufs *glsl_strbufs, const char *name,
+    emit_ver_extf(glsl_strbufs, "#extension GL_%s : %s\n", name, verb);
+ }
+ 
++/* Desktop GLSL version whose core language includes each extension, for the
++ * extensions whose core names match the extension's (textureQueryLOD,
++ * gl_BaseVertexARB and anyInvocationARB do not, so they keep the directive).
++ * Core-profile compilers need not list extensions their version already
++ * includes, and macOS's rejects "#extension ... : require" for them. */
++static const struct {
++   const char *name;
++   unsigned version;
++} glsl_core_since[] = {
++   { "ARB_texture_rectangle", 140 },
++   { "ARB_draw_instanced", 140 },
++   { "ARB_uniform_buffer_object", 140 },
++   { "ARB_fragment_coord_conventions", 150 },
++   { "ARB_texture_multisample", 150 },
++   { "ARB_explicit_attrib_location", 330 },
++   { "ARB_shader_bit_encoding", 330 },
++   { "ARB_gpu_shader5", 400 },
++   { "ARB_texture_cube_map_array", 400 },
++   { "ARB_texture_gather", 400 },
++   { "ARB_sample_shading", 400 },
++   { "ARB_gpu_shader_fp64", 400 },
++   { "ARB_tessellation_shader", 400 },
++   { "ARB_separate_shader_objects", 410 },
++   { "ARB_viewport_array", 410 },
++};
++
++/* Require a desktop GL extension unless the shader's #version includes it. */
++static void emit_gl_ext(struct vrend_glsl_strbufs *glsl_strbufs, unsigned version,
++                        const char *name)
++{
++   for (unsigned i = 0; i < ARRAY_SIZE(glsl_core_since); i++) {
++      if (!strcmp(glsl_core_since[i].name, name) && version >= glsl_core_since[i].version)
++         return;
++   }
++   emit_ext(glsl_strbufs, name, "require");
++}
++
++/* Use the GLSL version that made a required desktop extension core when the
++ * host has that version, so emit_gl_ext() can leave its directive out. */
++static void require_core_glsl_for(struct dump_ctx *ctx, const char *name)
++{
++   for (unsigned i = 0; i < ARRAY_SIZE(glsl_core_since); i++) {
++      if (!strcmp(glsl_core_since[i].name, name) &&
++          glsl_core_since[i].version <= ctx->cfg->glsl_version)
++         ctx->glsl_ver_required = require_glsl_ver(ctx, glsl_core_since[i].version);
++   }
++}
++
+ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *glsl_strbufs)
+ {
+    if (ctx->cfg->use_gles) {
+@@ -6336,63 +6390,61 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+       emit_hdr(glsl_strbufs, "precision highp float;\n");
+       emit_hdr(glsl_strbufs, "precision highp int;\n");
+    } else {
+-      if (ctx->prog_type == TGSI_PROCESSOR_COMPUTE) {
+-         emit_ver_ext(glsl_strbufs, "#version 330\n");
+-         emit_ext(glsl_strbufs, "ARB_compute_shader", "require");
+-      } else {
+-         if (ctx->glsl_ver_required > 150)
+-            emit_ver_extf(glsl_strbufs, "#version %d\n", ctx->glsl_ver_required);
+-         else if (ctx->prog_type == TGSI_PROCESSOR_GEOMETRY ||
+-             ctx->prog_type == TGSI_PROCESSOR_TESS_EVAL ||
+-             ctx->prog_type == TGSI_PROCESSOR_TESS_CTRL ||
+-             ctx->glsl_ver_required == 150)
+-            emit_ver_ext(glsl_strbufs, "#version 150\n");
+-         else if (ctx->glsl_ver_required == 140)
+-            emit_ver_ext(glsl_strbufs, "#version 140\n");
+-         else
+-            emit_ver_ext(glsl_strbufs, "#version 130\n");
+-      }
++      unsigned version;
++      if (ctx->prog_type == TGSI_PROCESSOR_COMPUTE)
++         version = 330;
++      else if (ctx->glsl_ver_required > 150)
++         version = ctx->glsl_ver_required;
++      else if (ctx->prog_type == TGSI_PROCESSOR_GEOMETRY ||
++               ctx->prog_type == TGSI_PROCESSOR_TESS_EVAL ||
++               ctx->prog_type == TGSI_PROCESSOR_TESS_CTRL ||
++               ctx->glsl_ver_required == 150)
++         version = 150;
++      else if (ctx->glsl_ver_required == 140)
++         version = 140;
++      else
++         version = 130;
++      emit_ver_extf(glsl_strbufs, "#version %u\n", version);
++      if (ctx->prog_type == TGSI_PROCESSOR_COMPUTE)
++         emit_gl_ext(glsl_strbufs, version, "ARB_compute_shader");
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_ENHANCED_LAYOUTS)
+-         emit_ext(glsl_strbufs, "ARB_enhanced_layouts", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_enhanced_layouts");
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_SEPERATE_SHADER_OBJECTS)
+-         emit_ext(glsl_strbufs, "ARB_separate_shader_objects", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_separate_shader_objects");
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_EXPLICIT_ATTRIB_LOCATION)
+-         emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_explicit_attrib_location");
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_ARRAYS_OF_ARRAYS)
+-         emit_ext(glsl_strbufs, "ARB_arrays_of_arrays", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_arrays_of_arrays");
+ 
+       if (ctx->prog_type == TGSI_PROCESSOR_TESS_CTRL ||
+           ctx->prog_type == TGSI_PROCESSOR_TESS_EVAL)
+-         emit_ext(glsl_strbufs, "ARB_tessellation_shader", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_tessellation_shader");
  
        if (ctx->prog_type == TGSI_PROCESSOR_VERTEX && ctx->cfg->use_explicit_locations)
-          emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
--      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx))
-+      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx) &&
-+          ctx->glsl_ver_required < 150)
-          emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
+-         emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_explicit_attrib_location");
+       if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx))
+-         emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_fragment_coord_conventions");
  
        if (ctx->ubo_used_mask)
-@@ -8259,6 +8260,13 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
-    if (ctx.shader_req_bits & SHADER_REQ_FP64)
-       ctx.glsl_ver_required = require_glsl_ver(&ctx, 150);
+-         emit_ext(glsl_strbufs, "ARB_uniform_buffer_object", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_uniform_buffer_object");
  
-+   /* Fragment coordinate layout qualifiers are core in GLSL 1.50. Core-profile
-+    * compilers that do not list ARB_fragment_coord_conventions (macOS) reject
-+    * the #extension directive, so use 1.50 when the host has it. */
-+   if (ctx.prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(&ctx) &&
-+       cfg->glsl_version >= 150)
-+      ctx.glsl_ver_required = require_glsl_ver(&ctx, 150);
+       if (ctx->num_cull_dist_prop || ctx->key->num_in_cull || ctx->key->num_out_cull)
+-         emit_ext(glsl_strbufs, "ARB_cull_distance", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_cull_distance");
+       if (ctx->ssbo_used_mask)
+-         emit_ext(glsl_strbufs, "ARB_shader_storage_buffer_object", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_shader_storage_buffer_object");
+ 
+       if (ctx->num_abo) {
+-         emit_ext(glsl_strbufs, "ARB_shader_atomic_counters", "require");
+-         emit_ext(glsl_strbufs, "ARB_shader_atomic_counter_ops", "require");
++         emit_gl_ext(glsl_strbufs, version, "ARB_shader_atomic_counters");
++         emit_gl_ext(glsl_strbufs, version, "ARB_shader_atomic_counter_ops");
+       }
+ 
+       for (uint32_t i = 0; i < ARRAY_SIZE(shader_req_table); i++) {
+-         if (shader_req_table[i].key == SHADER_REQ_SAMPLER_RECT && ctx->glsl_ver_required >= 140)
+-            continue;
+-
+          if (ctx->shader_req_bits & shader_req_table[i].key) {
+-            emit_ext(glsl_strbufs, shader_req_table[i].string, "require");
++            emit_gl_ext(glsl_strbufs, version, shader_req_table[i].string);
+          }
+       }
+    }
+@@ -8293,6 +8345,21 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
+       ctx.shader_req_bits |= SHADER_REQ_SHADER_NOPERSPECTIVE_INTERPOLATION;
+    }
+ 
++   /* Last, so every requirement added above raises the version. */
++   if (!cfg->use_gles) {
++      for (unsigned i = 0; i < ARRAY_SIZE(shader_req_table); i++) {
++         if (ctx.shader_req_bits & shader_req_table[i].key)
++            require_core_glsl_for(&ctx, shader_req_table[i].string);
++      }
++      if (ctx.prog_type == TGSI_PROCESSOR_TESS_CTRL ||
++          ctx.prog_type == TGSI_PROCESSOR_TESS_EVAL)
++         require_core_glsl_for(&ctx, "ARB_tessellation_shader");
++      if (ctx.prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(&ctx))
++         require_core_glsl_for(&ctx, "ARB_fragment_coord_conventions");
++      if (ctx.shader_req_bits & SHADER_REQ_SEPERATE_SHADER_OBJECTS)
++         require_core_glsl_for(&ctx, "ARB_separate_shader_objects");
++   }
 +
-    /* If we need a sysvalue UBO then we require GLSL 1.40 */
-    if (ctx.glsl_strbufs.required_sysval_uniform_decls)
-       ctx.glsl_ver_required = require_glsl_ver(&ctx, 140);
+    emit_header(&ctx, &ctx.glsl_strbufs);
+    ctx.glsl_ver_required = emit_ios(&ctx, &ctx.glsl_strbufs, &ctx.generic_ios,
+                                     &ctx.texcoord_ios, &ctx.patches_emitted_mask,
+@@ -8470,6 +8537,9 @@ bool vrend_shader_create_passthrough_tcs(const struct vrend_context *rctx,
+ 
+    handle_io_arrays(&ctx);
+ 
++   if (!cfg->use_gles)
++      require_core_glsl_for(&ctx, "ARB_tessellation_shader");
++
+    emit_header(&ctx, &ctx.glsl_strbufs);
+    ctx.glsl_ver_required = emit_ios(&ctx, &ctx.glsl_strbufs, &ctx.generic_ios,
+                                     &ctx.texcoord_ios, &ctx.patches_emitted_mask,

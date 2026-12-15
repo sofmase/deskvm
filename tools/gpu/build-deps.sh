@@ -35,8 +35,8 @@ meson setup "$work/libepoxy/build" "$work/libepoxy" --buildtype=release --prefix
 ninja -C "$work/libepoxy/build" install
 
 fetch "$VIRGL_URL" "$VIRGL_REV" "$work/virglrenderer"
-# macOS' core-profile GLSL compiler rejects #version 130 and the
-# ARB_fragment_coord_conventions directive; see the patch.
+# macOS's OpenGL 4.1 core profile needs a few changes (GLSL directives,
+# integer vertex inputs, multisampling); the patch's header lists them.
 git -C "$work/virglrenderer" apply "$root/tools/gpu/virglrenderer-macos.patch"
 PKG_CONFIG_PATH="$prefix/lib/pkgconfig" meson setup "$work/virglrenderer/build" "$work/virglrenderer" \
   --buildtype=release --prefix="$prefix" -Dtests=false -Dvenus=false -Dvideo=false

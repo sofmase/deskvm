@@ -159,7 +159,6 @@ Mesa virgl driver   Mesa venus driver              ▼
   (sommelier + a Mac compositor), not a desktop, and it tore.
 - **metal-virtio** (github.com/defilantech/metal-virtio, Apache-2.0, 2026-12-05): a custom
   virtio-gpu carrying Metal compute work (llama.cpp, MLX). Compute only, not graphics.
-- UTM issue #7921 asks for the same; open.
 - Nobody has published KWin/Plasma on this path yet.
 
 **Guest requirements.**
@@ -210,7 +209,7 @@ Mesa virgl driver   Mesa venus driver              ▼
 **Risks.**
 - The API is one release old; RiftVM reports no config-write callbacks (affects display
   resize and rules out a custom virtio-input).
-- virglrenderer on macOS lives in forks (slp's `0.10.4e-krunkit` for Venus; UTM's and RiftVM's
+- virglrenderer on macOS lives in forks (slp's `0.10.4e-krunkit` for Venus; RiftVM's and others
   for ANGLE); upstream virglrenderer 1.3.0 was reported incompatible with krunkit on Apple
   silicon. deskvm would carry a fork and its bugs (vzgpu found two).
 - A guest can crash the host side: virglrenderer runs inside deskvm's process. A bug there
@@ -297,7 +296,7 @@ GPU".
 memory reclaim, audio): `Mac window (Cocoa, gl=on) ← virglrenderer ← virtio-gpu-gl-pci ←
 Mesa virgl ← KWin Wayland`; idle about 7% of one core on an M4 Pro; Chrome reports hardware
 compositing and WebGL on `virgl (Apple M4 Pro)`. This is the only public KDE-on-a-Mac-GPU
-result found. UTM ships a similar patched QEMU (ANGLE).
+result found.
 
 **Fit for deskvm.** Poor. QEMU is a program, not a library: deskvm would ship and drive a
 QEMU binary per VM (GPL-2.0, source must be offered). It replaces VZ, so the same losses as
@@ -421,10 +420,18 @@ Answers to the open questions below, as far as this build goes:
 - Suspend: VZ refuses to save a VM with a custom device that does not support it, so a GPU VM
   shuts down instead of suspending. (The probe device supports save and restore; with VirGL the
   GPU state would have to be saved too.)
-- Apple's OpenGL 4.1, not ANGLE: no extra library, and it renders KWin and Plasma correctly
-  with two patches to virglrenderer (`tools/gpu/virglrenderer-macos.patch`: Apple's
-  core-profile compiler rejects `#version 130` and the `ARB_fragment_coord_conventions`
-  directive).
+- Apple's OpenGL 4.1, not ANGLE: no extra library. With deskvm's changes to virglrenderer
+  (`tools/gpu/virglrenderer-macos.patch`, its header lists them) the guest gets OpenGL 4.1 core
+  and compatibility with 4x multisampling, and KWin, Plasma and Firefox's hardware WebRender
+  draw correctly. The gaps it covers: the core-profile GLSL compiler lists no extension that is
+  core in its versions and rejects `#version 130`; no ARB_vertex_attrib_binding (integer vertex
+  inputs were read as floats); no ARB_texture_storage_multisample (the guest saw no multisample
+  format and fell back to OpenGL 2.1); `GL_ALIASED_POINT_SIZE_RANGE` is an error in the core
+  profile; no ARB_clear_texture.
+- Share-group visibility: a CGL context's commands are not seen by the other contexts until it
+  flushes, and `CGLSetCurrentContext` does not flush. `src/virgl.rs` flushes on every switch,
+  and after each batch of device work flushes and leaves no context current (the device queue
+  runs on changing worker threads).
 
 Building: `tools/gpu/build-deps.sh` builds libepoxy and virglrenderer from pinned sources with
 that patch into `target/gpu/lib`; `build.sh` copies both into the app. Without them the setting
@@ -441,7 +448,8 @@ distributions (Omarchy's Hyprland would need its own device selection).
   VZ graphics device?
 - What does `saveMachineState` do when a custom device has `supportsSaveRestore = false`?
 - ANGLE (GLES 3 on Metal) or Apple's deprecated OpenGL 4.1 under virglrenderer: which gives
-  KWin and Firefox the better GL? RiftVM uses ANGLE; try-omarchy uses native OpenGL.
+  KWin and Firefox the better GL? RiftVM uses ANGLE; try-omarchy uses native OpenGL. Answered
+  for now: Apple's OpenGL 4.1 with the patch gives the guest OpenGL 4.1 and runs both.
 - Is Fedora 43 at Mesa 26.2.4+ and kernel 7.2+ yet? (Needed only for Venus.)
 
 ## Sources
@@ -462,7 +470,6 @@ Custom-device projects
   https://medium.com/@everettjf/riftvm-running-3d-accelerated-omarchy-on-a-mac-with-macos-27s-custom-virtio-3f845e1dd08e
 - vzgpu: https://github.com/Quiet-Wolfe/vzgpu
 - metal-virtio: https://github.com/defilantech/metal-virtio
-- UTM issue #7921: https://github.com/utmapp/UTM/issues/7921
 
 libkrun / krunkit
 - libkrun (README, `include/libkrun.h` at v1.19.8 and main, `libkrun_display.h`,

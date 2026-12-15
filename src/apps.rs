@@ -889,7 +889,12 @@ define_class!(
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, e: &NSEvent) {
-            self.pointer(e);
+            // The window hands us moves over its title bar too (acceptsMouseMovedEvents). Sent
+            // on, the guest sees the pointer just above its window and shows a resize cursor
+            // there, which we would then put over the Mac title bar.
+            if self.over_content(e) {
+                self.pointer(e);
+            }
         }
 
         /// Entering shows the guest's cursor at once, not on the first move.
@@ -1221,6 +1226,13 @@ impl AppView {
         let r = w.contentRectForFrameRect(w.frame());
         let p = NSEvent::mouseLocation();
         w.isVisible() && p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
+    }
+
+    /// The event is over this view, not the window's title bar.
+    fn over_content(&self, e: &NSEvent) -> bool {
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        let b = self.bounds();
+        p.x >= 0.0 && p.y >= 0.0 && p.x < b.size.width && p.y < b.size.height
     }
 
     fn pointer(&self, e: &NSEvent) {

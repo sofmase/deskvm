@@ -329,10 +329,15 @@ extern "C" fn create_gl_context(_cookie: *mut c_void, _scanout: c_int, param: *m
 extern "C" fn destroy_gl_context(_cookie: *mut c_void, ctx: *mut c_void) {
     let mut gl = GL.lock().unwrap();
     if gl.current == ctx as usize {
-        unsafe { CGLSetCurrentContext(std::ptr::null_mut()) };
         gl.current = 0;
     }
-    unsafe { CGLDestroyContext(ctx) };
+    // A destroyed context must not stay current: CGLGetCurrentContext would keep returning it.
+    unsafe {
+        if CGLGetCurrentContext() == ctx {
+            CGLSetCurrentContext(std::ptr::null_mut());
+        }
+        CGLDestroyContext(ctx)
+    };
 }
 
 extern "C" fn make_current(_cookie: *mut c_void, _scanout: c_int, ctx: *mut c_void) -> c_int {
@@ -586,12 +591,22 @@ pub fn start() -> Result<String, String> {
     Ok(info)
 }
 
-/// Runs `f` on the renderer, with its GL context current on this thread.
+/// Runs `f` on the renderer, with its GL context current on this thread. Afterwards the work is
+/// flushed and no context is left current: the device queue runs on whichever worker thread is
+/// free, and a context left current on one thread could be destroyed from another, leaving the
+/// first with a dangling current context that the next switch would flush.
 pub fn with<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
     let mut slot = RENDERER.lock().unwrap();
     let r = slot.as_mut()?;
     restore_current();
-    Some(f(r))
+    let out = f(r);
+    unsafe {
+        if !CGLGetCurrentContext().is_null() {
+            glFlush();
+            CGLSetCurrentContext(std::ptr::null_mut());
+        }
+    }
+    Some(out)
 }
 
 /// Runs `f` on the renderer's bookkeeping, without touching GL (any thread).
