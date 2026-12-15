@@ -481,8 +481,9 @@ fn random_mac() -> String {
     format!("52:55:55:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
 }
 
-/// The fastest refresh rate among the Mac's screens (120 on ProMotion), for the guest
-/// display's EDID: the guest then draws as many frames as the Mac can show, and no more.
+/// The fastest refresh rate among the Mac's screens (120 on ProMotion), read once when the VM
+/// starts, for the guest display's EDID: the guest draws as many frames as the best screen can
+/// show. A VM shown only on a slower screen still draws at this rate (more frames than it shows).
 fn fastest_screen_hz() -> u32 {
     let fastest = objc2::MainThreadMarker::new()
         .and_then(|mtm| objc2_app_kit::NSScreen::screens(mtm).iter().map(|s| s.maximumFramesPerSecond()).max());

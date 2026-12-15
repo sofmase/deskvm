@@ -721,7 +721,7 @@ pub fn add_device(
         let _: () = msg_send![&*dc, setPCISubclassID: PCI_SUBCLASS_OTHER];
         let _: () = msg_send![&*dc, setVirtioQueueCount: QUEUES];
         let optional: Retained<VZVirtioFeatureSet> = msg_send![&*dc, optionalFeatures];
-        // EDID carries the display's 120 Hz refresh rate (see virgl::edid).
+        // EDID carries the refresh rate of the fastest Mac screen (see virgl::edid).
         let features = if virgl { F_VIRGL | F_EDID | F_CONTEXT_INIT } else { F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT };
         let _: () = msg_send![&*optional, setSubset0: features];
 

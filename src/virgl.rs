@@ -766,9 +766,16 @@ fn display_info(req: &[u8], size: (u32, u32)) -> Vec<u8> {
 /// display, and a DisplayID extension with its one timing. The guest compositor paces its
 /// output and its window captures (Apps mode) by this rate, so deskvm sets it to the fastest
 /// Mac screen's. The base block's own timing descriptor tops out at a 655 MHz pixel clock,
-/// below a Retina-sized display at 120 Hz.
+/// below a Retina-sized display at 120 Hz, so its first descriptor is the name instead.
+///
+/// Outside 64..=8192 pixels there is no EDID: the guest then makes its own modes from the
+/// display info, at 60 Hz. An EDID clamped to a different size would leave it no mode at all,
+/// as it drops a preferred mode that does not match the display info.
 pub fn edid(size: (u32, u32), hz: u32) -> Vec<u8> {
-    let (w, h) = (size.0.clamp(64, 8192), size.1.clamp(64, 8192));
+    if !(64..=8192).contains(&size.0) || !(64..=8192).contains(&size.1) {
+        return Vec::new();
+    }
+    let (w, h) = size;
     let hz = hz.clamp(24, 240);
     let mut base = [0u8; 128];
     base[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
@@ -811,7 +818,7 @@ pub fn edid(size: (u32, u32), hz: u32) -> Vec<u8> {
     let clock = (total * u64::from(hz)).div_ceil(10_000) as u32;
     let mut t = Vec::with_capacity(20);
     t.extend_from_slice(&(clock - 1).to_le_bytes()[..3]);
-    t.push(0x80); // preferred
+    t.push(0x88); // preferred, aspect ratio undefined
     // Each field is stored minus one; bit 15 of the sync offsets marks positive polarity.
     for v in [w, hblank, hfront | 0x8000, hsync, h, vblank, vfront, vsync] {
         t.extend_from_slice(&(v as u16 - 1).to_le_bytes());
@@ -1288,7 +1295,7 @@ mod tests {
         assert_eq!((s[0], s[1], s[4], s[6]), (0x13, 23, 0x03, 20));
         let t = &s[7..27];
         let f = |i: usize| u16::from_le_bytes([t[i], t[i + 1]]) + 1;
-        assert_eq!(t[3], 0x80, "preferred");
+        assert_eq!(t[3], 0x88, "preferred, aspect ratio undefined");
         assert_eq!((f(4), f(12)), (3024, 1964));
         // KWin caps window captures at the refresh rate's whole hertz.
         let mhz = edid_refresh_mhz(&e);
@@ -1304,6 +1311,10 @@ mod tests {
         assert_eq!(u32_at(&r, 0), Some(RESP_OK_EDID));
         assert_eq!(u32_at(&r, HDR_LEN), Some(256));
         assert_eq!(edid_response(&req, 1, (1512, 982), 120), Err(RESP_ERR_INVALID_PARAMETER));
+        // Too big for an EDID: size 0, so the guest falls back to modes from the display info.
+        let r = edid_response(&req, 0, (10240, 2880), 120).unwrap();
+        assert_eq!(r.len(), HDR_LEN + 8 + 1024);
+        assert_eq!(u32_at(&r, HDR_LEN), Some(0));
     }
 
     #[test]
