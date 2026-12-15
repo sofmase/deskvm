@@ -133,6 +133,7 @@ unsafe extern "C" {
     fn CGLCreateContext(pix: *mut c_void, share: *mut c_void, ctx: *mut *mut c_void) -> c_int;
     fn CGLDestroyContext(ctx: *mut c_void) -> c_int;
     fn CGLSetCurrentContext(ctx: *mut c_void) -> c_int;
+    fn CGLGetCurrentContext() -> *mut c_void;
     fn CGLTexImageIOSurface2D(
         ctx: *mut c_void,
         target: u32,
@@ -336,13 +337,27 @@ extern "C" fn destroy_gl_context(_cookie: *mut c_void, ctx: *mut c_void) {
 
 extern "C" fn make_current(_cookie: *mut c_void, _scanout: c_int, ctx: *mut c_void) -> c_int {
     GL.lock().unwrap().current = ctx as usize;
-    if unsafe { CGLSetCurrentContext(ctx) } == 0 { 0 } else { -22 }
+    if switch_context(ctx) == 0 { 0 } else { -22 }
+}
+
+/// Makes `ctx` current, flushing the context it replaces. On macOS a context's commands are not
+/// seen by the others in its share group until it flushes (Linux drivers flush on every
+/// switch), so without this one guest context, or the presenter, reads a texture before another
+/// finished drawing it: KWin's blur copied stale or empty pictures and the panel flickered.
+fn switch_context(ctx: *mut c_void) -> c_int {
+    unsafe {
+        let old = CGLGetCurrentContext();
+        if !old.is_null() && old != ctx {
+            glFlush();
+        }
+        CGLSetCurrentContext(ctx)
+    }
 }
 
 /// Makes current, on this thread, the context virglrenderer last asked for.
 fn restore_current() {
     let ctx = GL.lock().unwrap().current;
-    unsafe { CGLSetCurrentContext(ctx as *mut c_void) };
+    switch_context(ctx as *mut c_void);
 }
 
 // --- Showing the scanout ---------------------------------------------------------------------
@@ -372,7 +387,7 @@ impl Presenter {
         }
         let mut fbos = [0u32; 2];
         unsafe {
-            CGLSetCurrentContext(ctx);
+            switch_context(ctx);
             glGenFramebuffers(2, fbos.as_mut_ptr());
         }
         Some(Presenter { ctx: ctx as usize, fbos, size: (0, 0), surfaces: Vec::new(), back: 0 })
@@ -381,7 +396,7 @@ impl Presenter {
     /// Copies texture `tex` (w x h) into the next surface and returns it. `flip` turns it
     /// upside down on the way.
     fn copy(&mut self, tex: u32, w: u32, h: u32, flip: bool) -> Option<crate::apps::Surface> {
-        unsafe { CGLSetCurrentContext(self.ctx as *mut c_void) };
+        switch_context(self.ctx as *mut c_void);
         if self.size != (w, h) {
             for (_, t) in self.surfaces.drain(..) {
                 unsafe { glDeleteTextures(1, &t) };
