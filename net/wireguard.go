@@ -358,7 +358,6 @@ func (w *wireguardOverlay) Status() Status {
 	return w.st
 }
 
-func (w *wireguardOverlay) GuestPorts([]uint16) {}
 
 func (w *wireguardOverlay) Close() error {
 	if w.dev != nil {

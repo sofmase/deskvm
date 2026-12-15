@@ -333,7 +333,7 @@ fn net_api(cfg: &Config, path: &str, body: Option<&str>) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
+fn refresh_net(cfg: &Config) {
     let Ok(text) = net_api(cfg, "/status.txt", None) else {
         NET.lock().unwrap().remove(&cfg.name);
         return;
@@ -355,11 +355,6 @@ fn refresh_net(cfg: &Config, ports: &[(u16, String)]) {
             "paused" => st.paused = v == "true",
             _ => {}
         }
-    }
-    if st.mode == "netbird" {
-        // NetBird listens per port; tell it what the guest serves.
-        let list: Vec<String> = ports.iter().map(|p| p.0.to_string()).collect();
-        let _ = net_api(cfg, "/ports", Some(&list.join(",")));
     }
     // Short names (`ssh mybox`) right away: the DHCP search domain only reaches the guest at its
     // next start, so tell its resolver now.
@@ -879,7 +874,7 @@ pub(crate) fn start_monitor() {
                 info.updated = Some(Instant::now());
                 if cfg.network == "user" {
                     sync_forwards(&cfg, &info.ports);
-                    refresh_net(&cfg, &info.ports);
+                    refresh_net(&cfg);
                 }
                 if cfg.supports_apps() && !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());

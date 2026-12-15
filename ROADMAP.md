@@ -40,7 +40,7 @@ A paired workspace can run an ordinary command with [on-demand tool access](docs
 | Mac keyboard in the guest | – | option | – | n/a | ⌘ acts as Ctrl (⌘C, ⌘V, ⌘T) |
 | Display quality | – | retina toggle | – | n/a | Sharp (Retina, 2×) or Fast (1×, ~1.5–2× the frame rate on software rendering); the guest switches KDE's scale at boot via a settings share |
 | Window remembered | – | yes | – | n/a | size and full screen per VM; the guest boots at the window's size |
-| Private networks (Tailscale, NetBird, Cloudflare One, WireGuard) | – | – | – | – | per VM, run on the Mac, nothing installed in the guest |
+| Private networks (Tailscale, Cloudflare One, WireGuard) | – | – | – | – | per VM, run on the Mac, nothing installed in the guest |
 | Sound | – | yes | – | n/a | virtio-snd to the Mac's output (generic kernel modules) |
 
 ## Phase 1 (now)

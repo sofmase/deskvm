@@ -9,7 +9,7 @@ cargo build --release --locked
 cp target/release/deskvm target/release/deskvm.new
 codesign --force --sign - --entitlements deskvm.entitlements target/release/deskvm.new
 mv -f target/release/deskvm.new target/release/deskvm
-# deskvm-net: the network helper (gvproxy + Tailscale, NetBird, WireGuard). Optional: deskvm falls
+# deskvm-net: the network helper (gvproxy + Cloudflare WARP, Tailscale, WireGuard). Optional: deskvm falls
 # back to gvproxy when it is missing and no private network is set.
 if command -v go >/dev/null 2>&1; then
   (cd net && go build -mod=readonly -trimpath -ldflags "-s -w" -o ../target/release/deskvm-net.new .)

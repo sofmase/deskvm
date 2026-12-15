@@ -1,6 +1,6 @@
 // deskvm-net is the network for a deskvm VM: gvproxy's user-mode network (DHCP, DNS, NAT,
-// port forwarding) plus an optional private network, Tailscale, NetBird or WireGuard, that the
-// guest uses without installing anything. Tailnet addresses (or everything, for a WireGuard
+// port forwarding) plus an optional private network, Tailscale, Cloudflare WARP or WireGuard,
+// that the guest uses without installing anything. Tailnet addresses (or everything, for a WireGuard
 // full tunnel) are dialed through the embedded client; the rest goes out through the Mac.
 package main
 
@@ -58,8 +58,6 @@ type Overlay interface {
 	// Lookup answers a DNS name from the overlay (MagicDNS, or the tunnel's DNS server).
 	Lookup(name string) ([]net.IPAddr, bool)
 	Status() Status
-	// GuestPorts is the guest's listening TCP ports, for overlays that cannot accept any port.
-	GuestPorts(ports []uint16)
 	Close() error
 }
 
@@ -92,10 +90,10 @@ func main() {
 	flag.IntVar(&o.sshPort, "ssh-port", 0, "forward 127.0.0.1:PORT to the guest's SSH")
 	flag.StringVar(&o.deviceMAC, "device-mac", "", "the guest's MAC for the DHCP lease")
 	flag.StringVar(&o.guestIP, "guest-ip", defaultGuestIP, "the guest's IPv4 address on its isolated /24 network")
-	flag.StringVar(&o.mode, "mode", "none", "private network: none, tailscale, netbird, wireguard")
+	flag.StringVar(&o.mode, "mode", "none", "private network: none, tailscale, warp, cloudflare, wireguard")
 	flag.StringVar(&o.stateDir, "state", "", "directory for the private network's identity")
 	flag.StringVar(&o.hostname, "hostname", "deskvm", "the VM's name on the private network")
-	flag.StringVar(&o.controlURL, "control-url", "", "custom control/management server (Headscale, self-hosted NetBird)")
+	flag.StringVar(&o.controlURL, "control-url", "", "custom control server (Headscale) or Cloudflare One team")
 	flag.StringVar(&o.keyFile, "key-file", "", "file holding the auth or setup key")
 	flag.StringVar(&o.wgConfig, "wg-config", "", "WireGuard wg-quick .conf (Surfshark, Mullvad, Proton, your own)")
 	flag.StringVar(&o.logFile, "log-file", "", "log here instead of stderr")
@@ -293,8 +291,6 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 		return nil, nil
 	case "tailscale":
 		return newTailscale(o, guest), nil
-	case "netbird":
-		return newNetBird(o, guest)
 	case "wireguard":
 		return newWireGuard(o)
 	case "cloudflare":
@@ -307,7 +303,7 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 
 type guestDialer func(ctx context.Context, port uint16) (net.Conn, error)
 
-// apiMux serves GET /status and POST /ports (comma-separated guest ports).
+// apiMux serves GET /status, /status.txt and POST /pause.
 func apiMux(o options, ov Overlay) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -338,19 +334,6 @@ func apiMux(o options, ov Overlay) http.Handler {
 			paused.Store(strings.TrimSpace(string(b)) == "1")
 		}
 		fmt.Fprintf(w, "paused=%t\n", paused.Load())
-	})
-	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-		var ports []uint16
-		for _, f := range strings.Split(string(b), ",") {
-			if p, err := strconv.ParseUint(strings.TrimSpace(f), 10, 16); err == nil && p > 0 {
-				ports = append(ports, uint16(p))
-			}
-		}
-		if ov != nil {
-			ov.GuestPorts(ports)
-		}
-		fmt.Fprintln(w, "ok")
 	})
 	return mux
 }

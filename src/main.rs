@@ -130,9 +130,9 @@ struct Config {
     /// Guest pixels per window point: 2 = Sharp (Retina), 1 = Fast (a quarter of the pixels
     /// to draw; the VM has no GPU, so every pixel costs CPU).
     display_scale: u8,
-    /// Private network the VM joins through deskvm-net: "", "tailscale", "netbird", "wireguard".
+    /// Private network the VM joins through deskvm-net: "", "warp", "cloudflare", "tailscale", "wireguard".
     overlay: String,
-    /// Custom control / management server (Headscale, self-hosted NetBird); empty for the default.
+    /// Custom control server (Headscale) or Cloudflare One team; empty for the default.
     overlay_url: String,
     /// The private network is turned off: traffic goes direct (switchable while running).
     overlay_paused: bool,
@@ -232,7 +232,8 @@ impl Config {
             pending_hostname: get("pending_hostname", ""),
             fullscreen: get("fullscreen", "0") == "1",
             display_scale,
-            overlay: get("overlay", ""),
+            // NetBird was removed; a VM that used it starts without a private network.
+            overlay: Some(get("overlay", "")).filter(|o| o != "netbird").unwrap_or_default(),
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",

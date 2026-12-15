@@ -198,7 +198,6 @@ func (t *tailscaleOverlay) Status() Status {
 	return t.st
 }
 
-func (t *tailscaleOverlay) GuestPorts([]uint16) {} // the fallback handler takes every port
 
 func (t *tailscaleOverlay) Close() error {
 	if t.srv != nil {

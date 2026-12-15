@@ -505,7 +505,6 @@ func (c *cloudflareOverlay) Status() Status {
 	return c.st
 }
 
-func (c *cloudflareOverlay) GuestPorts([]uint16) {}
 
 func (c *cloudflareOverlay) Close() error {
 	if wg := c.inner(); wg != nil {

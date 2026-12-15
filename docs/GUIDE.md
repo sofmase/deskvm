@@ -198,7 +198,7 @@ deskvm clone NAME NEW
 deskvm share NAME FOLDER [--ro] | unshare NAME SHARE
 deskvm suspend NAME
 deskvm display NAME sharp|fast
-deskvm network NAME [off|warp|tailscale|netbird|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
+deskvm network NAME [off|warp|tailscale|cloudflare|wireguard] [--url URL] [--key KEY] [--conf FILE]
 deskvm network NAME enable-private  switch an existing stopped NAT VM to private-capable networking
 deskvm network NAME pause|resume  turn the private network off or on, at once
 deskvm app NAME COMMAND…          run a guest app as its own Mac window (seamless apps, stage 1)

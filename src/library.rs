@@ -723,19 +723,17 @@ fn dump_view(v: &NSView, depth: usize, out: &mut String) {
 }
 
 /// Private networks deskvm-net can join: (vm.conf value, menu title).
-const OVERLAYS: [(&str, &str); 5] = [
+const OVERLAYS: [(&str, &str); 4] = [
     ("", "Off"),
     ("warp", "Cloudflare WARP (free, WARP+ or team)"),
     ("tailscale", "Tailscale"),
-    ("netbird", "NetBird"),
     ("wireguard", "WireGuard (Surfshark, Mullvad, Proton…)"),
 ];
 
-/// The server each network uses unless you run your own (Headscale, self-hosted NetBird).
+/// The server each network uses unless you run your own (Headscale).
 fn overlay_default_url(mode: &str) -> &'static str {
     match mode {
         "tailscale" => "https://controlplane.tailscale.com",
-        "netbird" => "https://api.netbird.io:443",
         _ => "",
     }
 }
@@ -745,7 +743,7 @@ pub(crate) fn set_overlay(cfg: &mut Config, mode: &str, url: &str, key: Option<&
     // "cloudflare" (a team) is WARP with a team name now.
     let mode = if mode == "cloudflare" { "warp" } else { mode };
     if !OVERLAYS.iter().any(|(k, _)| *k == mode) {
-        return Err(format!("unknown private network {mode:?} (use warp, tailscale, netbird, wireguard or off)"));
+        return Err(format!("unknown private network {mode:?} (use warp, tailscale, wireguard or off)"));
     }
     if let Some(k) = key {
         use std::os::unix::fs::OpenOptionsExt;
@@ -2140,7 +2138,7 @@ impl Manager {
         }
     }
 
-    /// Tailscale, NetBird or WireGuard for this VM, run by deskvm-net on the Mac: nothing to
+    /// Cloudflare WARP, Tailscale or WireGuard for this VM, run by deskvm-net on the Mac: nothing to
     /// install in the guest.
     fn pane_private_network(&self, f: &mut Form, p: &mut Pane, cfg: &Config) {
         f.section("Private network");
@@ -2229,7 +2227,6 @@ impl Manager {
         let has_conf = crate::wireguard_conf_file(&cfg).exists();
         let (url_hint, key_hint) = match mode {
             "tailscale" => ("Tailscale's own server; or your Headscale URL", if has_key { "Saved. Leave empty to keep it." } else { "Auth key, optional: you can sign in instead" }),
-            "netbird" => ("NetBird's cloud; or your self-hosted server", if has_key { "Saved. Leave empty to keep it." } else { "Setup key (NetBird dashboard → Setup Keys)" }),
             "warp" => (
                 "Zero Trust team, e.g. acme; empty for WARP",
                 if has_key { "Saved. Leave empty to keep it." } else { "Optional: WARP+ key, or team sign-in link" },
@@ -2249,10 +2246,10 @@ impl Manager {
             }
         };
         if let Some(f) = p.fields.get("ov_url") {
-            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "warp"));
+            f.setEnabled(matches!(mode, "tailscale" | "warp"));
         }
         if let Some(f) = p.fields.get("ov_key") {
-            f.setEnabled(matches!(mode, "tailscale" | "netbird" | "warp"));
+            f.setEnabled(matches!(mode, "tailscale" | "warp"));
         }
         on("ov_conf", mode == "wireguard");
         if let Some(b) = p.buttons.get("ov_toggle") {
