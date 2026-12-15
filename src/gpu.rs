@@ -179,6 +179,21 @@ define_class!(
         fn will_reset(&self, _device: &VZCustomVirtioDevice) {
             self.log("reset");
         }
+
+        // The probe keeps no state of its own (requests are answered as they come), so a
+        // suspend saves nothing for it; the framework keeps the queues. Without these two (and
+        // supportsSaveRestore) Virtualization refuses to suspend a VM with a custom device.
+        #[unsafe(method(customVirtioDeviceSaveStateForRestore:))]
+        fn save_state(&self, _device: &VZCustomVirtioDevice) -> *mut NSData {
+            self.log("save state");
+            Retained::autorelease_return(NSData::new())
+        }
+
+        #[unsafe(method(customVirtioDeviceShouldRestore:saveState:))]
+        fn should_restore(&self, _device: &VZCustomVirtioDevice, state: &NSData) -> Bool {
+            self.log(&format!("restore ({} bytes)", state.len()));
+            Bool::YES
+        }
     }
 );
 
@@ -358,6 +373,7 @@ pub fn add_probe(conf: &VZVirtualMachineConfiguration, dir: &Path) -> Result<(),
             delegate: &*device
         ];
         let _: () = msg_send![&*dc, setProvider: &*provider];
+        let _: () = msg_send![&*dc, setSupportsSaveRestore: true];
         let _: () = msg_send![conf, setCustomVirtioDevices: &*NSArray::from_retained_slice(&[dc])];
     }
     let mut keep = KEEP.lock().unwrap();
