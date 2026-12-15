@@ -32,6 +32,7 @@ const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_GET_EDID: u32 = 0x010a;
 const CMD_CTX_CREATE: u32 = 0x0200;
 const CMD_CTX_DESTROY: u32 = 0x0201;
 const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
@@ -45,6 +46,7 @@ const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_OK_EDID: u32 = 0x1104;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
@@ -618,6 +620,8 @@ pub struct Renderer {
     pub info: String,
     /// The size the guest is offered for its one display, in pixels.
     pub display: (u32, u32),
+    /// The refresh rate the display reports in its EDID, in Hz (see [`edid`]).
+    pub refresh: u32,
     /// The resource the guest shows on the display, if any.
     scanout: Option<u32>,
     /// Nobody sees the display (Apps mode): flushes copy nothing.
@@ -673,6 +677,7 @@ pub fn start() -> Result<String, String> {
         contexts: Vec::new(),
         info: String::new(),
         display: (1280, 800),
+        refresh: 60,
         scanout: None,
         hide_scanout: false,
         presenter: None,
@@ -755,6 +760,89 @@ fn display_info(req: &[u8], size: (u32, u32)) -> Vec<u8> {
         }
     }
     r
+}
+
+/// The EDID of a display of `size` refreshing at `hz`: an EDID 1.4 base block that names the
+/// display, and a DisplayID extension with its one timing. The guest compositor paces its
+/// output and its window captures (Apps mode) by this rate, so deskvm sets it to the fastest
+/// Mac screen's. The base block's own timing descriptor tops out at a 655 MHz pixel clock,
+/// below a Retina-sized display at 120 Hz.
+pub fn edid(size: (u32, u32), hz: u32) -> Vec<u8> {
+    let (w, h) = (size.0.clamp(64, 8192), size.1.clamp(64, 8192));
+    let hz = hz.clamp(24, 240);
+    let mut base = [0u8; 128];
+    base[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+    // Manufacturer "DVM" (three 5-bit letters) and product 1. KWin keeps an output's settings
+    // by these, so they stay the same at every size.
+    let letter = |c: u8| u16::from(c - b'A' + 1);
+    base[8..10].copy_from_slice(&((letter(b'D') << 10) | (letter(b'V') << 5) | letter(b'M')).to_be_bytes());
+    base[10] = 1;
+    base[17] = 35; // model year 2025
+    base[18] = 1;
+    base[19] = 4; // EDID 1.4
+    base[20] = 0xa5; // digital, 8 bits per colour, DisplayPort
+    base[23] = 120; // gamma 2.2
+    base[24] = 0x04; // RGB 4:4:4, sRGB is the default colour space
+    // sRGB primaries and D65 white as 10-bit fractions: red, green, blue, white (x, y).
+    let c: [u16; 8] = [655, 338, 307, 614, 154, 61, 320, 337];
+    let low = |i: usize| (c[i] & 3) as u8;
+    base[25] = (low(0) << 6) | (low(1) << 4) | (low(2) << 2) | low(3);
+    base[26] = (low(4) << 6) | (low(5) << 4) | (low(6) << 2) | low(7);
+    for (i, v) in c.iter().enumerate() {
+        base[27 + i] = (v >> 2) as u8;
+    }
+    base[38..54].fill(1); // no standard timings
+    // Four display descriptors: the name, then three dummies.
+    for (i, d) in base[54..126].chunks_exact_mut(18).enumerate() {
+        d[3] = if i == 0 { 0xfc } else { 0x10 };
+        if i == 0 {
+            d[5..18].copy_from_slice(b"DeskVM\n      ");
+        }
+    }
+    base[126] = 1; // one extension
+    base[127] = checksum(&base[..127]);
+
+    // DisplayID 1.3 section: one Type I detailed timing data block.
+    let (hfront, hsync, hblank) = (48u32, 32u32, 160u32);
+    let (vfront, vsync, vblank) = (3u32, 6u32, 60u32);
+    let total = u64::from(w + hblank) * u64::from(h + vblank);
+    // The pixel clock in 10 kHz units, rounded up so the rate is at least `hz`: KWin caps
+    // window captures at the whole hertz below it.
+    let clock = (total * u64::from(hz)).div_ceil(10_000) as u32;
+    let mut t = Vec::with_capacity(20);
+    t.extend_from_slice(&(clock - 1).to_le_bytes()[..3]);
+    t.push(0x80); // preferred
+    // Each field is stored minus one; bit 15 of the sync offsets marks positive polarity.
+    for v in [w, hblank, hfront | 0x8000, hsync, h, vblank, vfront, vsync] {
+        t.extend_from_slice(&(v as u16 - 1).to_le_bytes());
+    }
+    let mut ext = [0u8; 128];
+    ext[0] = 0x70; // DisplayID extension
+    let section = [0x13, 3 + 20, 0, 0, 0x03, 0, 20];
+    ext[1..8].copy_from_slice(&section);
+    ext[8..28].copy_from_slice(&t);
+    ext[28] = checksum(&ext[1..28]);
+    ext[127] = checksum(&ext[..127]);
+    [base, ext].concat()
+}
+
+/// The byte that makes `b` plus itself sum to zero, as EDID blocks and DisplayID sections need.
+fn checksum(b: &[u8]) -> u8 {
+    0u8.wrapping_sub(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)))
+}
+
+/// `RESP_OK_EDID` for scanout 0 at `size` and `hz`; other scanouts have no display.
+fn edid_response(req: &[u8], scanout: u32, size: (u32, u32), hz: u32) -> Result<Vec<u8>, u32> {
+    if scanout != 0 {
+        return Err(RESP_ERR_INVALID_PARAMETER);
+    }
+    let data = edid(size, hz);
+    let mut r = header(req, RESP_OK_EDID);
+    r.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&data);
+    r.resize(HDR_LEN + 8 + 1024, 0);
+    Ok(r)
 }
 
 /// A response header echoing the request's fence and context.
@@ -876,6 +964,10 @@ impl Renderer {
         let w = |i: usize| u32_at(b, i * 4).unwrap_or(0);
         match kind {
             CMD_GET_DISPLAY_INFO => Ok(display_info(req, self.display)),
+            CMD_GET_EDID => {
+                need(4)?;
+                edid_response(req, w(0), self.display, self.refresh)
+            }
             CMD_GET_CAPSET_INFO => {
                 need(4)?;
                 let index = w(0) as usize;
@@ -1162,6 +1254,56 @@ mod tests {
         assert_eq!(u32_at(&r, 0), Some(RESP_OK_DISPLAY_INFO));
         assert_eq!((u32_at(&r, 32), u32_at(&r, 36), u32_at(&r, 40)), (Some(3024), Some(1606), Some(1)));
         assert_eq!(u32_at(&r, HDR_LEN + 24 + 16), Some(0));
+    }
+
+    /// The refresh rate KWin computes from an EDID's DisplayID timing, in mHz.
+    fn edid_refresh_mhz(e: &[u8]) -> u64 {
+        let t = &e[136..156];
+        let f = |i: usize| u64::from(u16::from_le_bytes([t[i], t[i + 1]]) & 0x7fff) + 1;
+        let clock_khz = (u64::from(u32::from_le_bytes([t[0], t[1], t[2], 0])) + 1) * 10;
+        let (htotal, vtotal) = (f(4) + f(6), f(12) + f(14));
+        (clock_khz * 1_000_000 / htotal + vtotal / 2) / vtotal
+    }
+
+    #[test]
+    fn edid_follows_the_requested_refresh() {
+        for (size, hz) in [((1512, 982), 60), ((3024, 1964), 120), ((5120, 2880), 144), ((64, 64), 240)] {
+            // KWin takes the whole hertz of the mHz rate, so this must be exactly `hz`.
+            let mhz = edid_refresh_mhz(&edid(size, hz));
+            assert_eq!(mhz / 1000, u64::from(hz), "{size:?}: {mhz} mHz");
+        }
+    }
+
+    #[test]
+    fn edid_reports_the_display_at_120_hz() {
+        let e = edid((3024, 1964), 120);
+        assert_eq!(e.len(), 256);
+        for block in e.chunks_exact(128) {
+            assert_eq!(block.iter().fold(0u8, |a, &x| a.wrapping_add(x)), 0, "block checksum");
+        }
+        assert_eq!(&e[..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        // DisplayID section: header, one 20-byte block, checksum.
+        let s = &e[129..157];
+        assert_eq!(s.iter().fold(0u8, |a, &x| a.wrapping_add(x)), 0, "section checksum");
+        assert_eq!((s[0], s[1], s[4], s[6]), (0x13, 23, 0x03, 20));
+        let t = &s[7..27];
+        let f = |i: usize| u16::from_le_bytes([t[i], t[i + 1]]) + 1;
+        assert_eq!(t[3], 0x80, "preferred");
+        assert_eq!((f(4), f(12)), (3024, 1964));
+        // KWin caps window captures at the refresh rate's whole hertz.
+        let mhz = edid_refresh_mhz(&e);
+        assert!((120_000..120_100).contains(&mhz), "{mhz}");
+    }
+
+    #[test]
+    fn edid_response_fills_the_guest_buffer() {
+        let mut req = vec![0u8; 32];
+        req[0..4].copy_from_slice(&CMD_GET_EDID.to_le_bytes());
+        let r = edid_response(&req, 0, (1512, 982), 120).unwrap();
+        assert_eq!(r.len(), HDR_LEN + 8 + 1024);
+        assert_eq!(u32_at(&r, 0), Some(RESP_OK_EDID));
+        assert_eq!(u32_at(&r, HDR_LEN), Some(256));
+        assert_eq!(edid_response(&req, 1, (1512, 982), 120), Err(RESP_ERR_INVALID_PARAMETER));
     }
 
     #[test]

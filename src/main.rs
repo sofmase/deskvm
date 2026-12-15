@@ -481,6 +481,14 @@ fn random_mac() -> String {
     format!("52:55:55:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
 }
 
+/// The fastest refresh rate among the Mac's screens (120 on ProMotion), for the guest
+/// display's EDID: the guest then draws as many frames as the Mac can show, and no more.
+fn fastest_screen_hz() -> u32 {
+    let fastest = objc2::MainThreadMarker::new()
+        .and_then(|mtm| objc2_app_kit::NSScreen::screens(mtm).iter().map(|s| s.maximumFramesPerSecond()).max());
+    fastest.map_or(60, |hz| hz.clamp(60, 240) as u32)
+}
+
 /// A file's lines indented for a `content: |` block in cloud-init's write_files.
 fn indent(t: &str) -> String {
     t.lines().map(|l| format!("      {l}\n")).collect()
@@ -1070,7 +1078,8 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         let gpu_ref: &VZGraphicsDeviceConfiguration = &gpu;
         conf.setGraphicsDevices(&NSArray::from_slice(&[gpu_ref]));
         if !cfg.gpu.is_empty() {
-            let note = gpu::add_device(&conf, &cfg.dir, cfg.gpu == "virgl", (cfg.width as u32, cfg.height as u32))?;
+            let display = (cfg.width as u32, cfg.height as u32);
+            let note = gpu::add_device(&conf, &cfg.dir, cfg.gpu == "virgl", display, fastest_screen_hz())?;
             vm_log(cfg, &format!("gpu: {} device added ({note}; see gpu.log)", cfg.gpu));
         }
         let kbd = VZUSBKeyboardConfiguration::new();

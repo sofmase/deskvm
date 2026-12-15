@@ -682,6 +682,7 @@ pub fn add_device(
     dir: &Path,
     virgl: bool,
     display: (u32, u32),
+    refresh: u32,
 ) -> Result<String, String> {
     if !supported() {
         return Err("gpu=probe and gpu=virgl need macOS 27 (custom Virtio devices)".into());
@@ -699,6 +700,7 @@ pub fn add_device(
         };
         let n = virgl::with_state(|r| {
             r.display = display;
+            r.refresh = refresh;
             r.num_capsets()
         })
         .unwrap_or(0);
@@ -719,7 +721,8 @@ pub fn add_device(
         let _: () = msg_send![&*dc, setPCISubclassID: PCI_SUBCLASS_OTHER];
         let _: () = msg_send![&*dc, setVirtioQueueCount: QUEUES];
         let optional: Retained<VZVirtioFeatureSet> = msg_send![&*dc, optionalFeatures];
-        let features = if virgl { F_VIRGL | F_CONTEXT_INIT } else { F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT };
+        // EDID carries the display's 120 Hz refresh rate (see virgl::edid).
+        let features = if virgl { F_VIRGL | F_EDID | F_CONTEXT_INIT } else { F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT };
         let _: () = msg_send![&*optional, setSubset0: features];
 
         let bytes = NSData::with_bytes(&device_config(virgl as u32, capsets));

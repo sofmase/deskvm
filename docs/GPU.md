@@ -473,6 +473,53 @@ the rest of the gap to 60 is in the guest's frame. `deskvm` `appstats` shows the
 Debian VMs get `deskvm-coherence` from the Debian template, which does not have protocol v3
 yet: such a guest keeps sending pixels until the template is rebuilt or the helper is updated.
 
+### The display's refresh rate (EDID)
+
+Without an EDID, the guest kernel offers virtio-gpu displays only at 60 Hz (CVT modes), and KWin
+paces everything by the output's rate: its frames, the frame callbacks apps draw by, and the
+window captures of Apps mode (`maxFramerate` is the output's whole hertz; frames that come sooner
+than `1000 / rate` ms after the last one wait). So Apps mode topped out near 60 frames a second.
+
+The virgl device now offers `VIRTIO_GPU_F_EDID` and answers `GET_EDID` (`src/virgl.rs` `edid`):
+an EDID 1.4 block named DeskVM, and a DisplayID extension with one Type I timing at the display's
+size and the fastest Mac screen's refresh rate (`NSScreen.maximumFramesPerSecond`, 120 on a
+ProMotion screen, 60 on most external ones). The base block's own timing field tops out at a
+655 MHz pixel clock, too low for 3024×1964 at 120 Hz. The guest re-reads the EDID on every display
+change, so the one mode always matches the window. The manufacturer and product stay the same at
+every size, so KWin keeps the output's settings.
+
+Measured on the owner's Debian VM (M4 Pro, 120 Hz screen), Apps mode, frames a second KWin hands
+to the stream:
+
+| | 60 Hz display | 120 Hz display |
+| --- | --- | --- |
+| es2gears (draws as fast as frame callbacks come) | 58 | 105–110 |
+| Chrome, requestAnimationFrame canvas | not measured | 106 (the page counts 140) |
+| Firefox, CSS animation and the owner's animated page | not measured | 96–110 |
+| Firefox, requestAnimationFrame | 52–55 | 60 |
+
+Firefox's own page timer stays at 60: its page refresh driver ticks on Firefox's 60 Hz global
+timer, though the window's Wayland vsync source gets real frame callbacks about 142 times a
+second (Firefox's `WidgetWayland` log). Firefox's compositor follows the window, so scrolling
+and CSS animations get the higher rate. Firefox's `layout.frame_rate=120` lifts the page timer to
+120; DeskVM does not set per-app preferences.
+
+Two things keep apps below a steady 120, both outside DeskVM:
+
+- virtio-gpu has no vblank. The kernel completes each page flip as soon as it is committed, and
+  for virgl (non-blob) scanout buffers it does not even wait for the host's answer to the flush,
+  so the host cannot pace the guest to the Mac's vsync. KWin schedules from those early
+  timestamps and runs its output about a quarter faster than the mode (apps get ~140–150 frame
+  callbacks a second at 120 Hz, ~68 at 60 Hz).
+- KWin's capture throttle is `1000 / rate` whole milliseconds (8 ms at 120 Hz). Frames arriving
+  faster wait for a timer, which delivers about 110 a second.
+
+Cost, Apps mode with the owner's two Firefox windows, one of them a page that animates all the
+time (~105 frames a second): DeskVM 31%, the Virtualization process 66% of a core; with es2gears
+streaming too, 57% and 101%. That is about twice dev.49's cost at about twice its frames.
+Desktop mode copies the scanout on every guest flush (about 125–160 a second at 120 Hz while
+something animates); not measured in Desktop mode yet.
+
 Not done: Venus (Vulkan), blob resources, a cursor plane, saving GPU state for suspend, other
 distributions (Omarchy's Hyprland would need its own device selection).
 
