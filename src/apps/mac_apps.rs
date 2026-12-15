@@ -406,7 +406,7 @@ impl Router {
                 return false;
             }
             WINDOW_NEW | WINDOW_TITLE | WINDOW_SIZE | WINDOW_MINIMIZE | WINDOW_MOVE | FRAME | SIZE_HINTS
-            | WINDOW_CLOSE => (),
+            | WINDOW_CLOSE | WINDOW_DECOR | WINDOW_DRAG | WINDOW_ZOOM => (),
             _ => return false,
         }
         let key = (self.conn, In(body).u32());

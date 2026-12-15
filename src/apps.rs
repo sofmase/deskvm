@@ -5,7 +5,7 @@
 //! and close requests back. Wire protocol v1 is in docs/SEAMLESS-APPS.md.
 
 use super::*;
-use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
+use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSTrackingArea, NSTrackingAreaOptions, NSWindowButton, NSWindowOrderingMode, NSWindowTitleVisibility};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFDictionary, CFString};
@@ -53,6 +53,11 @@ const CURSOR_IMAGE: u16 = 10;
 const WINDOW_SIZE: u16 = 11;
 const WINDOW_MINIMIZE: u16 = 12;
 const GPU_FRAME: u16 = 14;
+const WINDOW_DECOR: u16 = 15;
+const WINDOW_DRAG: u16 = 16;
+const WINDOW_ZOOM: u16 = 17;
+/// WindowNew/WindowDecor flags: the app draws its own title bar, so the Mac window hides its own.
+const OWN_TITLEBAR: u32 = 1;
 
 // ------------------------------------------------------------------ codec
 
@@ -121,7 +126,14 @@ enum Msg {
     Hello(u32),
     /// `parent` 0 = top level; else x, y are points from the parent's content top-left.
     /// kind: 0 normal, 1 dialog, 2 popup/menu/tooltip.
-    New { id: u32, w: i32, h: i32, title: String, app_id: String, parent: u32, x: i32, y: i32, kind: u32 },
+    /// flags: OWN_TITLEBAR.
+    New { id: u32, w: i32, h: i32, title: String, app_id: String, parent: u32, x: i32, y: i32, kind: u32, flags: u32 },
+    /// The window's flags changed after New.
+    Decor { id: u32, flags: u32 },
+    /// The app started moving its window (its own title bar): drag the Mac window.
+    Drag { id: u32 },
+    /// The app maximized a window that has its own title bar: zoom the Mac window.
+    Zoom { id: u32 },
     Move { id: u32, x: i32, y: i32 },
     Clip(String),
     Title { id: u32, title: String },
@@ -330,8 +342,13 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
                 let (w, h) = (r.i32(), r.i32());
                 let (title, app_id) = (r.str(), r.str());
                 let (parent, x, y, kind) = if version >= 2 { (r.u32(), r.i32(), r.i32(), r.u32()) } else { (0, 0, 0, 0) };
-                Msg::New { id, w, h, title, app_id, parent, x, y, kind }
+                // Older guests end before the flags (read as 0: the Mac title bar stays).
+                let flags = if version >= 2 { r.u32() } else { 0 };
+                Msg::New { id, w, h, title, app_id, parent, x, y, kind, flags }
             }
+            WINDOW_DECOR => Msg::Decor { id: r.u32(), flags: r.u32() },
+            WINDOW_DRAG => Msg::Drag { id: r.u32() },
+            WINDOW_ZOOM => Msg::Zoom { id: r.u32() },
             WINDOW_MOVE => Msg::Move { id: r.u32(), x: r.i32(), y: r.i32() },
             WINDOW_MINIMIZE => Msg::Minimize { id: r.u32() },
             WINDOW_SIZE => Msg::Size { id: r.u32(), w: r.i32(), h: r.i32(), cfgs: r.u32() },
@@ -524,7 +541,7 @@ fn on_main(conn: u64, msg: Msg) {
                     }
                 }
             }
-            Msg::New { id, w, h, title, app_id, parent, x, y, kind } => {
+            Msg::New { id, w, h, title, app_id, parent, x, y, kind, flags } => {
                 // KWin can report the Debian layer-shell desktop chrome as ordinary windows.
                 // Keep it in the guest display, including on older guest helpers.
                 if [title.as_str(), app_id.as_str()].iter().any(|name| {
@@ -535,7 +552,7 @@ fn on_main(conn: u64, msg: Msg) {
                 let view = AppView::new(&c.vm, id, c.tx.clone(), mtm);
                 let parent = c.windows.get(&parent).map(|p| p.window().retain());
                 let nth = c.windows.values().filter(|v| v.window().parentWindow().is_none()).count();
-                view.open(w, h, &title, &app_id, nth, parent.as_deref(), (x, y), kind);
+                view.open(w, h, &title, &app_id, nth, parent.as_deref(), (x, y), kind, flags);
                 if let Some(old) = c.windows.insert(id, view) {
                     closing.push(old);
                 }
@@ -543,6 +560,25 @@ fn on_main(conn: u64, msg: Msg) {
             Msg::Minimize { id } => {
                 if let Some(v) = c.windows.get(&id) {
                     v.window().miniaturize(None);
+                }
+            }
+            Msg::Decor { id, flags } => {
+                if let Some(v) = c.windows.get(&id) {
+                    let own = flags & OWN_TITLEBAR != 0;
+                    v.set_own_titlebar(own);
+                    vm_log_name(&c.vm, &format!("app window {id}: {} title bar", if own { "its own" } else { "the Mac" }));
+                }
+            }
+            Msg::Drag { id } => {
+                if let Some(v) = c.windows.get(&id) {
+                    let took = v.want_drag();
+                    vm_log_name(&c.vm, &format!("app window {id}: the app moves it{}", if took { "; the Mac drags it" } else { " (no button down here)" }));
+                }
+            }
+            Msg::Zoom { id } => {
+                if let Some(v) = c.windows.get(&id) {
+                    vm_log_name(&c.vm, &format!("app window {id}: the app maximized it; the Mac zooms it"));
+                    v.window().zoom(None);
                 }
             }
             Msg::Size { id, w, h, cfgs } => {
@@ -767,6 +803,10 @@ pub(crate) fn list(name: &str) -> String {
                 if w.isKeyWindow() { "\t(key)" } else if w.isMiniaturized() { "\t(minimized)" } else { "" },
                 v.surface_info()
             );
+            if v.ivars().own_titlebar.get() {
+                out.pop();
+                out += "\t(own title bar)\n";
+            }
         }
         out
     })
@@ -873,7 +913,19 @@ pub(crate) struct AppIvars {
     size: Cell<(i32, i32)>,
     /// Configures sent (the guest echoes its count in WindowSize; an older count is stale).
     cfgs: Cell<u32>,
+    /// The app draws its own title bar and the Mac window hides its own.
+    own_titlebar: Cell<bool>,
+    /// The app asked to move the window (DRAG_WANTED, started by the next mouse drag) or the
+    /// Mac is moving it (DRAGGING, until the button comes up).
+    drag: Cell<u8>,
+    /// The guest has our left button down (pressed in this view, not yet released).
+    left_down: Cell<bool>,
+    /// The title bar is being shown or hidden (the content size passes through other values).
+    restyling: Cell<bool>,
 }
+
+const DRAG_WANTED: u8 = 1;
+const DRAGGING: u8 = 2;
 
 define_class!(
     #[unsafe(super(NSView))]
@@ -898,6 +950,13 @@ define_class!(
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _n: &NSNotification) {
             self.configure();
+        }
+
+        /// Leaving full screen restores the style from before it: apply the current one (the
+        /// app may have switched its title bar meanwhile; the buttons come back otherwise).
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_full_screen(&self, _n: &NSNotification) {
+            titlebar_hidden(self.window(), self.ivars().own_titlebar.get());
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
@@ -929,6 +988,13 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
             true
+        }
+
+        /// The guest gets every click, also under a hidden title bar (an app's own title bar
+        /// and tabs are there); the Mac moves the window only when the app asks (`want_drag`).
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
         }
 
         #[unsafe(method(keyDown:))]
@@ -968,6 +1034,8 @@ define_class!(
             // The window hands us moves over its title bar too (acceptsMouseMovedEvents). Sent
             // on, the guest sees the pointer just above its window and shows a resize cursor
             // there, which we would then put over the Mac title bar.
+            // No button is down: a drag the Mac took over has ended.
+            self.ivars().drag.set(0);
             if self.over_content(e) {
                 self.pointer(e);
             }
@@ -981,7 +1049,18 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
-            self.pointer(e);
+            match self.ivars().drag.get() {
+                DRAG_WANTED => {
+                    // The app is moving its window: macOS moves the Mac one (screens, Spaces,
+                    // tiling), and the guest gets the button back so its move ends.
+                    self.ivars().drag.set(DRAGGING);
+                    self.ivars().left_down.set(false);
+                    self.window().performWindowDragWithEvent(e);
+                    self.button(e, 0x110, false);
+                }
+                DRAGGING => {}
+                _ => self.pointer(e),
+            }
         }
 
         #[unsafe(method(rightMouseDragged:))]
@@ -1009,12 +1088,19 @@ define_class!(
             let primary = e.modifierFlags().contains(NSEventModifierFlags::Function)
                 && personal::get(&self.ivars().vm).is_ok_and(|t| t.id() == "firefox");
             self.ivars().primary_click.set(primary);
+            self.ivars().drag.set(0);
+            self.ivars().left_down.set(!primary);
             self.button(e, if primary { 0x112 } else { 0x110 }, true);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
-            self.button(e, if self.ivars().primary_click.replace(false) { 0x112 } else { 0x110 }, false);
+            let primary = self.ivars().primary_click.replace(false);
+            self.ivars().left_down.set(false);
+            if self.ivars().drag.replace(0) == DRAGGING {
+                return; // the guest had its button back when the Mac took the drag
+            }
+            self.button(e, if primary { 0x112 } else { 0x110 }, false);
         }
 
         #[unsafe(method(rightMouseDown:))]
@@ -1054,6 +1140,22 @@ define_class!(
     }
 );
 
+/// Hide the Mac title bar (the app draws its own): the content fills the window, and the
+/// title and buttons go. The window stays titled, so it keeps its rounded corners, shadow,
+/// edge resizing, the Dock's minimize and full screen.
+fn titlebar_hidden(w: &NSWindow, hidden: bool) {
+    let mut mask = w.styleMask();
+    mask.set(NSWindowStyleMask::FullSizeContentView, hidden);
+    w.setStyleMask(mask);
+    w.setTitlebarAppearsTransparent(hidden);
+    w.setTitleVisibility(if hidden { NSWindowTitleVisibility::Hidden } else { NSWindowTitleVisibility::Visible });
+    for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+        if let Some(button) = w.standardWindowButton(b) {
+            button.setHidden(hidden);
+        }
+    }
+}
+
 impl AppView {
     fn new(vm: &str, id: u32, tx: mpsc::Sender<Vec<u8>>, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(AppIvars {
@@ -1067,6 +1169,10 @@ impl AppView {
             closed: Cell::new(false),
             size: Cell::new((0, 0)),
             cfgs: Cell::new(0),
+            own_titlebar: Cell::new(false),
+            drag: Cell::new(0),
+            left_down: Cell::new(false),
+            restyling: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -1080,7 +1186,7 @@ impl AppView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize, parent: Option<&NSWindow>, at: (i32, i32), kind: u32) {
+    fn open(&self, w: i32, h: i32, title: &str, app_id: &str, nth: usize, parent: Option<&NSWindow>, at: (i32, i32), kind: u32, flags: u32) {
         let mtm = self.mtm();
         let popup = parent.is_some() && kind == 2;
         // Apps that leave the size to the compositor (Firefox asks for ~300×300) get a usable
@@ -1121,6 +1227,11 @@ impl AppView {
         window.setContentView(Some(self));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.setAcceptsMouseMovedEvents(true);
+        if !popup && flags & OWN_TITLEBAR != 0 {
+            self.ivars().own_titlebar.set(true);
+            titlebar_hidden(&window, true);
+            window.setContentSize(NSSize::new(w, h));
+        }
         if let Some(p) = parent {
             // Menus, tooltips and dialogs ride on their parent window.
             unsafe { p.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
@@ -1172,6 +1283,33 @@ impl AppView {
         if personal::clipboard_allowed(&self.ivars().vm) {
             vm_log_name(&self.ivars().vm, &format!("app window {}: {label}", self.ivars().id));
         }
+    }
+
+    /// The app switched its own title bar on or off: show or hide the Mac one, keeping the
+    /// content (the guest window) where and as big as it is.
+    fn set_own_titlebar(&self, on: bool) {
+        let Some(w) = self.ivars().window.get() else { return };
+        // Popups are borderless (that mask is 0, so test for the title bar instead).
+        if !w.styleMask().contains(NSWindowStyleMask::Titled) || self.ivars().own_titlebar.replace(on) == on {
+            return;
+        }
+        let before = w.contentRectForFrameRect(w.frame());
+        // Changing the mask resizes the content for a moment: no Configure for that size.
+        self.ivars().restyling.set(true);
+        titlebar_hidden(w, on);
+        w.setFrame_display(w.frameRectForContentRect(before), true);
+        self.ivars().restyling.set(false);
+        self.configure();
+    }
+
+    /// The app started moving its window: the Mac takes over at the next drag of the left
+    /// button (a click that already ended does nothing).
+    fn want_drag(&self) -> bool {
+        if self.ivars().left_down.get() && self.ivars().drag.get() == 0 {
+            self.ivars().drag.set(DRAG_WANTED);
+            return true;
+        }
+        false
     }
 
     /// Put a child window at (x, y) points from its parent's content top-left.
@@ -1258,6 +1396,9 @@ impl AppView {
     /// Tell the guest the content size after a Mac resize.
     fn configure(&self) {
         let Some(w) = self.ivars().window.get() else { return };
+        if self.ivars().restyling.get() {
+            return;
+        }
         let r = w.contentRectForFrameRect(w.frame());
         let size = (r.size.width.round() as i32, r.size.height.round() as i32);
         if size != self.ivars().size.replace(size) {
@@ -1592,6 +1733,39 @@ pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
     let Some(v) = v else { return format!("{name}: no app window {id}\n") };
     v.window().setContentSize(NSSize::new(w, h));
     format!("{name}: window {id} resized to {w}x{h}\n")
+}
+
+/// Test hook: a left-button drag in app window `id` from (x, y) points (content top-left) by
+/// (dx, dy): press, ten moves 50 ms apart, release. The events go through the window like a
+/// person's (hit-testing, our handlers), without the window server.
+pub(crate) fn test_drag(name: &str, id: u32, x: f64, y: f64, dx: f64, dy: f64) -> String {
+    let v = STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(name).and_then(|i| s.conns.get(i)).and_then(|c| c.windows.get(&id).cloned())
+    });
+    let Some(v) = v else { return format!("{name}: no app window {id} in this process\n") };
+    for step in 0..=12u32 {
+        let v = v.clone();
+        let fire = RcBlock::new(move |_t: NonNull<NSTimer>| {
+            let w = v.window();
+            let k = f64::from(step.min(10)) / 10.0;
+            let at = v.convertPoint_toView(NSPoint::new(x + dx * k, y + dy * k), None);
+            let kind = match step {
+                0 => objc2_app_kit::NSEventType::LeftMouseDown,
+                12 => objc2_app_kit::NSEventType::LeftMouseUp,
+                _ => objc2_app_kit::NSEventType::LeftMouseDragged,
+            };
+            let ts = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, at, NSEventModifierFlags::empty(), ts, w.windowNumber(), None, 0, 1, if step == 12 { 0.0 } else { 1.0 },
+            );
+            if let Some(e) = e {
+                w.sendEvent(&e);
+            }
+        });
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.05 * f64::from(step) + 0.01, false, &fire) };
+    }
+    format!("{name}: dragging window {id} from {x},{y} by {dx},{dy}\n")
 }
 
 /// Test hook: app window `id`'s picture as a PNG at `path`.

@@ -3725,7 +3725,7 @@ impl Manager {
             "panel" if name.is_empty() => apps::show_status_panel(),
             "panel" => apps::test_status_panel(&name, &parts.collect::<Vec<_>>().join(" ")),
             "appstats" => apps::stats_text(),
-            "click" | "rclick" | "key" | "close" | "wresize" | "wpng" => {
+            "click" | "rclick" | "key" | "close" | "wresize" | "wpng" | "drag" => {
                 let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
                 match (cmd, &n[..]) {
                     ("click", [id, x, y]) => apps::test_input(&name, *id as u32, *x, *y, 0x110),
@@ -3736,7 +3736,8 @@ impl Manager {
                     ("close", [id]) => apps::test_close(&name, *id as u32),
                     ("wpng", [id]) => apps::test_png(&name, *id as u32, &vms_root().join(format!(".app-{name}-{}.png", *id as u32))),
                     ("wresize", [id, w, h]) => apps::test_resize(&name, *id as u32, *w, *h),
-                    _ => "usage: click|rclick NAME WINDOW X Y, key NAME WINDOW EVDEV..., close NAME WINDOW, wresize NAME WINDOW W H\n".into(),
+                    ("drag", [id, x, y, dx, dy]) => apps::test_drag(&name, *id as u32, *x, *y, *dx, *dy),
+                    _ => "usage: click|rclick NAME WINDOW X Y, key NAME WINDOW EVDEV..., close NAME WINDOW, wresize NAME WINDOW W H, drag NAME WINDOW X Y DX DY\n".into(),
                 }
             }
             "point" => {

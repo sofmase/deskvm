@@ -76,6 +76,11 @@ struct Info {
     /// X11 window id (Xwayland clients), else 0.
     x11: u32,
     no_border: bool,
+    maximized: bool,
+    full_screen: bool,
+    /// KWin's MaximizeArea for the window, and whether KWin hides maximized windows' borders.
+    area: [i32; 4],
+    borderless: bool,
     /// The whole screen in logical units (KWin's virtualScreenSize).
     screen: [i32; 2],
 }
@@ -131,6 +136,10 @@ impl Info {
             max: p("maxSize"),
             x11: v.get("x11").and_then(Value::as_u64).unwrap_or(0) as u32,
             no_border: b("noBorder"),
+            maximized: b("maximized"),
+            full_screen: b("fullScreen"),
+            area: r("area"),
+            borderless: b("borderless"),
             screen: p("screen"),
         })
     }
@@ -144,6 +153,47 @@ impl Info {
     fn managed_browser(&self) -> bool {
         self.normal && !self.minimized && self.x11 == 0
             && matches!(self.app_id().to_ascii_lowercase().as_str(), "firefox" | "firefox-esr" | "org.mozilla.firefox")
+    }
+    /// WindowNew/WindowDecor flags (`prev`: what the host has). A normal window or dialog
+    /// without KWin's decoration draws its own title bar (Firefox, Chrome, GTK apps); the
+    /// stream is the client area, so KWin's own title bar is never in it and the Mac keeps its
+    /// bar for the others. No change while the decoration says nothing about the app.
+    fn flags(&self, prev: u32) -> u32 {
+        if self.ambiguous() || self.maximized {
+            prev
+        } else {
+            self.own_flags()
+        }
+    }
+    /// The flags in WindowNew. The state is settled by then, so only full screen and a
+    /// borderless maximize leave the decoration ambiguous (no flag until the window leaves them).
+    fn first_flags(&self) -> u32 {
+        if self.full_screen || (self.borderless && self.maximized) {
+            0
+        } else {
+            self.own_flags()
+        }
+    }
+    /// Full screen drops KWin's decoration for every window, and so does maximizing when KWin
+    /// hides maximized windows' borders. KWin drops it (and moves the frame) before it reports
+    /// the new state, so a frame that fills the screen or that maximize area counts too.
+    fn ambiguous(&self) -> bool {
+        // Within a pixel: fractional scales may round the frame and the screen size apart.
+        let near = |a: [i32; 4], b: [i32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1);
+        let screen = [0, 0, self.screen[0], self.screen[1]];
+        self.full_screen || (self.screen[0] > 0 && near(self.frame, screen)) || (self.borderless && near(self.frame, self.area))
+    }
+    /// An app that asked to draw its own decoration (xdg-decoration client mode, GTK frame
+    /// extents) has no frame around its client area; KWin's `noBorder` stays false for it. On
+    /// Wayland `noBorder` means the user, a rule or a borderless maximize removed KWin's
+    /// decoration from an app that has no title bar of its own.
+    fn own_flags(&self) -> u32 {
+        let undecorated = self.frame == self.client && self.frame[2] > 0 && self.frame[3] > 0;
+        if undecorated && !(self.no_border && self.x11 == 0) && !self.popup && (self.normal || self.dialog) {
+            proto::FLAG_OWN_TITLEBAR
+        } else {
+            0
+        }
     }
     fn hints(&self) -> [i32; 4] {
         let f = |x: i32| if x <= 0 || x >= 32767 { 0 } else { x };
@@ -212,6 +262,13 @@ struct Win {
     size_check: Option<Instant>,
     /// Told the host about the current minimize (the guest window is being restored).
     min_sent: bool,
+    /// The flags the host has (WindowNew, WindowDecor).
+    a_flags: u32,
+    /// Whether the window was maximized when last seen (a new maximize zooms the Mac window).
+    a_max: bool,
+    /// When the host was last asked to zoom (at most once a second: an app that maximizes
+    /// again after every un-maximize must not flip the Mac window forever).
+    zoomed_at: Option<Instant>,
     store: Arc<Mutex<Store>>,
     in_flight: bool,
     streaming: bool,
@@ -1022,6 +1079,18 @@ impl App {
                     self.sync();
                 }
             }
+            "moveStart" => {
+                let id = v.get("id").and_then(Value::as_str).and_then(|u| self.by_uuid.get(u)).copied();
+                // Top-level windows only: the guest places child windows (WindowMove).
+                if let Some(w) = id.and_then(|id| self.wins.get(&id)) {
+                    if self.apps && self.connected() && w.announced && !w.info.popup && w.a_parent == 0 {
+                        if self.verbose {
+                            eprintln!("deskvm-coherence: window {} move started: the Mac drags it", w.id);
+                        }
+                        self.send(proto::window_drag(w.id), None);
+                    }
+                }
+            }
             "active" => {
                 self.active = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                 if self.verbose {
@@ -1113,6 +1182,9 @@ impl App {
                 cfgs: 0,
                 size_check: None,
                 min_sent: false,
+                a_flags: 0,
+                a_max: false,
+                zoomed_at: None,
                 store: Arc::new(Mutex::new(Store::new(self.scale))),
                 in_flight: false,
                 streaming: false,
@@ -1255,6 +1327,29 @@ impl App {
                 continue;
             }
             let (title, hints) = (w.info.title.clone(), w.info.hints());
+            let flags = if kind == proto::KIND_POPUP { 0 } else { w.info.flags(w.a_flags) };
+            // The app's own maximize button (or a double-click on its title bar) zooms the Mac
+            // window; the Configure that follows ends the KDE maximize at the Mac's size.
+            let wants_zoom = flags & proto::FLAG_OWN_TITLEBAR != 0 && parent == 0 && w.info.maximized && !w.a_max;
+            let zoom = wants_zoom && w.zoomed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            // A zoom held back by the limit is tried again on the window's next change.
+            let max_now = w.info.maximized && !(wants_zoom && !zoom);
+            if flags != w.a_flags {
+                self.send(proto::window_decor(id, flags), None);
+            }
+            if zoom {
+                if self.verbose {
+                    eprintln!("deskvm-coherence: window {id} maximized by the app: zoom");
+                }
+                self.send(proto::window_zoom(id), None);
+            }
+            let w = self.wins.get_mut(&id).unwrap();
+            w.a_flags = flags;
+            w.a_max = max_now;
+            if zoom {
+                w.zoomed_at = Some(Instant::now());
+            }
+            let w = &self.wins[&id];
             let (t_changed, p_changed, h_changed) = (w.a_title != title, parent != 0 && w.a_pos != pos, w.a_hints != hints);
             if t_changed {
                 self.send(proto::window_title(id, &title), None);
@@ -1284,10 +1379,14 @@ impl App {
         let scale = self.scale;
         let w = self.wins.get_mut(&id).unwrap();
         let i = &w.info;
-        let msg = proto::window_new(id, i.client[2], i.client[3], &i.title, i.app_id(), parent, pos.0, pos.1, kind);
+        // Nothing to keep yet: a window announced in full screen gets no flag until it leaves.
+        let flags = if kind == proto::KIND_POPUP { 0 } else { i.first_flags() };
+        // Open already maximized (an app restoring its last state): zoom the new Mac window.
+        let zoom = flags & proto::FLAG_OWN_TITLEBAR != 0 && parent == 0 && i.maximized;
+        let msg = proto::window_new(id, i.client[2], i.client[3], &i.title, i.app_id(), parent, pos.0, pos.1, kind, flags);
         let hints = i.hints();
         if self.verbose {
-            eprintln!("deskvm-coherence: WindowNew {id} {}x{} {:?} app={} parent={parent} pos={pos:?} kind={kind}", i.client[2], i.client[3], i.title, i.app_id());
+            eprintln!("deskvm-coherence: WindowNew {id} {}x{} {:?} app={} parent={parent} pos={pos:?} kind={kind} flags={flags}", i.client[2], i.client[3], i.title, i.app_id());
         }
         w.announced = true;
         // A static Firefox document can update its title while the initial
@@ -1304,6 +1403,9 @@ impl App {
         w.size_check = None;
         w.cfgs = 0; // a new host window has sent no Configure yet
         w.min_sent = false;
+        w.a_flags = flags;
+        w.a_max = w.info.maximized;
+        w.zoomed_at = zoom.then(Instant::now);
         w.in_flight = false;
         w.retries = 0;
         let mut st = Store::new(scale);
@@ -1317,6 +1419,9 @@ impl App {
         let uuid = w.info.uuid.clone();
         let store = w.store.clone();
         self.send(msg, None);
+        if zoom {
+            self.send(proto::window_zoom(id), None);
+        }
         if hints != [0; 4] {
             self.send(proto::size_hints(id, hints), None);
         }

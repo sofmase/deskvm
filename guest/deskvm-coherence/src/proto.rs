@@ -20,6 +20,13 @@ pub const T_WINDOW_SIZE: u16 = 11;
 pub const T_WINDOW_MINIMIZE: u16 = 12;
 pub const T_WORKSPACE_REPLY: u16 = 13;
 pub const T_GPU_FRAME: u16 = 14;
+pub const T_WINDOW_DECOR: u16 = 15;
+pub const T_WINDOW_DRAG: u16 = 16;
+pub const T_WINDOW_ZOOM: u16 = 17;
+
+/// WindowNew and WindowDecor flags: the app draws its own title bar (client-side decoration),
+/// so the host hides its own.
+pub const FLAG_OWN_TITLEBAR: u32 = 1;
 
 /// WindowNew kinds.
 pub const KIND_NORMAL: u32 = 0;
@@ -168,7 +175,7 @@ pub fn hello() -> Vec<u8> {
     Msg::new(T_HELLO).u32(VERSION).finish()
 }
 #[allow(clippy::too_many_arguments)]
-pub fn window_new(id: u32, w: i32, h: i32, title: &str, app_id: &str, parent: u32, x: i32, y: i32, kind: u32) -> Vec<u8> {
+pub fn window_new(id: u32, w: i32, h: i32, title: &str, app_id: &str, parent: u32, x: i32, y: i32, kind: u32, flags: u32) -> Vec<u8> {
     Msg::new(T_WINDOW_NEW)
         .u32(id)
         .i32(w)
@@ -179,7 +186,20 @@ pub fn window_new(id: u32, w: i32, h: i32, title: &str, app_id: &str, parent: u3
         .i32(x)
         .i32(y)
         .u32(kind)
+        .u32(flags)
         .finish()
+}
+/// The window's flags changed after WindowNew (an app switched its own title bar on or off).
+pub fn window_decor(id: u32, flags: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_DECOR).u32(id).u32(flags).finish()
+}
+/// The app started moving its window (dragging its own title bar): the host drags the Mac window.
+pub fn window_drag(id: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_DRAG).u32(id).finish()
+}
+/// The app maximized a window that has its own title bar: the host zooms the Mac window.
+pub fn window_zoom(id: u32) -> Vec<u8> {
+    Msg::new(T_WINDOW_ZOOM).u32(id).finish()
 }
 pub fn window_move(id: u32, x: i32, y: i32) -> Vec<u8> {
     Msg::new(T_WINDOW_MOVE).u32(id).i32(x).i32(y).finish()

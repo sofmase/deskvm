@@ -144,6 +144,46 @@ passes it to the presenter it starts (`DESKVM_SURFACES`), the presenter says hel
 of its own, and DeskVM only sends to the process ids of presenters it started (from the audit
 trailer). Without that rendezvous the pixels go over the presenter's socket as a Frame.
 
+
+## Windows that draw their own title bar (v3 hosts and guests, optional)
+
+Apps with client-side decorations (Firefox, Chrome, GTK apps) draw their own title bar inside
+the window. The stream is the client area, so KDE's own title bar (server-side decorations) is
+never in it: those windows keep the Mac title bar, and these hide it.
+- WindowNew ends with `u32 flags` (after `kind`); bit 0 (own title bar): a normal window or
+  dialog without KWin's decoration (its frame is its client area; KWin's `noBorder` stays
+  false for apps that asked to draw their own decoration, and on Wayland it marks windows the
+  user, a rule or a borderless maximize took the border from, which get no flag). The host hides its title bar: the content
+  fills the window, the title and the three buttons go, clicks under it reach the guest. The
+  window stays titled (rounded corners, shadow, edge resizing, Dock minimize, full screen).
+  Older guests end before the flags; the host reads 0 and keeps its bar.
+- Guest → host 15 WindowDecor: `u32 id, u32 flags`. The flags changed after WindowNew (KWin's
+  `decorationChanged`); the host shows or hides its bar and keeps the content rect.
+- Guest → host 16 WindowDrag: `u32 id` (top-level windows; the guest places child windows with
+  WindowMove). KWin started an interactive move of the window (the app
+  asked: its title bar was dragged; `interactiveMoveResizeStarted` with `move`). If the host's
+  left button is down in that window, its next drag event starts a native window drag
+  (`performWindowDragWithEvent:`: screens, Spaces, tiling) and the guest gets the button release,
+  which ends KWin's move. Otherwise (the click already ended) it does nothing.
+- Guest → host 17 WindowZoom: `u32 id`. A top-level window with its own title bar became
+  maximized in KDE (its maximize button, a title-bar double-click): the host zooms its window.
+  The Configure for the new size makes the guest's resize end the KDE maximize at that size,
+  so the app's button toggles the Mac zoom. At most one a second per window (an app that
+  maximizes again at once is zoomed on its next change); a window that opens maximized is
+  zoomed right after its WindowNew.
+
+Hosts that do not know these types ignore them; closing and minimizing need nothing new (the
+app closes its window, WindowMinimize).
+
+Limits: windows that draw no title bar at all also have no KWin frame (`mpv --no-border`,
+frameless Qt windows); they lose the Mac bar and can only be moved from inside the app. Full
+screen hides KWin's decoration for every window, and so does maximizing when KWin hides the
+borders of maximized windows. KWin drops the decoration before it reports the new state, so
+the flag is kept while a window is full screen or maximized, or its frame fills the screen (or
+the maximize area, with borderless maximized windows). A window announced full screen, or
+maximized with borderless maximized windows, gets no flag (and so a second bar) until it leaves
+that state. KWin 5.27 scripts cannot tell a maximized window, so no zoom there.
+
 ## Stages and tester checks
 
 Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):

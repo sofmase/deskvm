@@ -43,6 +43,10 @@ function info(w) {
         stack: w.stackingOrder === undefined ? 0 : w.stackingOrder,
         minimized: !!w.minimized, deleted: !!w.deleted, managed: w.managed === undefined ? true : !!w.managed,
         minSize: sz(w.minSize), maxSize: sz(w.maxSize), area: area,
+        // Fully maximized (KWin 6; 5.27 scripts cannot tell, so never there). Full screen hides
+        // KWin's decoration too, so the agent keeps a window's title-bar flag while it lasts.
+        maximized: w.maximizeMode === 3, fullScreen: !!w.fullScreen,
+        borderless: !!(typeof options !== "undefined" && options && options.borderlessMaximizedWindows),
         x11: w.windowId ? Number(w.windowId) : 0, noBorder: !!w.noBorder,
         screen: sz(K6 ? workspace.virtualScreenSize : workspace.displaySize),
         active: active() === w, internal: !!w.internalWindow, skipTaskbar: !!w.skipTaskbar, type: w.windowType
@@ -79,7 +83,8 @@ function watch(w) {
     var f = function () { update(w); };
     var names = ["captionChanged", "frameGeometryChanged", "stackingOrderChanged", "minimizedChanged",
         "clientMinimized", "clientUnminimized", "transientChanged", "windowClassChanged",
-        "desktopFileNameChanged", "minimizedChanged", "maximizedChanged"];
+        "desktopFileNameChanged", "minimizedChanged", "maximizedChanged", "decorationChanged",
+        "fullScreenChanged"];
     var seen = {};
     for (var i = 0; i < names.length; i++) {
         var n = names[i];
@@ -88,6 +93,20 @@ function watch(w) {
         try { if (w[n] && w[n].connect) w[n].connect(f); } catch (e) { }
     }
     try { if (w.damaged && w.damaged.connect) w.damaged.connect(function () { damaged(w); }); } catch (e) { }
+    // The app (its own title bar) or a shortcut started moving the window: the Mac window moves
+    // instead. KWin 6 and 5.27 name the signal differently; `move` is false for a resize.
+    var moved = function () { if (w.move) send({ t: "moveStart", id: idOf(w) }); };
+    var starts = ["interactiveMoveResizeStarted", "clientStartUserMovedResized"];
+    for (var j = 0; j < starts.length; j++) {
+        try { if (w[starts[j]] && w[starts[j]].connect) { w[starts[j]].connect(moved); break; } } catch (e) { }
+    }
+    // Pointer moves before the Mac took over moved the KDE window too: keep it on screen, where
+    // input reaches it.
+    var settled = function () { if (w.moveable !== false && !w.popupWindow) onScreen(w); };
+    var ends = ["interactiveMoveResizeFinished", "clientFinishUserMovedResized"];
+    for (var k = 0; k < ends.length; k++) {
+        try { if (w[ends[k]] && w[ends[k]].connect) { w[ends[k]].connect(settled); break; } } catch (e) { }
+    }
 }
 function added(w) { watch(w); update(w); }
 function removed(w) { var id = idOf(w); delete watched[id]; delete dmgOn[id]; delete dmg[id]; send({ t: "removed", id: id }); }
