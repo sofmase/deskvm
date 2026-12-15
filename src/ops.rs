@@ -734,6 +734,25 @@ if ! cmp -s "$loop" - <<'DESKVM_LOOP'
 then
   sudo -n install -m 755 /dev/stdin "$loop" <<'DESKVM_LOOP'
 {session_loop}DESKVM_LOOP
+  gpu_loop=1
+fi
+session_type={session_type_path}
+if ! cmp -s "$session_type" - <<'DESKVM_TYPE'
+{session_type}DESKVM_TYPE
+then
+  sudo -n install -d "$(dirname "$session_type")"
+  sudo -n install -m 644 /dev/stdin "$session_type" <<'DESKVM_TYPE'
+{session_type}DESKVM_TYPE
+  sudo -n systemctl daemon-reload
+fi
+# A VM that boots with the Mac GPU before its loop knew about it: start the desktop again in
+# the first minute of the boot (a new user manager, so KWin starts again too), so KWin draws on
+# the GPU. The setting only changes while the VM is shut down, and this runs right after
+# deskvm starts the VM.
+if [ -n "${{gpu_loop:-}}" ] && [ "$(cut -d. -f1 /proc/uptime)" -lt 60 ] \
+   && grep -l 0x0010 /sys/bus/virtio/devices/virtio*/device 2>/dev/null | while read f; do cut -c1 "${{f%/device}}/features"; done | grep -q 1; then
+  uid=$(id -u)
+  sudo -n sh -c "systemctl stop greetd && systemctl stop user@$uid.service && rm -f /run/greetd.run && systemctl start greetd" && echo gpu
 fi
 if ! cmp -s /etc/greetd/config.toml - <<'DESKVM_GREETD'
 {config}DESKVM_GREETD
@@ -757,10 +776,12 @@ if systemctl is-enabled --quiet greetd && {{ systemctl is-failed --quiet greetd 
   sudo -n systemctl restart greetd && echo restarted
 fi
 "#, loop_path = crate::debian::SESSION_LOOP_PATH, session_loop = crate::debian::SESSION_LOOP,
+        session_type_path = crate::debian::GREETD_SESSION_TYPE_PATH, session_type = crate::debian::GREETD_SESSION_TYPE,
         power_conf = crate::debian::POWER_KEY_CONF);
     match ssh_run(cfg, &script, Duration::from_secs(20)) {
         Ok(out) if out.contains("restarted") => crate::vm_log(cfg, "the desktop session had stopped: started it again"),
         Ok(out) if out.contains("fixed") => crate::vm_log(cfg, "greetd: the session now starts again after a logout"),
+        Ok(out) if out.contains("gpu") => crate::vm_log(cfg, "gpu: the desktop session started again to draw on the Mac GPU"),
         Ok(out) if out.contains("power") => crate::vm_log(cfg, "Shut Down and Restart now work with Plasma (logind takes the power key)"),
         Ok(_) => {}
         Err(e) => {

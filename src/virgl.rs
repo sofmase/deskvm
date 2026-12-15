@@ -2,15 +2,16 @@
 //! rendered on the Mac's GPU by virglrenderer through Apple's OpenGL (CGL, 4.1 core).
 //!
 //! - virglrenderer is loaded at run time (dlopen), so deskvm builds and runs without it. Looked
-//!   for in `DESKVM_VIRGL_LIB`, then the app's Frameworks folder, then the development build in
-//!   ~/vms/gpu-deps.
+//!   for in `DESKVM_VIRGL_LIB`, then the app's Frameworks folder (tools/gpu/build-deps.sh and
+//!   build.sh put it there).
 //! - virglrenderer keeps global state: one VM per deskvm process may use it.
 //! - Everything runs on the device's serial dispatch queue. GCD may move that queue between
 //!   threads, so each batch first makes current the GL context virglrenderer last asked for.
 //! - A fenced command is answered when its fence signals: virglrenderer reports that from
 //!   `virgl_renderer_poll`, which a timer on the queue calls while fences are outstanding.
-//! - No scanouts and no blob resources yet: the guest gets a render node for OpenGL; showing
-//!   its pictures is Stage 3.
+//! - One scanout (Stage 3): the guest's KWin can draw its desktop here. On each flush of the
+//!   scanout resource its GL texture is copied, on the GPU, into an IOSurface the VM window's
+//!   layer shows. No blob resources yet.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -132,7 +133,36 @@ unsafe extern "C" {
     fn CGLCreateContext(pix: *mut c_void, share: *mut c_void, ctx: *mut *mut c_void) -> c_int;
     fn CGLDestroyContext(ctx: *mut c_void) -> c_int;
     fn CGLSetCurrentContext(ctx: *mut c_void) -> c_int;
+    fn CGLTexImageIOSurface2D(
+        ctx: *mut c_void,
+        target: u32,
+        internal_format: u32,
+        width: i32,
+        height: i32,
+        format: u32,
+        kind: u32,
+        surface: *const c_void,
+        plane: u32,
+    ) -> c_int;
+    fn glGenFramebuffers(n: i32, ids: *mut u32);
+    fn glBindFramebuffer(target: u32, fb: u32);
+    fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
+    fn glBlitFramebuffer(sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32);
+    fn glGenTextures(n: i32, ids: *mut u32);
+    fn glDeleteTextures(n: i32, ids: *const u32);
+    fn glBindTexture(target: u32, tex: u32);
+    fn glFlush();
 }
+const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
+const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_TEXTURE_RECTANGLE: u32 = 0x84F5;
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_NEAREST: u32 = 0x2600;
+const GL_RGBA: u32 = 0x1908;
+const GL_BGRA: u32 = 0x80E1;
+const GL_UNSIGNED_INT_8_8_8_8_REV: u32 = 0x8367;
 const KCGLPFA_ACCELERATED: c_int = 73;
 const KCGLPFA_OPENGL_PROFILE: c_int = 99;
 const KCGL_OGLP_VERSION_GL4_CORE: c_int = 0x4100;
@@ -160,6 +190,27 @@ struct Lib {
     transfer_read_iov: unsafe extern "C" fn(u32, u32, u32, u32, u32, *mut VirglBox, u64, *mut IoVec, c_int) -> c_int,
     create_fence: unsafe extern "C" fn(c_int, u32) -> c_int,
     context_create_fence: unsafe extern "C" fn(u32, u32, u32, u64) -> c_int,
+    resource_get_info: unsafe extern "C" fn(c_int, *mut ResourceInfo) -> c_int,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ResourceInfo {
+    handle: u32,
+    virgl_format: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    flags: u32,
+    tex_id: u32,
+    stride: u32,
+    drm_fourcc: c_int,
+    fd: c_int,
+}
+
+/// The virglrenderer library this process would load, if one is there.
+pub fn library_path() -> Option<PathBuf> {
+    library_candidates().into_iter().find(|p| p.is_file())
 }
 
 fn library_candidates() -> Vec<PathBuf> {
@@ -172,7 +223,6 @@ fn library_candidates() -> Vec<PathBuf> {
             out.push(contents.join("Frameworks/libvirglrenderer.1.dylib"));
         }
     }
-    out.push(crate::home().join("vms/gpu-deps/virglrenderer/build/src/libvirglrenderer.1.dylib"));
     out
 }
 
@@ -181,7 +231,7 @@ impl Lib {
         let path = library_candidates()
             .into_iter()
             .find(|p| p.exists())
-            .ok_or("virglrenderer not found (set DESKVM_VIRGL_LIB or build ~/vms/gpu-deps)")?;
+            .ok_or("virglrenderer not found (run tools/gpu/build-deps.sh, then build.sh; or set DESKVM_VIRGL_LIB)")?;
         let c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
         if h.is_null() {
@@ -218,14 +268,17 @@ impl Lib {
             transfer_read_iov: sym!("virgl_renderer_transfer_read_iov"),
             create_fence: sym!("virgl_renderer_create_fence"),
             context_create_fence: sym!("virgl_renderer_context_create_fence"),
+            resource_get_info: sym!("virgl_renderer_resource_get_info"),
         })
     }
 }
 
 // --- GL contexts for virglrenderer (CGL) ---------------------------------------------------
 
-/// The GL state the callbacks share: the pixel format, the first context (shared with every
-/// later one) and the one virglrenderer last made current.
+/// The GL state the callbacks share: the pixel format, a root context of our own that every
+/// other context shares objects with (virglrenderer's and the presenter's; it is never handed
+/// to virglrenderer, so a device reset that destroys virglrenderer's contexts keeps the share
+/// group the presenter reads from) and the context virglrenderer last made current.
 struct Gl {
     pix: usize,
     first: usize,
@@ -255,13 +308,19 @@ extern "C" fn create_gl_context(_cookie: *mut c_void, _scanout: c_int, param: *m
         }
         gl.pix = pix as usize;
     }
-    let share = if p.shared { gl.first as *mut c_void } else { std::ptr::null_mut() };
-    let mut ctx: *mut c_void = std::ptr::null_mut();
-    if unsafe { CGLCreateContext(gl.pix as *mut c_void, share, &mut ctx) } != 0 {
-        return std::ptr::null_mut();
-    }
     if gl.first == 0 {
-        gl.first = ctx as usize;
+        let mut root: *mut c_void = std::ptr::null_mut();
+        if unsafe { CGLCreateContext(gl.pix as *mut c_void, std::ptr::null_mut(), &mut root) } != 0 {
+            return std::ptr::null_mut();
+        }
+        gl.first = root as usize;
+    }
+    // Shared or not, every context joins the root's group: virglrenderer only relies on
+    // sharing where it asks for it, and the presenter needs to see every texture.
+    let _ = p.shared;
+    let mut ctx: *mut c_void = std::ptr::null_mut();
+    if unsafe { CGLCreateContext(gl.pix as *mut c_void, gl.first as *mut c_void, &mut ctx) } != 0 {
+        return std::ptr::null_mut();
     }
     ctx
 }
@@ -271,9 +330,6 @@ extern "C" fn destroy_gl_context(_cookie: *mut c_void, ctx: *mut c_void) {
     if gl.current == ctx as usize {
         unsafe { CGLSetCurrentContext(std::ptr::null_mut()) };
         gl.current = 0;
-    }
-    if gl.first == ctx as usize {
-        gl.first = 0;
     }
     unsafe { CGLDestroyContext(ctx) };
 }
@@ -287,6 +343,94 @@ extern "C" fn make_current(_cookie: *mut c_void, _scanout: c_int, ctx: *mut c_vo
 fn restore_current() {
     let ctx = GL.lock().unwrap().current;
     unsafe { CGLSetCurrentContext(ctx as *mut c_void) };
+}
+
+// --- Showing the scanout ---------------------------------------------------------------------
+
+/// Copies the scanout texture into IOSurfaces, on the GPU, with its own GL context in
+/// virglrenderer's share group. Two surfaces used in turn, so the one on screen is not written.
+struct Presenter {
+    ctx: usize,
+    fbos: [u32; 2],
+    size: (u32, u32),
+    surfaces: Vec<(crate::apps::Surface, u32)>,
+    back: usize,
+}
+
+impl Presenter {
+    fn new() -> Option<Presenter> {
+        let (pix, first) = {
+            let gl = GL.lock().unwrap();
+            (gl.pix, gl.first)
+        };
+        if pix == 0 || first == 0 {
+            return None;
+        }
+        let mut ctx: *mut c_void = std::ptr::null_mut();
+        if unsafe { CGLCreateContext(pix as *mut c_void, first as *mut c_void, &mut ctx) } != 0 {
+            return None;
+        }
+        let mut fbos = [0u32; 2];
+        unsafe {
+            CGLSetCurrentContext(ctx);
+            glGenFramebuffers(2, fbos.as_mut_ptr());
+        }
+        Some(Presenter { ctx: ctx as usize, fbos, size: (0, 0), surfaces: Vec::new(), back: 0 })
+    }
+
+    /// Copies texture `tex` (w x h) into the next surface and returns it. `flip` turns it
+    /// upside down on the way.
+    fn copy(&mut self, tex: u32, w: u32, h: u32, flip: bool) -> Option<crate::apps::Surface> {
+        unsafe { CGLSetCurrentContext(self.ctx as *mut c_void) };
+        if self.size != (w, h) {
+            for (_, t) in self.surfaces.drain(..) {
+                unsafe { glDeleteTextures(1, &t) };
+            }
+            // Until both surfaces exist no size is valid, so a failure retries on the next frame.
+            self.size = (0, 0);
+            self.back = 0;
+            for _ in 0..2 {
+                let surface = crate::apps::new_surface(w as usize, h as usize)?;
+                let mut t = 0u32;
+                unsafe {
+                    glGenTextures(1, &mut t);
+                    glBindTexture(GL_TEXTURE_RECTANGLE, t);
+                    let ptr = crate::apps::surface_ptr(&surface);
+                    if CGLTexImageIOSurface2D(
+                        self.ctx as *mut c_void,
+                        GL_TEXTURE_RECTANGLE,
+                        GL_RGBA,
+                        w as i32,
+                        h as i32,
+                        GL_BGRA,
+                        GL_UNSIGNED_INT_8_8_8_8_REV,
+                        ptr,
+                        0,
+                    ) != 0
+                    {
+                        return None;
+                    }
+                }
+                self.surfaces.push((surface, t));
+            }
+            self.size = (w, h);
+        }
+        let (surface, target) = self.surfaces[self.back].clone();
+        self.back ^= 1;
+        let (w, h) = (w as i32, h as i32);
+        unsafe {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, self.fbos[0]);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.fbos[1]);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, target, 0);
+            let (y0, y1) = if flip { (h, 0) } else { (0, h) };
+            glBlitFramebuffer(0, 0, w, h, 0, y0, w, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glFlush();
+        }
+        Some(surface)
+    }
 }
 
 // --- Fences ----------------------------------------------------------------------------------
@@ -355,6 +499,11 @@ pub struct Renderer {
     resources: Vec<u32>,
     contexts: Vec<u32>,
     pub info: String,
+    /// The size the guest is offered for its one display, in pixels.
+    pub display: (u32, u32),
+    /// The resource the guest shows on the display, if any.
+    scanout: Option<u32>,
+    presenter: Option<Presenter>,
 }
 // Used only on the device's serial queue (and behind RENDERER's lock).
 unsafe impl Send for Renderer {}
@@ -365,6 +514,12 @@ static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
 pub enum Reply {
     Now(Vec<u8>),
     Fenced { response: Vec<u8>, fence: u64, ctx: u32, ring: Option<u32> },
+}
+
+/// A command's answer plus, after a flush of the scanout, the frame to show.
+pub struct Outcome {
+    pub reply: Reply,
+    pub frame: Option<crate::apps::Surface>,
 }
 
 /// Loads virglrenderer and initialises it with Apple OpenGL. One VM per process.
@@ -392,7 +547,16 @@ pub fn start() -> Result<String, String> {
     if rc != 0 {
         return Err(format!("virgl_renderer_init failed ({rc})"));
     }
-    let mut r = Renderer { lib, backing: HashMap::new(), resources: Vec::new(), contexts: Vec::new(), info: String::new() };
+    let mut r = Renderer {
+        lib,
+        backing: HashMap::new(),
+        resources: Vec::new(),
+        contexts: Vec::new(),
+        info: String::new(),
+        display: (1280, 800),
+        scanout: None,
+        presenter: None,
+    };
     restore_current();
     let caps = r.capsets();
     r.info = format!(
@@ -415,6 +579,11 @@ pub fn with<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
     Some(f(r))
 }
 
+/// Runs `f` on the renderer's bookkeeping, without touching GL (any thread).
+pub fn with_state<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
+    RENDERER.lock().unwrap().as_mut().map(f)
+}
+
 /// Polls fences and returns what signalled since the last call.
 pub fn poll() -> Vec<Signal> {
     with(|r| unsafe { (r.lib.poll)() });
@@ -427,6 +596,19 @@ fn u32_at(b: &[u8], off: usize) -> Option<u32> {
 
 fn u64_at(b: &[u8], off: usize) -> Option<u64> {
     b.get(off..off + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+}
+
+/// `RESP_OK_DISPLAY_INFO`: scanout 0 enabled at `size`, the others off.
+fn display_info(req: &[u8], size: (u32, u32)) -> Vec<u8> {
+    let mut r = header(req, RESP_OK_DISPLAY_INFO);
+    for i in 0..MAX_SCANOUTS {
+        // struct virtio_gpu_display_one: rect (x, y, w, h), enabled, flags.
+        let (w, h, on) = if i == 0 { (size.0, size.1, 1) } else { (0, 0, 0) };
+        for v in [0, 0, w, h, on, 0] {
+            r.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    r
 }
 
 /// A response header echoing the request's fence and context.
@@ -479,27 +661,42 @@ impl Renderer {
             unsafe { (self.lib.resource_unref)(res) };
         }
         self.backing.clear();
+        self.scanout = None;
         unsafe { (self.lib.reset)() };
         SIGNALLED.lock().unwrap().clear();
     }
 
     fn detach(&mut self, res: u32) {
-        if self.backing.remove(&res).is_some() {
+        // Detach first: virglrenderer copies host-memory buffers out of the iovecs on detach,
+        // so the mappings must outlive the call.
+        if let Some(backing) = self.backing.remove(&res) {
             let mut iov: *mut IoVec = std::ptr::null_mut();
             let mut n: c_int = 0;
             unsafe { (self.lib.resource_detach_iov)(res as c_int, &mut iov, &mut n) };
+            drop(backing);
         }
     }
 
     /// Handles one control command. `map` turns a guest physical range into host memory.
-    pub fn handle(&mut self, req: &[u8], map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>) -> Reply {
+    pub fn handle(&mut self, req: &[u8], map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>) -> Outcome {
+        let mut frame = None;
+        let reply = self.reply(req, map, &mut frame);
+        Outcome { reply, frame }
+    }
+
+    fn reply(
+        &mut self,
+        req: &[u8],
+        map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>,
+        frame: &mut Option<crate::apps::Surface>,
+    ) -> Reply {
         let kind = u32_at(req, 0).unwrap_or(0);
         let flags = u32_at(req, 4).unwrap_or(0);
         let fence = u64_at(req, 8).unwrap_or(0);
         let ctx = u32_at(req, 16).unwrap_or(0);
         let ring = u32_at(req, 20).unwrap_or(0) & 0xff;
         let body = &req[HDR_LEN.min(req.len())..];
-        let response = match self.command(kind, ctx, req, body, map) {
+        let response = match self.command(kind, ctx, req, body, map, frame) {
             Ok(resp) => resp,
             Err(code) => header(req, code),
         };
@@ -513,6 +710,7 @@ impl Renderer {
             (unsafe { (self.lib.create_fence)(fence as u32 as c_int, ctx) }, None)
         };
         if rc != 0 {
+            eprintln!("deskvm gpu: fence {fence} not created ({rc})");
             return Reply::Now(response);
         }
         Reply::Fenced { response, fence, ctx, ring }
@@ -525,16 +723,13 @@ impl Renderer {
         req: &[u8],
         b: &[u8],
         map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>,
+        frame: &mut Option<crate::apps::Surface>,
     ) -> Result<Vec<u8>, u32> {
         let ok = || header(req, RESP_OK_NODATA);
         let need = |n: usize| if b.len() >= n { Ok(()) } else { Err(RESP_ERR_INVALID_PARAMETER) };
         let w = |i: usize| u32_at(b, i * 4).unwrap_or(0);
         match kind {
-            CMD_GET_DISPLAY_INFO => {
-                let mut r = header(req, RESP_OK_DISPLAY_INFO);
-                r.resize(HDR_LEN + MAX_SCANOUTS * 24, 0);
-                Ok(r)
-            }
+            CMD_GET_DISPLAY_INFO => Ok(display_info(req, self.display)),
             CMD_GET_CAPSET_INFO => {
                 need(4)?;
                 let index = w(0) as usize;
@@ -705,10 +900,47 @@ impl Renderer {
                 let rc = unsafe { (self.lib.submit_cmd)(words.as_mut_ptr().cast(), ctx as c_int, (size / 4) as c_int) };
                 if rc != 0 { Err(RESP_ERR_INVALID_PARAMETER) } else { Ok(ok()) }
             }
-            // No scanouts: nothing to show or flush.
-            CMD_SET_SCANOUT | CMD_RESOURCE_FLUSH => Ok(ok()),
+            CMD_SET_SCANOUT => {
+                // rect x, y, w, h; scanout id; resource id.
+                need(24)?;
+                if w(4) != 0 {
+                    return Err(0x1202); // ERR_INVALID_SCANOUT_ID
+                }
+                let res = w(5);
+                if res != 0 && !self.resources.contains(&res) {
+                    return Err(RESP_ERR_INVALID_RESOURCE_ID);
+                }
+                self.scanout = (res != 0).then_some(res);
+                Ok(ok())
+            }
+            CMD_RESOURCE_FLUSH => {
+                // rect x, y, w, h; resource id.
+                need(20)?;
+                if self.scanout == Some(w(4)) {
+                    *frame = self.present(w(4));
+                }
+                Ok(ok())
+            }
             _ => Err(RESP_ERR_UNSPEC),
         }
+    }
+
+    /// Copies the scanout resource's picture into a surface for the window.
+    fn present(&mut self, res: u32) -> Option<crate::apps::Surface> {
+        let mut info = ResourceInfo::default();
+        if unsafe { (self.lib.resource_get_info)(res as c_int, &mut info) } != 0 || info.tex_id == 0 {
+            return None;
+        }
+        if self.presenter.is_none() {
+            self.presenter = Presenter::new();
+        }
+        // virglrenderer's Y_0_TOP flag follows GL: without it, the texture's first row is the
+        // picture's top (qemu flips only then, because it blits into a bottom-up window). The
+        // IOSurface is top-down, so flip exactly when the flag is set.
+        let flip = info.flags & 1 != 0;
+        let out = self.presenter.as_mut()?.copy(info.tex_id, info.width, info.height, flip);
+        restore_current();
+        out
     }
 
     fn create(&mut self, a: &mut ResourceCreateArgs) -> Result<(), u32> {
@@ -747,6 +979,16 @@ mod tests {
             complete(&mut pending, Signal::Context { ctx: 3, ring: 0, id: 4 }).into_iter().map(|d| d.element).collect();
         assert_eq!(done, vec![1, 4]);
         assert_eq!(pending.len(), 2);
+    }
+
+    #[test]
+    fn display_info_offers_one_display() {
+        let req = vec![0u8; 24];
+        let r = display_info(&req, (3024, 1606));
+        assert_eq!(r.len(), HDR_LEN + MAX_SCANOUTS * 24);
+        assert_eq!(u32_at(&r, 0), Some(RESP_OK_DISPLAY_INFO));
+        assert_eq!((u32_at(&r, 32), u32_at(&r, 36), u32_at(&r, 40)), (Some(3024), Some(1606), Some(1)));
+        assert_eq!(u32_at(&r, HDR_LEN + 24 + 16), Some(0));
     }
 
     #[test]

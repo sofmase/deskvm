@@ -350,7 +350,7 @@ fence patch).
 The backlog's earlier plan (embed libkrun-efi) predates macOS 27's custom devices; option 2
 keeps every VZ feature and the single-process design, which libkrun cannot.
 
-### Smallest next step: device probe (NOT DONE)
+### Smallest next step: device probe (done 2026-12-15, see below)
 
 Goal: prove, with no third-party code, that deskvm can add a virtio-gpu custom device from
 Rust/objc2 and that the guest kernel accepts it with blob memory.
@@ -375,6 +375,63 @@ curation, so ask the owner first); pass = guest `vulkaninfo --summary` shows `Vi
 (Apple M4 Pro)`. (b) VirGL on ANGLE plus a scanout in a deskvm `CAMetalLayer` view; turn KWin
 compositing on and compare KWin's CPU while scrolling Firefox against today's 1.3-3 cores.
 (c) Input, resize, suspend policy, then the Hardware tab setting.
+
+## What was built (2026-12-15)
+
+The recommendation above, VirGL only. A Debian VM with **Library → Hardware → Display →
+Graphics → Draw with the Mac GPU** (`deskvm gpu NAME on`, `vm.conf` `gpu=virgl`) gets a second
+virtio-gpu next to VZ's 2D one. KWin composites on it, virglrenderer turns the guest's OpenGL
+into Apple OpenGL, and the frames show over the VM window.
+
+How a frame travels:
+
+1. KWin (guest) draws with Mesa's virgl driver. Mesa sends Gallium commands down the virtio-gpu
+   control queue of our device (`src/gpu.rs`, a `VZCustomVirtioDevice` delegate on its own
+   dispatch queue).
+2. `src/virgl.rs` hands each command to virglrenderer (`dlopen`ed from
+   `deskvm.app/Contents/Frameworks`). virglrenderer translates the shaders to GLSL and draws
+   with Apple's OpenGL 4.1 core (CGL), i.e. on the Mac GPU. Fenced commands are answered when
+   their GL fence signals (`virgl_renderer_poll` on a 500 µs timer while any are waiting).
+3. When KWin flips (`RESOURCE_FLUSH` of the scanout resource), the scanout's GL texture is
+   copied on the GPU into an IOSurface; the IOSurface becomes the contents of a layer that
+   covers the VZ view. The VZ view stays underneath for keyboard and mouse (the overlay passes
+   hit tests through), so input needed no new code.
+4. Display size: the window's size goes to the guest as display info plus a config-change
+   event, as for VZ's own display; KWin follows it in Desktop and Apps mode.
+
+Guest side: `deskvm-session-loop` points KWin at the card whose virtio device has the VirGL
+feature (`KWIN_DRM_DEVICES`) and draws the cursor in software (`KWIN_FORCE_SW_CURSOR`: the
+device has no cursor plane yet). Without the device it does nothing.
+
+Measured on an M4 Pro, Debian 13 VM at 3024×1606, glmark2 `build` (a 3D animation) in a window,
+KWin's CPU over 10 s (100% = one core):
+
+| | Without GPU (llvmpipe) | With the Mac GPU |
+| --- | --- | --- |
+| Desktop, idle | 0% | 0% |
+| Desktop, 1280×800 animated window | 116% (glmark2 344 fps) | 16–19% (glmark2 880–1300 fps) |
+| Apps mode, idle | 1.1% | 0.7% |
+| Apps mode, 800×600 animated window streamed to the Mac | 82% | 13.5% |
+
+Answers to the open questions below, as far as this build goes:
+
+- Display-change events from a custom device work (`updateDeviceSpecificConfiguration`, which
+  must be called on the device's queue).
+- Input: unchanged, VZ's view and devices handle it.
+- Suspend: VZ refuses to save a VM with a custom device that does not support it, so a GPU VM
+  shuts down instead of suspending. (The probe device supports save and restore; with VirGL the
+  GPU state would have to be saved too.)
+- Apple's OpenGL 4.1, not ANGLE: no extra library, and it renders KWin and Plasma correctly
+  with two patches to virglrenderer (`tools/gpu/virglrenderer-macos.patch`: Apple's
+  core-profile compiler rejects `#version 130` and the `ARB_fragment_coord_conventions`
+  directive).
+
+Building: `tools/gpu/build-deps.sh` builds libepoxy and virglrenderer from pinned sources with
+that patch into `target/gpu/lib`; `build.sh` copies both into the app. Without them the setting
+is not offered.
+
+Not done: Venus (Vulkan), blob resources, a cursor plane, saving GPU state for suspend, other
+distributions (Omarchy's Hyprland would need its own device selection).
 
 ## Open questions
 

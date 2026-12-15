@@ -139,7 +139,7 @@ enum Msg {
 /// A window's pixels: an IOSurface the reader thread writes damage into and the window's layer
 /// shows directly (no full-frame copies; only changed rectangles are written).
 #[derive(Clone)]
-struct Surface(objc2_core_foundation::CFRetained<IOSurfaceRef>);
+pub(crate) struct Surface(objc2_core_foundation::CFRetained<IOSurfaceRef>);
 // SAFETY: IOSurfaces are made for sharing across threads (and processes); writes are bracketed
 // by IOSurfaceLock/Unlock.
 unsafe impl Send for Surface {}
@@ -149,7 +149,53 @@ unsafe impl Send for Surface {}
 static LATEST: std::sync::LazyLock<Mutex<HashMap<(u64, u32), Surface>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn new_surface(w: usize, h: usize) -> Option<Surface> {
+/// The IOSurfaceRef behind a surface, for C APIs.
+pub(crate) fn surface_ptr(s: &Surface) -> *const std::ffi::c_void {
+    &*s.0 as *const IOSurfaceRef as *const std::ffi::c_void
+}
+
+/// Shows a surface as the contents of a layer (main thread).
+pub(crate) fn show_on_layer(layer: &AnyObject, s: &Surface, scale: f64) {
+    unsafe {
+        let _: () = msg_send![layer, setContentsScale: scale];
+        let obj = &*s.0 as *const IOSurfaceRef as *const AnyObject;
+        let _: () = msg_send![layer, setContents: obj];
+    }
+}
+
+/// Writes a surface to a 24-bit BMP file (a debugging aid for the GPU display).
+pub(crate) fn surface_to_bmp(s: &Surface, path: &std::path::Path) -> std::io::Result<()> {
+    let sf = &*s.0;
+    unsafe { sf.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    let (w, h, stride) = (sf.width(), sf.height(), sf.bytes_per_row());
+    let base = sf.base_address().as_ptr() as *const u8;
+    let row = (w * 3).div_ceil(4) * 4;
+    let mut out = Vec::with_capacity(54 + row * h);
+    let size = (54 + row * h) as u32;
+    out.extend_from_slice(b"BM");
+    for v in [size, 0, 54, 40] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, (row * h) as u32, 2835, 2835, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    // BMP rows go bottom to top; the surface is BGRA, top to bottom.
+    for y in (0..h).rev() {
+        let src = unsafe { std::slice::from_raw_parts(base.add(y * stride), w * 4) };
+        for px in src.chunks_exact(4) {
+            out.extend_from_slice(&px[0..3]);
+        }
+        out.resize(out.len() + (row - w * 3), 0);
+    }
+    unsafe { sf.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    std::fs::write(path, out)
+}
+
+pub(crate) fn new_surface(w: usize, h: usize) -> Option<Surface> {
     use objc2_foundation::{NSDictionary, NSNumber};
     let cf = |k: &CFString| -> Retained<NSString> { unsafe { Retained::retain(k as *const CFString as *mut NSString) }.unwrap() };
     let keys = unsafe {

@@ -119,7 +119,6 @@ _One line per agent: agent · branch · area · since · what is left. Remove it
 
 - Codex · main · Phase 3 agent workspaces, session tools and VM recovery · 2026-12-11 01:00 IST · Offline sessions, Activity command handoff, reviewed project forks and patch export verified. One-use HTTPS, external harness decisions and disposable stdio MCP calls verified. Managed Firefox handoff and two runs in one chat verified. The prepared browser runtime and repeated single and paired launches passed. Disposable calls have owner-visible attribution, cancellation and recent outcomes. Run links now resolve to a focused native Activity view with current owner-side access checks. Native Activity actions and synthetic viewer input passed. Modifier forwarding, ordered key release after queue saturation, stale recovery callbacks and closed-viewer retirement are covered. Retained MCP tools now cover project files, Firefox, matching human decisions, network requests and scoped cancellation. Native SDK tests and existing Deep Agents and disposable MCP regressions passed. Native harness pairing, file and policy review, saved settings and individual revocation now pass the real-VM fixture. Native comparison of existing forks and stale-result redaction now pass real-VM tests. Displayed patches export through the owner API; the native save chooser opens. Shared VM/RAM admission and retained FIFO queues now pass the isolated crash/recovery fixture. Native creation of private human copies and explicit chat adoption now pass two-chat, held-input, crash and competing-action fixtures. One-slot consecutive comparison now passes with owner-kept immutable project results, separate retention, native review/delete and selected export. Durable offline Park/Resume now passes native, API and harness journeys plus crash, queue, storage and cancellation faults; all 59 Rust tests and 16 regression groups passed. Normal personal suspend/resume now passes on the unlocked Mac, preserving boot identity, saved files and a live process. Physical Mac input and live shortcut focus remain open. Local development preview only; public publishing remains outside this increment.
 
-- Claude · main · GPU acceleration (`src/gpu/`, `build_configuration` in `src/main.rs`) and Apps mode rendering cost (`guest/deskvm-coherence/src/pw.rs`, Apps mode display) · 2026-12-15 · Stage 1 device probe in an isolated root, then the Apps mode hidden-desktop and stream-rate change, then VirGL. See WORK.md GPU-01..03, PERF-01.
 
 ### Owner decisions
 - **Real GPU, lighter Apps mode** (2026-12-15). “do the real fix … can you do the real gpu fix and push to github? also the shrink hidden desktop sounds sensible”. Build the VZ custom virtio-gpu path from docs/GPU.md (VirGL first, 2D display stays the fallback) and stop paying for the unseen desktop in Apps mode.
@@ -386,7 +385,13 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
   in KDE's display settings to scale 1 made everything blurry. Plasma panels are sized in device
   pixels (44 × scale).
 - **No GPU** for Linux guests in Virtualization.framework: everything is drawn by llvmpipe. KWin
-  compositing and animations are off for that reason.
+  compositing and animations are off for that reason. Exception: a Debian VM with `gpu=virgl`
+  (Hardware → Graphics, macOS 27) draws on deskvm's own virtio-gpu through virglrenderer on the
+  Mac GPU (`src/gpu.rs`, `src/virgl.rs`, docs/GPU.md "What was built"). Such a VM cannot suspend.
+  KWin picks that card through `deskvm-session-loop`. The desktop login must be a `wayland`
+  logind session (greetd drop-in `deskvm-session-type.conf`): with a `tty` one, logind can elect
+  deskvm's long-lived SSH login as the display session and KWin then fails to activate its
+  session after greetd starts the desktop again.
 - **Mac keyboard**: ⌘ arrives in the guest as Meta, so ⌘V opened Klipper instead of pasting.
   The guest swaps Win and Ctrl (`ctrl:swap_lwin_lctl`).
 - **Sound**: VirtIO sound needs a driver for the exact running kernel, then a real PipeWire
@@ -618,12 +623,10 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 ### Engines
 - `done (2026-12-11)` **Omarchy Desktop pilot**: download the pinned ARM64 factory,
   provision the guest automatically, and open the Hyprland desktop in Apple Virtualization.
-- `todo` **GPU for Linux guests**: research spike done (2026-12-09), see `docs/GPU.md`.
-  Recommendation changed from "embed libkrun-efi": macOS 27's `VZCustomVirtioDevice` lets
-  deskvm add its own virtio-gpu inside VZ (keeps suspend, Rosetta, sound, virtiofs, vsock);
-  VirGL (OpenGL via virglrenderer + ANGLE) first for KWin/Firefox, Venus (Vulkan) later.
-  libkrun would replace VZ and lose suspend, Rosetta and sound. Next: the one-day device probe
-  in `docs/GPU.md` ("Smallest next step"), not started.
+- `done (2026-12-15)` **GPU for Linux guests, VirGL**: Debian VMs can draw with the Mac GPU
+  (`gpu` setting in Hardware, CLI, API). VirGL on Apple OpenGL 4.1, not ANGLE. See `docs/GPU.md`
+  "What was built" and WORK.md GPU-01..03. `todo`: Venus (Vulkan), blob resources, cursor plane,
+  suspend with GPU state, Omarchy.
 
 ### App
 - `done locally (2026-12-12)` **Interrupt recovery during the APFS clone.** Verified the termination request between the new file metadata timestamp and directory write event, then confirmed restart cleanup, original disk preservation and a byte-exact retry.
@@ -828,6 +831,8 @@ Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
   banner says the weather in moon mode.
 
 ## Progress log (newest first)
+
+- 2026-12-15 · Claude · main · GPU-01..03, PERF-01. Debian VMs can draw with the Mac GPU: a macOS 27 custom virtio-gpu device (`src/gpu.rs`) runs guest OpenGL through virglrenderer on Apple OpenGL 4.1 (`src/virgl.rs`). KWin's scanout is copied into an IOSurface over the VZ view, which keeps input. The setting is in Hardware → Display → Graphics, `deskvm gpu NAME on|off`, `deskvm api gpu …` and a capabilities row; it changes while the VM is shut down, and such a VM shuts down instead of suspending. virglrenderer and libepoxy are built from pinned sources with a macOS GLSL patch (`tools/gpu/build-deps.sh`) and bundled by `build.sh`. Guest: `deskvm-session-loop` selects the card; a greetd drop-in makes the desktop login a `wayland` session (fixes a boot race where logind elected deskvm's SSH login as the display session and KWin could not start). Fixed on the way: device calls off its queue (crash on Apps mode), backing freed before detach (crash), a reset losing the GL share group (black desktop after a guest reboot), the scanout upside down. Measured on the owner's Debian VM (authorized), M4 Pro: KWin 116% → 16–19% of a core with an animated window in Desktop mode, 82% → 13.5% streaming it in Apps mode; idle unchanged. PERF-01: shrinking the hidden desktop or DPMS did not lower llvmpipe's cost; the stream-rate cap was dropped unmeasured. An independent review found, and this fixes: queued device callbacks after a restart, toggling while running (a later suspend could not resume), the first-boot restart guard, a failed surface resize, and dependency staging. 138 release Rust tests, interface checks, cold boot, guest reboot, first boot after the loop update, Apps ↔ Desktop resize. Not verified: input and the live overlay by eye (no screen capture here), other Macs, a fresh VM from the template.
 
 - 2026-12-13 · Codex · main · MAINT-02 / REL-12 · b2d0417. Updated the helper to upstream STUN 3.1.7 with a version-specific transport adapter for NetBird 0.85.1. Check the adapter README when upgrading either upstream. The build checks the actual helper and its imports before bundling. Old helper and unexpected import fixtures rejected. Module verification, tidy diff, Go tests with and without race detection, vet, signed local build, interface checks and isolated template journeys passed, including a scoped request and replay. No live overlay or customer services. This changes dependency selection and packaging only. The network control, CLI, owner API, MCP, skill and both plugin contracts are unchanged. Verify the release through the board receipt.
 

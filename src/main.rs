@@ -138,8 +138,9 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
-    /// `gpu=probe|virgl` (hidden): add our own virtio-gpu beside VZ's display (src/gpu.rs):
-    /// the Stage 1 probe, or Stage 2's VirGL render node (src/virgl.rs). Empty when off.
+    /// `gpu=virgl`: the desktop draws on our own virtio-gpu with VirGL (src/gpu.rs,
+    /// src/virgl.rs), i.e. on the Mac GPU. `gpu=probe` (hidden) is the bare device probe.
+    /// Empty when off.
     gpu: String,
     /// Route the guest's default Linux audio to Mac Speakers.
     mac_audio: bool,
@@ -280,6 +281,9 @@ impl Config {
             ma = if self.mac_audio { 1 } else { 0 },
             au = if self.autostart { 1 } else { 0 },
         );
+        if !self.gpu.is_empty() {
+            text.push_str(&format!("gpu={}\n", self.gpu));
+        }
         if let Some(t) = &self.personal {
             text.push_str(&format!("personal_v1={}\n", t.json()));
         }
@@ -550,11 +554,14 @@ fn cloud_init(cfg: &Config, desktop: &str, pubkey: &str, pw_hash: &str) -> (Stri
 {greetd}  - path: {loop_path}
     permissions: "0755"
     content: |
-{session_loop}  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
+{session_loop}  - path: {type_path}
+    content: |
+{session_type}  # KWin resolves the helper's per-app Wayland permissions through the desktop service database.
   - path: /etc/xdg/menus/applications.menu
     content: |
 {menu}"#, menu = indent(include_str!("../guest/deskvm-coherence/applications.menu")), greetd = indent(&debian::greetd_config(user)), loop_path = debian::SESSION_LOOP_PATH,
-            session_loop = indent(debian::SESSION_LOOP))
+            session_loop = indent(debian::SESSION_LOOP), type_path = debian::GREETD_SESSION_TYPE_PATH,
+            session_type = indent(debian::GREETD_SESSION_TYPE))
     } else {
         format!("  - path: /etc/sddm.conf.d/autologin.conf\n    content: |\n      [Autologin]\n      User={user}\n      Session=plasmawayland\n\
          \x20 - path: /etc/xdg/autostart/deskvm-display.desktop\n    content: |\n      [Desktop Entry]\n      Type=Application\n      Name=deskvm display follows window\n      Exec=/usr/local/bin/deskvm-display\n      NoDisplay=true\n")
@@ -1062,7 +1069,7 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         let gpu_ref: &VZGraphicsDeviceConfiguration = &gpu;
         conf.setGraphicsDevices(&NSArray::from_slice(&[gpu_ref]));
         if !cfg.gpu.is_empty() {
-            let note = gpu::add_device(&conf, &cfg.dir, cfg.gpu == "virgl")?;
+            let note = gpu::add_device(&conf, &cfg.dir, cfg.gpu == "virgl", (cfg.width as u32, cfg.height as u32))?;
             vm_log(cfg, &format!("gpu: {} device added ({note}; see gpu.log)", cfg.gpu));
         }
         let kbd = VZUSBKeyboardConfiguration::new();
@@ -1672,6 +1679,10 @@ impl VmWindow {
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         content.addSubview(&view);
+        if cfg.gpu == "virgl" {
+            // Stage 3: the guest's desktop comes from our virtio-gpu, shown over VZ's view.
+            gpu::attach_view(&cfg.dir, &view, mtm);
+        }
 
         let bar = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, BAR_HEIGHT)));
         bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
@@ -1813,6 +1824,9 @@ impl VmWindow {
             Ok(()) => {
                 if !apps {
                     self.remember_display(false);
+                }
+                if self.ivars().cfg.gpu == "virgl" {
+                    gpu::set_display_size(&self.ivars().cfg.dir, w as u32, h as u32);
                 }
             }
             Err(e) => vm_log(&self.ivars().cfg, &format!("display resize to {w}x{h} failed: {}", e.localizedDescription())),
@@ -1989,6 +2003,9 @@ impl VmWindow {
     /// Why this VM cannot be suspended right now, if it cannot.
     pub(crate) fn suspend_blocker(&self) -> Option<String> {
         if !self.ivars().can_save.get() {
+            if self.ivars().cfg.gpu == "virgl" {
+                return Some("it draws with the Mac GPU, which cannot save the VM's memory yet".into());
+            }
             return Some("this VM's configuration does not support saving its memory".into());
         }
         if self.raw_state() != VZVirtualMachineState::Running || self.ivars().suspending.get() {
@@ -2777,7 +2794,7 @@ fn main() {
             }
             print!("{reply}")
         }
-        "workspace-ui" | "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" => {
+        "workspace-ui" | "activity" | "snap" | "grow" | "snapshot" | "snapshots" | "restore" | "clone" | "unshare" | "display" | "network" | "app" | "apps" | "mode" | "audio" | "gpu" => {
             print!("{}", send(&args.join(" ")).unwrap_or_else(|| "deskvm is not running (start it with: deskvm)\n".into()))
         }
         "share" => {
@@ -2841,7 +2858,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces manifest|list|show ID|new NAME ID|storage [VM]|warm VM | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces manifest|list|show ID|new NAME ID|storage [VM]|warm VM | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop | gpu NAME [on|off] (Mac GPU)\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }

@@ -27,6 +27,10 @@ use objc2_foundation::{NSArray, NSData, NSError};
 use objc2_virtualization::VZVirtualMachineConfiguration;
 
 use crate::virgl::{self, Pending, Reply};
+use objc2::MainThreadOnly;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::NSView;
+use objc2_foundation::{MainThreadMarker, NSPoint};
 
 /// Virtio device ID of a GPU.
 const VIRTIO_ID_GPU: u16 = 16;
@@ -142,6 +146,70 @@ pub struct GpuIvars {
     pending: Mutex<Vec<Pending<Retained<VZVirtioQueueElement>>>>,
     /// A fence poll is scheduled.
     polling: AtomicBool,
+    /// The display-changed event is raised in the device config.
+    display_event: AtomicBool,
+}
+
+/// The newest frame of each VM (by VM folder) not yet on screen.
+static FRAMES: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, crate::apps::Surface>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+thread_local! {
+    /// Main thread: the view each VM's frames go to.
+    static VIEWS: std::cell::RefCell<std::collections::HashMap<PathBuf, Retained<NSView>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+define_class!(
+    /// The VM picture from our virtio-gpu, laid over VZ's view. It takes no mouse events, so
+    /// clicks and the pointer still reach VZ's view (and its USB keyboard and mouse) below.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DeskVMGpuView"]
+    pub struct GpuView;
+
+    impl GpuView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+/// Lays the GPU picture over `under` (VZ's view) for the VM in `dir`.
+pub fn attach_view(dir: &Path, under: &NSView, mtm: MainThreadMarker) {
+    let view: Retained<GpuView> = unsafe { msg_send![GpuView::alloc(mtm), initWithFrame: under.bounds()] };
+    view.setWantsLayer(true);
+    view.setAutoresizingMask(
+        objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    unsafe {
+        let layer: *mut AnyObject = msg_send![&*view, layer];
+        if let Some(layer) = layer.as_ref() {
+            let gravity = objc2_foundation::NSString::from_str("resize");
+            let _: () = msg_send![layer, setContentsGravity: &*gravity];
+            let _: () = msg_send![layer, setOpaque: true];
+        }
+    }
+    under.addSubview(&view);
+    VIEWS.with(|v| v.borrow_mut().insert(dir.to_path_buf(), Retained::into_super(view)));
+}
+
+/// The window's display size changed: offer the guest the new size and tell it.
+pub fn set_display_size(dir: &Path, w: u32, h: u32) {
+    if virgl::with_state(|r| r.display == (w, h)).unwrap_or(true) {
+        return;
+    }
+    virgl::with_state(|r| r.display = (w, h));
+    let keep = KEEP.lock().unwrap();
+    let Some(k) = keep.iter().find(|k| k.dir == dir) else { return };
+    // VZ asserts that device calls come from the device's own queue; this runs on main.
+    let Some(queue) = k._device.ivars().queue.lock().unwrap().clone() else { return };
+    let dev = Owned(k._device.clone());
+    queue.exec_async(move || {
+        let dev = dev;
+        dev.0.set_config(true);
+    });
 }
 
 define_class!(
@@ -238,6 +306,7 @@ impl GpuDevice {
             device: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             polling: AtomicBool::new(false),
+            display_event: AtomicBool::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -265,9 +334,17 @@ impl GpuDevice {
             }
             let req = read_request(&el);
             let kind = u32::from_le_bytes(req.get(0..4).and_then(|b| b.try_into().ok()).unwrap_or([0; 4]));
-            let reply = virgl::with(|r| r.handle(&req, &map));
-            let reply = match reply {
-                Some(reply) => reply,
+            let outcome = virgl::with(|r| r.handle(&req, &map));
+            let reply = match outcome {
+                Some(o) => {
+                    if let Some(frame) = o.frame {
+                        self.show(frame);
+                    }
+                    if kind == CMD_GET_DISPLAY_INFO {
+                        self.clear_display_event();
+                    }
+                    o.reply
+                }
                 None => Reply::Now(virgl::header(&req, RESP_ERR_UNSPEC)),
             };
             if self.first(kind) {
@@ -276,7 +353,16 @@ impl GpuDevice {
             match reply {
                 Reply::Now(resp) => self.respond(el, &resp),
                 Reply::Fenced { response, fence, ctx, ring } => {
-                    self.ivars().pending.lock().unwrap().push(Pending::new(el, response, fence, ctx, ring));
+                    let mut pending = self.ivars().pending.lock().unwrap();
+                    pending.push(Pending::new(el, response, fence, ctx, ring));
+                    if self.trace() {
+                        let words: Vec<u32> = req[24..].chunks_exact(4).take(12).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+                        self.log(&format!(
+                            "fence {fence} ctx {ctx} ring {ring:?} for {} {words:?} (waiting {})",
+                            command_name(kind),
+                            pending.len()
+                        ));
+                    }
                 }
             }
         }
@@ -286,7 +372,14 @@ impl GpuDevice {
     /// Answers the fenced commands whose fences signalled, and polls again shortly while any
     /// are still waiting.
     fn poll_fences(&self) {
+        // A device replaced by a restart must not take the new device's fence signals.
+        if !KEEP.lock().unwrap().iter().any(|k| std::ptr::eq(&*k._device, self)) {
+            return;
+        }
         let signals = virgl::poll();
+        if !signals.is_empty() && self.trace() {
+            self.log(&format!("signalled {signals:?}"));
+        }
         let mut done = Vec::new();
         {
             let mut pending = self.ivars().pending.lock().unwrap();
@@ -301,17 +394,74 @@ impl GpuDevice {
             return;
         }
         let Some(queue) = self.ivars().queue.lock().unwrap().clone() else { return };
-        // The device lives in KEEP until the process ends; the poll runs on its own queue.
-        struct Dev(*const GpuDevice);
-        unsafe impl Send for Dev {}
-        let dev = Dev(self as *const GpuDevice);
+        // The callback owns a reference, so a restart that replaces this device cannot free it
+        // under a pending poll.
+        let dev = Owned(self.retain());
         let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_micros(500)).unwrap_or(dispatch2::DispatchTime::NOW);
         let _ = queue.after(when, move || {
             let dev = dev;
-            let this = unsafe { &*dev.0 };
-            this.ivars().polling.store(false, Ordering::SeqCst);
-            this.poll_fences();
+            dev.0.ivars().polling.store(false, Ordering::SeqCst);
+            dev.0.poll_fences();
         });
+    }
+
+    /// Hands a finished frame to the main thread; only the newest waits, so a busy main
+    /// thread drops frames instead of queueing them.
+    fn show(&self, frame: crate::apps::Surface) {
+        let dir = self.dir();
+        // Debugging aid: `touch <vm>/gpu-dump` writes the next frame to <vm>/gpu-frame.bmp.
+        if std::fs::remove_file(dir.join("gpu-dump")).is_ok() {
+            let r = crate::apps::surface_to_bmp(&frame, &dir.join("gpu-frame.bmp"));
+            self.log(&format!("frame dump: {r:?}"));
+        }
+        let first = FRAMES.lock().unwrap().insert(dir.clone(), frame).is_none();
+        if first {
+            DispatchQueue::main().exec_async(move || {
+                let Some(frame) = FRAMES.lock().unwrap().remove(&dir) else { return };
+                VIEWS.with(|v| {
+                    if let Some(view) = v.borrow().get(&dir) {
+                        let scale = view.window().map(|w| w.backingScaleFactor()).unwrap_or(2.0);
+                        let layer: *mut AnyObject = unsafe { msg_send![&**view, layer] };
+                        if let Some(layer) = unsafe { layer.as_ref() } {
+                            crate::apps::show_on_layer(layer, &frame, scale);
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    /// Logs fences while `<vm>/gpu-trace` exists (a debugging aid).
+    fn trace(&self) -> bool {
+        self.dir().join("gpu-trace").exists()
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.ivars().log.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Writes the device config, with the display-changed event raised or not; the framework
+    /// sends the guest a config interrupt.
+    fn set_config(&self, display_event: bool) {
+        let Some(device) = self.ivars().device.lock().unwrap().clone() else { return };
+        let capsets = virgl::with_state(|r| r.num_capsets()).unwrap_or(0);
+        let bytes = NSData::with_bytes(&device_config_with(display_event as u32, 1, capsets));
+        unsafe {
+            let spec: Retained<VZVirtioDeviceSpecificConfiguration> = msg_send![
+                VZVirtioDeviceSpecificConfiguration::alloc(),
+                initWithConfigurationData: &*bytes
+            ];
+            let done = block2::RcBlock::new(|_err: *mut NSError| {});
+            let _: () = msg_send![&*device, updateDeviceSpecificConfiguration: &*spec, completionHandler: &*done];
+        }
+        self.ivars().display_event.store(display_event, Ordering::SeqCst);
+    }
+
+    /// The guest read the new display list: lower the event again.
+    fn clear_display_event(&self) {
+        if self.ivars().display_event.load(Ordering::SeqCst) {
+            self.set_config(false);
+        }
     }
 
     fn respond(&self, el: Retained<VZVirtioQueueElement>, resp: &[u8]) {
@@ -457,8 +607,13 @@ pub fn feature_names(bits: u32) -> String {
 /// `struct virtio_gpu_config`: events_read, events_clear, num_scanouts, num_capsets, then the
 /// blob alignment (read by guests that negotiate F_BLOB_ALIGNMENT).
 pub fn device_config(num_scanouts: u32, num_capsets: u32) -> Vec<u8> {
+    device_config_with(0, num_scanouts, num_capsets)
+}
+
+/// The config with `events_read` set (bit 0: the display list changed).
+pub fn device_config_with(events: u32, num_scanouts: u32, num_capsets: u32) -> Vec<u8> {
     let mut c = Vec::with_capacity(20);
-    for v in [0u32, 0, num_scanouts, num_capsets, BLOB_ALIGNMENT] {
+    for v in [events, 0, num_scanouts, num_capsets, BLOB_ALIGNMENT] {
         c.extend_from_slice(&v.to_le_bytes());
     }
     c
@@ -475,9 +630,19 @@ unsafe impl Send for Keep {}
 
 static KEEP: Mutex<Vec<Keep>> = Mutex::new(Vec::new());
 
+/// A device reference handed to a block on the device's own serial queue, the only place the
+/// delegate runs.
+struct Owned(Retained<GpuDevice>);
+unsafe impl Send for Owned {}
+
 /// Adds our virtio-gpu to a VM configuration: the Stage 1 probe, or with `virgl` the Stage 2
 /// render node. Returns a note for the VM log.
-pub fn add_device(conf: &VZVirtualMachineConfiguration, dir: &Path, virgl: bool) -> Result<String, String> {
+pub fn add_device(
+    conf: &VZVirtualMachineConfiguration,
+    dir: &Path,
+    virgl: bool,
+    display: (u32, u32),
+) -> Result<String, String> {
     if !supported() {
         return Err("gpu=probe and gpu=virgl need macOS 27 (custom Virtio devices)".into());
     }
@@ -492,7 +657,11 @@ pub fn add_device(conf: &VZVirtualMachineConfiguration, dir: &Path, virgl: bool)
             }
             Err(e) => return Err(format!("gpu=virgl: {e}")),
         };
-        let n = virgl::with(|r| r.num_capsets()).unwrap_or(0);
+        let n = virgl::with_state(|r| {
+            r.display = display;
+            r.num_capsets()
+        })
+        .unwrap_or(0);
         (info, n)
     } else {
         ("probe".to_string(), 0)
@@ -510,7 +679,7 @@ pub fn add_device(conf: &VZVirtualMachineConfiguration, dir: &Path, virgl: bool)
         let features = if virgl { F_VIRGL | F_CONTEXT_INIT } else { F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT };
         let _: () = msg_send![&*optional, setSubset0: features];
 
-        let bytes = NSData::with_bytes(&device_config(0, capsets));
+        let bytes = NSData::with_bytes(&device_config(virgl as u32, capsets));
         let spec: Retained<VZVirtioDeviceSpecificConfiguration> = msg_send![
             VZVirtioDeviceSpecificConfiguration::alloc(),
             initWithConfigurationData: &*bytes

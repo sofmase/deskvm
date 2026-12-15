@@ -180,7 +180,7 @@ fn valid_api(args: &[String]) -> bool {
         [
             "list" | "status" | "ip" | "create" | "install-plasma" | "start" | "stop" | "kill"
             | "suspend" | "snapshot" | "snapshots" | "clone" | "restore" | "apps" | "app" | "mode"
-            | "display" | "audio" | "hardware" | "ports" | "logs" | "network" | "grow" | "share"
+            | "display" | "audio" | "gpu" | "hardware" | "ports" | "logs" | "network" | "grow" | "share"
             | "unshare" | "mac-apps" | "mac-options" | "mac-save" | "mac-idle" | "login"
             | "autostart" | "certs" | "cert" | "export" | "import",
             ..,

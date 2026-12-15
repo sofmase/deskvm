@@ -94,6 +94,19 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf target/release/AppIcon.iconset
 [ -f "$APP/Contents/MacOS/deskvm-net" ] && codesign --force --sign - "$APP/Contents/MacOS/deskvm-net"
+# The Mac GPU renderer (VM setting `gpu`), built by tools/gpu/build-deps.sh. Optional: without
+# it the setting is unavailable.
+if [ -f target/gpu/lib/libvirglrenderer.1.dylib ]; then
+  if otool -L target/gpu/lib/libvirglrenderer.1.dylib target/gpu/lib/libepoxy.0.dylib | grep -E '^[[:space:]]+/(opt|usr/local|Users)/'; then
+    echo "target/gpu/lib points outside the app: run tools/gpu/build-deps.sh again" >&2
+    exit 1
+  fi
+  mkdir -p "$APP/Contents/Frameworks"
+  cp target/gpu/lib/libvirglrenderer.1.dylib target/gpu/lib/libepoxy.0.dylib "$APP/Contents/Frameworks/"
+  codesign --force --sign - "$APP/Contents/Frameworks/libepoxy.0.dylib" "$APP/Contents/Frameworks/libvirglrenderer.1.dylib"
+else
+  echo "no target/gpu/lib: skipping the Mac GPU renderer (run tools/gpu/build-deps.sh)"
+fi
 codesign --force --sign - --entitlements deskvm.entitlements "$APP"
 rm -rf target/release/deskvm.app
 mv "$APP" target/release/deskvm.app

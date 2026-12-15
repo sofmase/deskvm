@@ -45,9 +45,29 @@ pub(crate) const POWER_KEY_CONF: &str = "# deskvm: Shut down / Restart in deskvm
 
 pub(crate) const SESSION_LOOP_PATH: &str = "/usr/local/bin/deskvm-session-loop";
 
+/// The desktop login is a graphical session for logind (pam_systemd falls back to the process
+/// environment for XDG_SESSION_TYPE; greetd has no setting for it). Without it logind can elect
+/// deskvm's own long-lived SSH login as the user's display session; KWin then may not activate
+/// its session (polkit) and finds no usable DRM device after greetd starts the desktop again.
+pub(crate) const GREETD_SESSION_TYPE_PATH: &str = "/etc/systemd/system/greetd.service.d/deskvm-session-type.conf";
+pub(crate) const GREETD_SESSION_TYPE: &str = "[Service]\nEnvironment=XDG_SESSION_TYPE=wayland\n";
+
 /// Keeps the desktop session up: Apps mode and Quick Launch live in it, so a logout or a crash
 /// starts it again inside the same login. Shutting down from the desktop still powers off.
+/// With deskvm's own virtio-gpu (`gpu=virgl`, VIRTIO_GPU_F_VIRGL is feature bit 0) KWin draws
+/// on that card, i.e. on the Mac GPU, instead of VZ's 2D display; the cursor is drawn into the
+/// frames because the device has no cursor plane yet.
 pub(crate) const SESSION_LOOP: &str = r#"#!/bin/sh
+for d in /sys/bus/virtio/devices/virtio*; do
+    [ "$(cat "$d/device" 2>/dev/null)" = 0x0010 ] || continue
+    [ "$(cut -c1 "$d/features" 2>/dev/null)" = 1 ] || continue
+    pci=$(basename "$(readlink -f "$d/..")")
+    card=$(ls "/sys/bus/pci/devices/$pci/drm" 2>/dev/null | grep -m1 '^card')
+    [ -n "$card" ] || continue
+    export KWIN_DRM_DEVICES=/dev/dri/$card KWIN_FORCE_SW_CURSOR=1
+    systemctl --user import-environment KWIN_DRM_DEVICES KWIN_FORCE_SW_CURSOR 2>/dev/null
+    break
+done
 fails=0
 while :; do
     started=$(date +%s)

@@ -461,6 +461,17 @@ define_class!(
             }
         }
 
+        #[unsafe(method(toggleMacGpu:))]
+        fn toggle_mac_gpu(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(cfg) = self.sel_cfg() else { return };
+            let enabled = button.state() == objc2_app_kit::NSControlStateValueOn;
+            if let Err(err) = self.set_mac_gpu(cfg, enabled) {
+                self.alert("Could not change graphics", &err);
+            }
+            self.rebuild();
+        }
+
         #[unsafe(method(growDisk:))]
         fn grow_disk_action(&self, _sender: Option<&AnyObject>) {
             self.grow_disk();
@@ -1806,7 +1817,7 @@ impl Manager {
         f.text("Size", "Follows the window. Drag the VM window, or use full screen (⌃⌘F).");
         f.key("Quality");
         for (key, title, hint, scale) in [
-            ("sharp", "Sharp", "Retina pixels. Crisp text; the VM draws 4× the pixels on the CPU (it has no GPU).", 2u8),
+            ("sharp", "Sharp", "Retina pixels. Crisp text; the VM draws 4× the pixels (on the CPU, unless it draws with the Mac GPU).", 2u8),
             ("fast", "Fast", "One pixel per point. Smoother and lighter on the CPU; text is softer on a Retina screen.", 1u8),
         ] {
             let r = unsafe { NSButton::radioButtonWithTitle_target_action(&ns(title), Some(self), Some(sel!(sliderMoved:)), f.mtm) };
@@ -1818,6 +1829,23 @@ impl Manager {
             f.view.addSubview(&h);
             p.buttons.insert(key, r);
             f.y += 24.0;
+        }
+        if gpu_available(&cfg).is_ok() || cfg.gpu == "virgl" {
+            f.key("Graphics");
+            let check = unsafe {
+                NSButton::checkboxWithTitle_target_action(&ns("Draw with the Mac GPU"), Some(self), Some(sel!(toggleMacGpu:)), f.mtm)
+            };
+            check.setState(if cfg.gpu == "virgl" { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            check.setFrame(rect(Form::X + LABEL_W, f.y - 2.0, avail, 20.0));
+            f.view.addSubview(&check);
+            f.y += 22.0;
+            let h = label(
+                "OpenGL and the KDE desktop run on the Mac's graphics chip (VirGL) instead of the CPU. Change it while the VM is shut down. A VM with it shuts down instead of suspending.",
+                11.0, false, true, f.mtm,
+            );
+            h.setFrame(rect(Form::X + LABEL_W, f.y, avail, 28.0));
+            f.view.addSubview(&h);
+            f.y += 32.0;
         }
         f.y += 10.0;
         f.y += 8.0;
@@ -1843,6 +1871,27 @@ impl Manager {
         f.view.addSubview(&check);
         f.y += 26.0;
         f.note("Switches the Linux sound output while the VM is running.");
+    }
+
+    /// `gpu=virgl` on or off. It changes the VM's devices, so it applies at the next start.
+    fn set_mac_gpu(&self, mut cfg: Config, enabled: bool) -> Result<String, String> {
+        if enabled {
+            gpu_available(&cfg)?;
+        }
+        let want = if enabled { "virgl" } else { "" };
+        if cfg.gpu == want {
+            return Ok(format!("Mac GPU already {}", if enabled { "on" } else { "off" }));
+        }
+        // The running VM keeps its devices; one suspended before its next start could not resume.
+        if self.is_up(&cfg.name) {
+            return Err("Shut the VM down first, then change the Mac GPU.".into());
+        }
+        if crate::suspend_file(&cfg).exists() {
+            return Err("The VM is suspended. Start it and shut it down first: a saved VM resumes only with the same devices.".into());
+        }
+        cfg.gpu = want.into();
+        cfg.save().map_err(|err| err.to_string())?;
+        Ok(format!("Mac GPU {}: takes effect when the VM starts", if enabled { "on" } else { "off" }))
     }
 
     fn set_mac_audio(&self, mut cfg: Config, enabled: bool) -> Result<(), String> {
@@ -3641,6 +3690,20 @@ impl Manager {
                 },
                 Err(err) => format!("{err}\n"),
             },
+            "gpu" => match Config::load(&name) {
+                Ok(cfg) => match parts.next() {
+                    None | Some("status") => format!("{}\n", gpu_status(&cfg, self.is_up(&name))),
+                    Some(mode @ ("on" | "off")) => match self.set_mac_gpu(cfg, mode == "on") {
+                        Ok(text) => {
+                            self.rebuild();
+                            format!("{text}\n")
+                        }
+                        Err(err) => format!("error: {err}\n"),
+                    },
+                    _ => "usage: gpu NAME [status|on|off]\n".into(),
+                },
+                Err(err) => format!("{err}\n"),
+            },
             "quick-app" => match debian::App::parse(&name) {
                 Some(app) => match self.open_quick_app(app, false, None) {
                     Ok(status) => format!("{status}\n"),
@@ -4103,3 +4166,33 @@ include!("workspace_results.rs");
 include!("workspace_adoption.rs");
 include!("workspace_browser.rs");
 include!("workspace_ui_test.rs");
+
+/// Why this VM cannot draw on the Mac GPU, if it cannot.
+fn gpu_available(cfg: &Config) -> Result<(), String> {
+    if cfg.distro != "debian" {
+        return Err("The Mac GPU is available for Debian (KDE Plasma) VMs.".into());
+    }
+    if !crate::gpu::supported() {
+        return Err("The Mac GPU needs macOS 27 or later (custom Virtio devices).".into());
+    }
+    if crate::virgl::library_path().is_none() {
+        return Err("This deskvm build does not include the VirGL renderer.".into());
+    }
+    Ok(())
+}
+
+fn gpu_status(cfg: &Config, running: bool) -> String {
+    let setting = if cfg.gpu == "virgl" { "on" } else { "off" };
+    let note = match gpu_available(cfg) {
+        Err(why) if cfg.gpu != "virgl" => format!(" ({why})"),
+        _ if running && cfg.gpu == "virgl" => {
+            if std::fs::read_to_string(cfg.dir.join("gpu.log")).is_ok_and(|l| l.lines().rev().take(4000).any(|x| x.contains("driver ok") && x.contains("virgl"))) {
+                " (in use)".to_string()
+            } else {
+                " (restart the VM to use it)".to_string()
+            }
+        }
+        _ => String::new(),
+    };
+    format!("Mac GPU: {setting}{note}")
+}

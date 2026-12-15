@@ -1,0 +1,50 @@
+diff --git a/src/vrend/vrend_blitter.h b/src/vrend/vrend_blitter.h
+index 91e2435..a4c0222 100644
+--- a/src/vrend/vrend_blitter.h
++++ b/src/vrend/vrend_blitter.h
+@@ -30,7 +30,7 @@
+ /* shaders for blitting */
+ 
+ #define FS_HEADER_GL                               \
+-   "#version 130\n"                             \
++   "#version 140\n"                             \
+    "// Blitter\n"                               \
+    "%s"                                         \
+ 
+@@ -48,7 +48,7 @@
+    "precision mediump float;\n"                 \
+ 
+ #define HEADER_GL                               \
+-   "#version 130\n"                             \
++   "#version 140\n"                             \
+    "// Blitter\n"                               \
+ 
+ #define HEADER_GLES                             \
+diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
+index 0bb26a3..f33d910 100644
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -6371,7 +6371,8 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+ 
+       if (ctx->prog_type == TGSI_PROCESSOR_VERTEX && ctx->cfg->use_explicit_locations)
+          emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
+-      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx))
++      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx) &&
++          ctx->glsl_ver_required < 150)
+          emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
+ 
+       if (ctx->ubo_used_mask)
+@@ -8259,6 +8260,13 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
+    if (ctx.shader_req_bits & SHADER_REQ_FP64)
+       ctx.glsl_ver_required = require_glsl_ver(&ctx, 150);
+ 
++   /* Fragment coordinate layout qualifiers are core in GLSL 1.50. Core-profile
++    * compilers that do not list ARB_fragment_coord_conventions (macOS) reject
++    * the #extension directive, so use 1.50 when the host has it. */
++   if (ctx.prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(&ctx) &&
++       cfg->glsl_version >= 150)
++      ctx.glsl_ver_required = require_glsl_ver(&ctx, 150);
++
+    /* If we need a sysvalue UBO then we require GLSL 1.40 */
+    if (ctx.glsl_strbufs.required_sysval_uniform_decls)
+       ctx.glsl_ver_required = require_glsl_ver(&ctx, 140);
