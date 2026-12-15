@@ -11,6 +11,7 @@
 //! every key (⌘-Tab included) until you press Control-Command-F again.
 
 mod apps;
+mod gpu;
 mod personal;
 mod profile_guidance;
 mod personal_access;
@@ -136,6 +137,8 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
+    /// `gpu=probe` (hidden): add our own virtio-gpu beside VZ's display (src/gpu.rs, Stage 1).
+    gpu_probe: bool,
     /// Route the guest's default Linux audio to Mac Speakers.
     mac_audio: bool,
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
@@ -230,6 +233,7 @@ impl Config {
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",
+            gpu_probe: get("gpu", "off") == "probe",
             mac_audio: get("mac_audio", "1") == "1",
             autostart: get("autostart", "0") == "1",
             dir,
@@ -902,6 +906,7 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
             overlay_url: String::new(),
             overlay_paused: false,
             games: !is_omarchy && template.is_none(),
+            gpu_probe: false,
             mac_audio: !is_omarchy && template.is_none(),
             autostart: false,
         };
@@ -1051,6 +1056,10 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         gpu.setScanouts(&NSArray::from_slice(&[&*scanout]));
         let gpu_ref: &VZGraphicsDeviceConfiguration = &gpu;
         conf.setGraphicsDevices(&NSArray::from_slice(&[gpu_ref]));
+        if cfg.gpu_probe {
+            gpu::add_probe(&conf, &cfg.dir)?;
+            vm_log(cfg, "gpu: probe device added (see gpu.log)");
+        }
         let kbd = VZUSBKeyboardConfiguration::new();
         let kbd_ref: &VZKeyboardConfiguration = &kbd;
         conf.setKeyboards(&NSArray::from_slice(&[kbd_ref]));

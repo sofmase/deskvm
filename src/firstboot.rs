@@ -868,6 +868,7 @@ mod dump {
                 overlay_url: String::new(),
                 overlay_paused: false,
                 games: true,
+                gpu_probe: false,
                 mac_audio: true,
                 autostart: false,
                 personal: None,
