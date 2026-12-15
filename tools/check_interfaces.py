@@ -41,7 +41,8 @@ def check():
     branches = re.findall(r'^        ("[a-z0-9-]+"(?:\s*\|\s*"[a-z0-9-]+")*)\s*=>', main, re.M)
     actual = set(re.findall(r'"([a-z0-9-]+)"', " ".join(branches)))
     # Private QA commands never enter the public owner API or the agent surface.
-    expect(actual - {"snap", "workspace-ui"} == cli, f"CLI catalog mismatch {sorted(cli ^ (actual - {'snap','workspace-ui'}))}")
+    private = {"snap", "workspace-ui", "gpu-selftest"}
+    expect(actual - private == cli, f"CLI catalog mismatch {sorted(cli ^ (actual - private))}")
     examples = [cmd for row in features for cmd in row["cli"]]
     personal = read("src/personal.rs").split("pub(crate) fn cli(", 1)[1].split("\n}", 1)[0]
     subcommands = set(re.findall(r'^        \["([a-z-]+)"', personal, re.M))

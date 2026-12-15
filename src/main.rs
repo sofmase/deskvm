@@ -12,6 +12,7 @@
 
 mod apps;
 mod gpu;
+mod virgl;
 mod personal;
 mod profile_guidance;
 mod personal_access;
@@ -137,8 +138,9 @@ struct Config {
     overlay_paused: bool,
     /// Install the bundled games (Craterline) in the guest. On unless `games=0`.
     games: bool,
-    /// `gpu=probe` (hidden): add our own virtio-gpu beside VZ's display (src/gpu.rs, Stage 1).
-    gpu_probe: bool,
+    /// `gpu=probe|virgl` (hidden): add our own virtio-gpu beside VZ's display (src/gpu.rs):
+    /// the Stage 1 probe, or Stage 2's VirGL render node (src/virgl.rs). Empty when off.
+    gpu: String,
     /// Route the guest's default Linux audio to Mac Speakers.
     mac_audio: bool,
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
@@ -233,7 +235,10 @@ impl Config {
             overlay_url: get("overlay_url", ""),
             overlay_paused: get("overlay_paused", "0") == "1",
             games: get("games", "1") == "1",
-            gpu_probe: get("gpu", "off") == "probe",
+            gpu: match get("gpu", "off").as_str() {
+                m @ ("probe" | "virgl") => m.to_string(),
+                _ => String::new(),
+            },
             mac_audio: get("mac_audio", "1") == "1",
             autostart: get("autostart", "0") == "1",
             dir,
@@ -906,7 +911,7 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
             overlay_url: String::new(),
             overlay_paused: false,
             games: !is_omarchy && template.is_none(),
-            gpu_probe: false,
+            gpu: String::new(),
             mac_audio: !is_omarchy && template.is_none(),
             autostart: false,
         };
@@ -1056,9 +1061,9 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
         gpu.setScanouts(&NSArray::from_slice(&[&*scanout]));
         let gpu_ref: &VZGraphicsDeviceConfiguration = &gpu;
         conf.setGraphicsDevices(&NSArray::from_slice(&[gpu_ref]));
-        if cfg.gpu_probe {
-            gpu::add_probe(&conf, &cfg.dir)?;
-            vm_log(cfg, "gpu: probe device added (see gpu.log)");
+        if !cfg.gpu.is_empty() {
+            let note = gpu::add_device(&conf, &cfg.dir, cfg.gpu == "virgl")?;
+            vm_log(cfg, &format!("gpu: {} device added ({note}; see gpu.log)", cfg.gpu));
         }
         let kbd = VZUSBKeyboardConfiguration::new();
         let kbd_ref: &VZKeyboardConfiguration = &kbd;
@@ -2505,6 +2510,14 @@ fn main() {
             if reply.starts_with("error:") {eprintln!("{reply}");exit(1)}
             println!("{}",reply.trim_end());
         }
+        // Hidden: start virglrenderer with Apple OpenGL, without a VM (docs/GPU.md, Stage 2).
+        "gpu-selftest" => match virgl::start() {
+            Ok(info) => println!("{info}"),
+            Err(e) => {
+                eprintln!("deskvm gpu-selftest: {e}");
+                exit(1)
+            }
+        },
         "agent" | "mcp" | "capabilities" => {
             if let Err(reason) = sandbox::sessions::agent::cli(&args) {
                 eprintln!("deskvm {cmd}: {reason}");

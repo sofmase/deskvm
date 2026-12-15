@@ -8,19 +8,25 @@
 //! - The control queue answers the few commands a driver sends at probe time; everything else
 //!   is refused (`ERR_UNSPEC`). Every event goes to `<vm>/gpu.log`.
 //!
+//! Stage 2 (`gpu=virgl`): the same device offers the VirGL capsets and renders the guest's
+//! OpenGL through virglrenderer (src/virgl.rs); still no scanouts, so the desktop is unchanged.
+//!
 //! The objc2 crates predate macOS 27, so the classes are declared here and called with
 //! `msg_send!`. The framework calls the delegates on our own serial queue.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, Bool, NSObject, NSObjectProtocol};
-use objc2::{AllocAnyThread, ClassType, DefinedClass, define_class, extern_class, extern_protocol, msg_send};
+use objc2::{AllocAnyThread, ClassType, DefinedClass, Message, define_class, extern_class, extern_protocol, msg_send};
 use objc2_foundation::{NSArray, NSData, NSError};
 use objc2_virtualization::VZVirtualMachineConfiguration;
+
+use crate::virgl::{self, Pending, Reply};
 
 /// Virtio device ID of a GPU.
 const VIRTIO_ID_GPU: u16 = 16;
@@ -102,6 +108,11 @@ extern_class!(
     #[name = "VZVirtioQueueElement"]
     pub struct VZVirtioQueueElement;
 );
+extern_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "VZGuestMemoryMapping"]
+    pub struct VZGuestMemoryMapping;
+);
 
 extern_protocol!(
     #[name = "VZCustomVirtioDeviceConfigurationDelegate"]
@@ -121,6 +132,16 @@ pub struct GpuIvars {
     log: PathBuf,
     /// Command types already logged, so a busy queue does not flood gpu.log.
     seen: Mutex<Vec<u32>>,
+    /// Stage 2: commands go to virglrenderer instead of the probe's answers.
+    virgl: bool,
+    /// The serial queue the framework calls us on (fence polls are scheduled on it).
+    queue: Mutex<Option<DispatchRetained<DispatchQueue>>>,
+    /// The device, for fence polls that run outside a delegate call.
+    device: Mutex<Option<Retained<VZCustomVirtioDevice>>>,
+    /// Fenced control commands waiting for their fence.
+    pending: Mutex<Vec<Pending<Retained<VZVirtioQueueElement>>>>,
+    /// A fence poll is scheduled.
+    polling: AtomicBool,
 }
 
 define_class!(
@@ -138,14 +159,19 @@ define_class!(
             unsafe {
                 let _: () = msg_send![device, setDelegate: self];
             }
+            *self.ivars().device.lock().unwrap() = Some(device.retain());
             self.log("device created");
         }
     }
 
     unsafe impl VZCustomVirtioDeviceDelegate for GpuDevice {
         #[unsafe(method(customVirtioDevice:didReceiveNotificationForQueue:))]
-        fn notified(&self, _device: &VZCustomVirtioDevice, queue: &VZVirtioQueue) {
-            self.drain(queue);
+        fn notified(&self, device: &VZCustomVirtioDevice, queue: &VZVirtioQueue) {
+            if self.ivars().virgl {
+                self.drain_virgl(device, queue);
+            } else {
+                self.drain(queue);
+            }
         }
 
         #[unsafe(method(customVirtioDeviceDidAcceptDriverOk:))]
@@ -178,6 +204,11 @@ define_class!(
         #[unsafe(method(customVirtioDeviceWillReset:))]
         fn will_reset(&self, _device: &VZCustomVirtioDevice) {
             self.log("reset");
+            if self.ivars().virgl {
+                // The guest starts over: its contexts, resources and waiting fences are gone.
+                self.ivars().pending.lock().unwrap().clear();
+                virgl::with(|r| r.reset());
+            }
         }
 
         // The probe keeps no state of its own (requests are answered as they come), so a
@@ -198,9 +229,102 @@ define_class!(
 );
 
 impl GpuDevice {
-    fn create(log: PathBuf) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(GpuIvars { log, seen: Mutex::new(Vec::new()) });
+    fn create(log: PathBuf, virgl: bool) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(GpuIvars {
+            log,
+            seen: Mutex::new(Vec::new()),
+            virgl,
+            queue: Mutex::new(None),
+            device: Mutex::new(None),
+            pending: Mutex::new(Vec::new()),
+            polling: AtomicBool::new(false),
+        });
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Stage 2: runs each control command through virglrenderer. Unfenced answers go back at
+    /// once; fenced ones wait in `pending` until virglrenderer signals their fence.
+    fn drain_virgl(&self, device: &VZCustomVirtioDevice, queue: &VZVirtioQueue) {
+        let index: u16 = unsafe { msg_send![queue, queueIndex] };
+        let map = |addr: u64, len: usize| -> Option<(Retained<NSObject>, *mut std::ffi::c_void)> {
+            let m: Option<Retained<VZGuestMemoryMapping>> =
+                unsafe { msg_send![device, guestMemoryMappingAtPhysicalAddress: addr, length: len] };
+            let m = m?;
+            let ptr: *mut std::ffi::c_void = unsafe { msg_send![&*m, mutableBytes] };
+            Some((Retained::into_super(m), ptr))
+        };
+        loop {
+            let el: Option<Retained<VZVirtioQueueElement>> = unsafe { msg_send![queue, nextElement] };
+            let Some(el) = el else { break };
+            if index != 0 {
+                // Cursor updates: nothing to show yet, and no response.
+                unsafe {
+                    let _: () = msg_send![&*el, returnToQueue];
+                }
+                continue;
+            }
+            let req = read_request(&el);
+            let kind = u32::from_le_bytes(req.get(0..4).and_then(|b| b.try_into().ok()).unwrap_or([0; 4]));
+            let reply = virgl::with(|r| r.handle(&req, &map));
+            let reply = match reply {
+                Some(reply) => reply,
+                None => Reply::Now(virgl::header(&req, RESP_ERR_UNSPEC)),
+            };
+            if self.first(kind) {
+                self.log(&format!("control: {} ({kind:#06x}), {} bytes in", command_name(kind), req.len()));
+            }
+            match reply {
+                Reply::Now(resp) => self.respond(el, &resp),
+                Reply::Fenced { response, fence, ctx, ring } => {
+                    self.ivars().pending.lock().unwrap().push(Pending::new(el, response, fence, ctx, ring));
+                }
+            }
+        }
+        self.poll_fences();
+    }
+
+    /// Answers the fenced commands whose fences signalled, and polls again shortly while any
+    /// are still waiting.
+    fn poll_fences(&self) {
+        let signals = virgl::poll();
+        let mut done = Vec::new();
+        {
+            let mut pending = self.ivars().pending.lock().unwrap();
+            for sig in signals {
+                done.extend(virgl::complete(&mut pending, sig));
+            }
+        }
+        for p in done {
+            self.respond(p.element, &p.response);
+        }
+        if self.ivars().pending.lock().unwrap().is_empty() || self.ivars().polling.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(queue) = self.ivars().queue.lock().unwrap().clone() else { return };
+        // The device lives in KEEP until the process ends; the poll runs on its own queue.
+        struct Dev(*const GpuDevice);
+        unsafe impl Send for Dev {}
+        let dev = Dev(self as *const GpuDevice);
+        let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_micros(500)).unwrap_or(dispatch2::DispatchTime::NOW);
+        let _ = queue.after(when, move || {
+            let dev = dev;
+            let this = unsafe { &*dev.0 };
+            this.ivars().polling.store(false, Ordering::SeqCst);
+            this.poll_fences();
+        });
+    }
+
+    fn respond(&self, el: Retained<VZVirtioQueueElement>, resp: &[u8]) {
+        let room: usize = unsafe { msg_send![&*el, writeBuffersAvailableByteCount] };
+        if room >= resp.len() {
+            let out = NSData::with_bytes(resp);
+            let _: Bool = unsafe { msg_send![&*el, writeData: &*out, error: std::ptr::null_mut::<*mut NSError>()] };
+        } else {
+            self.log(&format!("control: response {} bytes does not fit in {room}", resp.len()));
+        }
+        unsafe {
+            let _: () = msg_send![&*el, returnToQueue];
+        }
     }
 
     fn log(&self, line: &str) {
@@ -219,15 +343,7 @@ impl GpuDevice {
         loop {
             let el: Option<Retained<VZVirtioQueueElement>> = unsafe { msg_send![queue, nextElement] };
             let Some(el) = el else { break };
-            let len: usize = unsafe { msg_send![&*el, readBuffersAvailableByteCount] };
-            let req = if len == 0 {
-                Vec::new()
-            } else {
-                let data: Option<Retained<NSData>> = unsafe {
-                    msg_send![&*el, readBytesWithExactLength: len, error: std::ptr::null_mut::<*mut NSError>()]
-                };
-                data.map(|d| d.to_vec()).unwrap_or_default()
-            };
+            let req = read_request(&el);
             if index == 0 {
                 if let Some((kind, resp)) = answer(&req) {
                     if self.first(kind) {
@@ -258,6 +374,17 @@ impl GpuDevice {
         seen.push(kind);
         true
     }
+}
+
+/// Everything the guest put in an element's readable buffers.
+fn read_request(el: &VZVirtioQueueElement) -> Vec<u8> {
+    let len: usize = unsafe { msg_send![el, readBuffersAvailableByteCount] };
+    if len == 0 {
+        return Vec::new();
+    }
+    let data: Option<Retained<NSData>> =
+        unsafe { msg_send![el, readBytesWithExactLength: len, error: std::ptr::null_mut::<*mut NSError>()] };
+    data.map(|d| d.to_vec()).unwrap_or_default()
 }
 
 /// The response to one control command, and its type: `None` when the request is too short.
@@ -295,9 +422,21 @@ fn command_name(kind: u32) -> &'static str {
         CMD_GET_CAPSET => "GET_CAPSET",
         CMD_GET_EDID => "GET_EDID",
         0x0101 => "RESOURCE_CREATE_2D",
+        0x0102 => "RESOURCE_UNREF",
+        0x0103 => "SET_SCANOUT",
         0x0104 => "RESOURCE_FLUSH",
+        0x0105 => "TRANSFER_TO_HOST_2D",
+        0x0106 => "RESOURCE_ATTACH_BACKING",
+        0x0107 => "RESOURCE_DETACH_BACKING",
+        0x010c => "RESOURCE_CREATE_BLOB",
         0x0200 => "CTX_CREATE",
-        0x020c => "RESOURCE_CREATE_BLOB",
+        0x0201 => "CTX_DESTROY",
+        0x0202 => "CTX_ATTACH_RESOURCE",
+        0x0203 => "CTX_DETACH_RESOURCE",
+        0x0204 => "RESOURCE_CREATE_3D",
+        0x0205 => "TRANSFER_TO_HOST_3D",
+        0x0206 => "TRANSFER_FROM_HOST_3D",
+        0x0207 => "SUBMIT_3D",
         _ => "other",
     }
 }
@@ -336,14 +475,31 @@ unsafe impl Send for Keep {}
 
 static KEEP: Mutex<Vec<Keep>> = Mutex::new(Vec::new());
 
-/// Adds the probe device to a VM configuration (Stage 1).
-pub fn add_probe(conf: &VZVirtualMachineConfiguration, dir: &Path) -> Result<(), String> {
+/// Adds our virtio-gpu to a VM configuration: the Stage 1 probe, or with `virgl` the Stage 2
+/// render node. Returns a note for the VM log.
+pub fn add_device(conf: &VZVirtualMachineConfiguration, dir: &Path, virgl: bool) -> Result<String, String> {
     if !supported() {
-        return Err("gpu=probe needs macOS 27 (custom Virtio devices)".into());
+        return Err("gpu=probe and gpu=virgl need macOS 27 (custom Virtio devices)".into());
     }
-    let device = GpuDevice::create(dir.join("gpu.log"));
-    device.log("probe: configuring virtio-gpu custom device");
+    let device = GpuDevice::create(dir.join("gpu.log"), virgl);
+    let (note, capsets) = if virgl {
+        let info = match virgl::start() {
+            Ok(info) => info,
+            // Already running for this VM (a restart in the same deskvm run).
+            Err(e) if e.contains("already uses") && KEEP.lock().unwrap().iter().any(|k| k.dir == dir) => {
+                virgl::with(|r| r.reset());
+                virgl::with(|r| r.info.clone()).unwrap_or_default()
+            }
+            Err(e) => return Err(format!("gpu=virgl: {e}")),
+        };
+        let n = virgl::with(|r| r.num_capsets()).unwrap_or(0);
+        (info, n)
+    } else {
+        ("probe".to_string(), 0)
+    };
+    device.log(&format!("configuring virtio-gpu custom device: {note}"));
     let queue = DispatchQueue::new("io.github.sofmase.deskvm.gpu", None);
+    *device.ivars().queue.lock().unwrap() = Some(queue.clone());
     unsafe {
         let dc: Retained<VZCustomVirtioDeviceConfiguration> = msg_send![VZCustomVirtioDeviceConfiguration::class(), new];
         let _: () = msg_send![&*dc, setDeviceID: VIRTIO_ID_GPU];
@@ -351,9 +507,10 @@ pub fn add_probe(conf: &VZVirtualMachineConfiguration, dir: &Path) -> Result<(),
         let _: () = msg_send![&*dc, setPCISubclassID: PCI_SUBCLASS_OTHER];
         let _: () = msg_send![&*dc, setVirtioQueueCount: QUEUES];
         let optional: Retained<VZVirtioFeatureSet> = msg_send![&*dc, optionalFeatures];
-        let _: () = msg_send![&*optional, setSubset0: F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT];
+        let features = if virgl { F_VIRGL | F_CONTEXT_INIT } else { F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT };
+        let _: () = msg_send![&*optional, setSubset0: features];
 
-        let bytes = NSData::with_bytes(&device_config(0, 0));
+        let bytes = NSData::with_bytes(&device_config(0, capsets));
         let spec: Retained<VZVirtioDeviceSpecificConfiguration> = msg_send![
             VZVirtioDeviceSpecificConfiguration::alloc(),
             initWithConfigurationData: &*bytes
@@ -365,7 +522,10 @@ pub fn add_probe(conf: &VZVirtualMachineConfiguration, dir: &Path) -> Result<(),
             initWithRegionID: SHM_ID_HOST_VISIBLE,
             size: SHM_SIZE
         ];
-        let _: () = msg_send![&*dc, setSharedMemoryRegions: &*NSArray::from_retained_slice(&[region])];
+        // Host-visible blobs come later; the VirGL node does not use the region yet.
+        if !virgl {
+            let _: () = msg_send![&*dc, setSharedMemoryRegions: &*NSArray::from_retained_slice(&[region])];
+        }
 
         let provider: Retained<VZCustomVirtioDeviceDelegateProvider> = msg_send![
             VZCustomVirtioDeviceDelegateProvider::alloc(),
@@ -373,13 +533,14 @@ pub fn add_probe(conf: &VZVirtualMachineConfiguration, dir: &Path) -> Result<(),
             delegate: &*device
         ];
         let _: () = msg_send![&*dc, setProvider: &*provider];
-        let _: () = msg_send![&*dc, setSupportsSaveRestore: true];
+        // The probe has no state; VirGL's GL objects cannot be saved, so such a VM does not suspend.
+        let _: () = msg_send![&*dc, setSupportsSaveRestore: !virgl];
         let _: () = msg_send![conf, setCustomVirtioDevices: &*NSArray::from_retained_slice(&[dc])];
     }
     let mut keep = KEEP.lock().unwrap();
     keep.retain(|k| k.dir != dir);
     keep.push(Keep { dir: dir.to_path_buf(), _device: device, _queue: queue });
-    Ok(())
+    Ok(note)
 }
 
 #[cfg(test)]

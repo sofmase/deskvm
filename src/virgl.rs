@@ -1,0 +1,765 @@
+//! Stage 2 of docs/GPU.md: the virtio-gpu 3D commands of our custom device (`gpu=virgl`),
+//! rendered on the Mac's GPU by virglrenderer through Apple's OpenGL (CGL, 4.1 core).
+//!
+//! - virglrenderer is loaded at run time (dlopen), so deskvm builds and runs without it. Looked
+//!   for in `DESKVM_VIRGL_LIB`, then the app's Frameworks folder, then the development build in
+//!   ~/vms/gpu-deps.
+//! - virglrenderer keeps global state: one VM per deskvm process may use it.
+//! - Everything runs on the device's serial dispatch queue. GCD may move that queue between
+//!   threads, so each batch first makes current the GL context virglrenderer last asked for.
+//! - A fenced command is answered when its fence signals: virglrenderer reports that from
+//!   `virgl_renderer_poll`, which a timer on the queue calls while fences are outstanding.
+//! - No scanouts and no blob resources yet: the guest gets a render node for OpenGL; showing
+//!   its pictures is Stage 3.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use objc2::rc::Retained;
+use objc2::runtime::NSObject;
+
+// Control commands (virtio-gpu spec 5.7.6.7).
+const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
+const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
+const CMD_RESOURCE_UNREF: u32 = 0x0102;
+const CMD_SET_SCANOUT: u32 = 0x0103;
+const CMD_RESOURCE_FLUSH: u32 = 0x0104;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
+const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+const CMD_SUBMIT_3D: u32 = 0x0207;
+
+const RESP_OK_NODATA: u32 = 0x1100;
+const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_ERR_UNSPEC: u32 = 0x1200;
+const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
+const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
+const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
+
+const FLAG_FENCE: u32 = 1 << 0;
+const FLAG_INFO_RING_IDX: u32 = 1 << 1;
+const HDR_LEN: usize = 24;
+const MAX_SCANOUTS: usize = 16;
+
+/// The capsets offered, by index: VIRGL (1) and VIRGL2 (2).
+const CAPSETS: [u32; 2] = [1, 2];
+
+/// A guest gets at most this many backing entries for one resource (a 1 GiB scatter list of
+/// 4 KiB pages); more is refused rather than trusted.
+const MAX_BACKING_ENTRIES: u32 = 1 << 18;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IoVec {
+    base: *mut c_void,
+    len: usize,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct VirglBox {
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ResourceCreateArgs {
+    handle: u32,
+    target: u32,
+    format: u32,
+    bind: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    array_size: u32,
+    last_level: u32,
+    nr_samples: u32,
+    flags: u32,
+}
+
+#[repr(C)]
+struct GlCtxParam {
+    version: c_int,
+    shared: bool,
+    major_ver: c_int,
+    minor_ver: c_int,
+    compat_ctx: c_int,
+}
+
+#[repr(C)]
+struct Callbacks {
+    version: c_int,
+    write_fence: Option<extern "C" fn(*mut c_void, u32)>,
+    create_gl_context: Option<extern "C" fn(*mut c_void, c_int, *mut GlCtxParam) -> *mut c_void>,
+    destroy_gl_context: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    make_current: Option<extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int>,
+    get_drm_fd: Option<extern "C" fn(*mut c_void) -> c_int>,
+    write_context_fence: Option<extern "C" fn(*mut c_void, u32, u32, u64)>,
+    get_server_fd: Option<extern "C" fn(*mut c_void, u32) -> c_int>,
+    get_egl_display: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
+}
+
+unsafe extern "C" {
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlerror() -> *const c_char;
+}
+const RTLD_NOW: c_int = 2;
+const RTLD_LOCAL: c_int = 4;
+
+#[link(name = "OpenGL", kind = "framework")]
+unsafe extern "C" {
+    fn CGLChoosePixelFormat(attribs: *const c_int, pix: *mut *mut c_void, npix: *mut c_int) -> c_int;
+    fn CGLCreateContext(pix: *mut c_void, share: *mut c_void, ctx: *mut *mut c_void) -> c_int;
+    fn CGLDestroyContext(ctx: *mut c_void) -> c_int;
+    fn CGLSetCurrentContext(ctx: *mut c_void) -> c_int;
+}
+const KCGLPFA_ACCELERATED: c_int = 73;
+const KCGLPFA_OPENGL_PROFILE: c_int = 99;
+const KCGL_OGLP_VERSION_GL4_CORE: c_int = 0x4100;
+const KCGLPFA_ALLOW_OFFLINE_RENDERERS: c_int = 96;
+
+/// virglrenderer's entry points, resolved once.
+struct Lib {
+    init: unsafe extern "C" fn(*mut c_void, c_int, *mut Callbacks) -> c_int,
+    poll: unsafe extern "C" fn(),
+    reset: unsafe extern "C" fn(),
+    get_cap_set: unsafe extern "C" fn(u32, *mut u32, *mut u32),
+    fill_caps: unsafe extern "C" fn(u32, u32, *mut c_void),
+    context_create: unsafe extern "C" fn(u32, u32, *const c_char) -> c_int,
+    context_create_with_flags: unsafe extern "C" fn(u32, u32, u32, *const c_char) -> c_int,
+    context_destroy: unsafe extern "C" fn(u32),
+    ctx_attach_resource: unsafe extern "C" fn(c_int, c_int),
+    ctx_detach_resource: unsafe extern "C" fn(c_int, c_int),
+    resource_create: unsafe extern "C" fn(*mut ResourceCreateArgs, *mut IoVec, u32) -> c_int,
+    resource_unref: unsafe extern "C" fn(u32),
+    resource_attach_iov: unsafe extern "C" fn(c_int, *mut IoVec, c_int) -> c_int,
+    resource_detach_iov: unsafe extern "C" fn(c_int, *mut *mut IoVec, *mut c_int),
+    submit_cmd: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int,
+    transfer_write_iov:
+        unsafe extern "C" fn(u32, u32, c_int, u32, u32, *mut VirglBox, u64, *mut IoVec, u32) -> c_int,
+    transfer_read_iov: unsafe extern "C" fn(u32, u32, u32, u32, u32, *mut VirglBox, u64, *mut IoVec, c_int) -> c_int,
+    create_fence: unsafe extern "C" fn(c_int, u32) -> c_int,
+    context_create_fence: unsafe extern "C" fn(u32, u32, u32, u64) -> c_int,
+}
+
+fn library_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(p) = std::env::var("DESKVM_VIRGL_LIB") {
+        out.push(PathBuf::from(p));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            out.push(contents.join("Frameworks/libvirglrenderer.1.dylib"));
+        }
+    }
+    out.push(crate::home().join("vms/gpu-deps/virglrenderer/build/src/libvirglrenderer.1.dylib"));
+    out
+}
+
+impl Lib {
+    fn load() -> Result<Lib, String> {
+        let path = library_candidates()
+            .into_iter()
+            .find(|p| p.exists())
+            .ok_or("virglrenderer not found (set DESKVM_VIRGL_LIB or build ~/vms/gpu-deps)")?;
+        let c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+        if h.is_null() {
+            let why = unsafe { dlerror() };
+            let why = if why.is_null() { "unknown".into() } else { unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned() };
+            return Err(format!("dlopen {}: {why}", path.display()));
+        }
+        macro_rules! sym {
+            ($name:literal) => {{
+                let p = unsafe { dlsym(h, concat!($name, "\0").as_ptr().cast()) };
+                if p.is_null() {
+                    return Err(format!("{} has no {}", path.display(), $name));
+                }
+                unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+            }};
+        }
+        Ok(Lib {
+            init: sym!("virgl_renderer_init"),
+            poll: sym!("virgl_renderer_poll"),
+            reset: sym!("virgl_renderer_reset"),
+            get_cap_set: sym!("virgl_renderer_get_cap_set"),
+            fill_caps: sym!("virgl_renderer_fill_caps"),
+            context_create: sym!("virgl_renderer_context_create"),
+            context_create_with_flags: sym!("virgl_renderer_context_create_with_flags"),
+            context_destroy: sym!("virgl_renderer_context_destroy"),
+            ctx_attach_resource: sym!("virgl_renderer_ctx_attach_resource"),
+            ctx_detach_resource: sym!("virgl_renderer_ctx_detach_resource"),
+            resource_create: sym!("virgl_renderer_resource_create"),
+            resource_unref: sym!("virgl_renderer_resource_unref"),
+            resource_attach_iov: sym!("virgl_renderer_resource_attach_iov"),
+            resource_detach_iov: sym!("virgl_renderer_resource_detach_iov"),
+            submit_cmd: sym!("virgl_renderer_submit_cmd"),
+            transfer_write_iov: sym!("virgl_renderer_transfer_write_iov"),
+            transfer_read_iov: sym!("virgl_renderer_transfer_read_iov"),
+            create_fence: sym!("virgl_renderer_create_fence"),
+            context_create_fence: sym!("virgl_renderer_context_create_fence"),
+        })
+    }
+}
+
+// --- GL contexts for virglrenderer (CGL) ---------------------------------------------------
+
+/// The GL state the callbacks share: the pixel format, the first context (shared with every
+/// later one) and the one virglrenderer last made current.
+struct Gl {
+    pix: usize,
+    first: usize,
+    current: usize,
+}
+static GL: Mutex<Gl> = Mutex::new(Gl { pix: 0, first: 0, current: 0 });
+
+extern "C" fn create_gl_context(_cookie: *mut c_void, _scanout: c_int, param: *mut GlCtxParam) -> *mut c_void {
+    let p = unsafe { &*param };
+    // CGL offers 4.1 core at most; virglrenderer tries newer versions first and steps down.
+    if p.compat_ctx != 0 || p.major_ver > 4 || (p.major_ver == 4 && p.minor_ver > 1) {
+        return std::ptr::null_mut();
+    }
+    let mut gl = GL.lock().unwrap();
+    if gl.pix == 0 {
+        let attribs = [
+            KCGLPFA_OPENGL_PROFILE,
+            KCGL_OGLP_VERSION_GL4_CORE,
+            KCGLPFA_ACCELERATED,
+            KCGLPFA_ALLOW_OFFLINE_RENDERERS,
+            0,
+        ];
+        let mut pix: *mut c_void = std::ptr::null_mut();
+        let mut n: c_int = 0;
+        if unsafe { CGLChoosePixelFormat(attribs.as_ptr(), &mut pix, &mut n) } != 0 || pix.is_null() {
+            return std::ptr::null_mut();
+        }
+        gl.pix = pix as usize;
+    }
+    let share = if p.shared { gl.first as *mut c_void } else { std::ptr::null_mut() };
+    let mut ctx: *mut c_void = std::ptr::null_mut();
+    if unsafe { CGLCreateContext(gl.pix as *mut c_void, share, &mut ctx) } != 0 {
+        return std::ptr::null_mut();
+    }
+    if gl.first == 0 {
+        gl.first = ctx as usize;
+    }
+    ctx
+}
+
+extern "C" fn destroy_gl_context(_cookie: *mut c_void, ctx: *mut c_void) {
+    let mut gl = GL.lock().unwrap();
+    if gl.current == ctx as usize {
+        unsafe { CGLSetCurrentContext(std::ptr::null_mut()) };
+        gl.current = 0;
+    }
+    if gl.first == ctx as usize {
+        gl.first = 0;
+    }
+    unsafe { CGLDestroyContext(ctx) };
+}
+
+extern "C" fn make_current(_cookie: *mut c_void, _scanout: c_int, ctx: *mut c_void) -> c_int {
+    GL.lock().unwrap().current = ctx as usize;
+    if unsafe { CGLSetCurrentContext(ctx) } == 0 { 0 } else { -22 }
+}
+
+/// Makes current, on this thread, the context virglrenderer last asked for.
+fn restore_current() {
+    let ctx = GL.lock().unwrap().current;
+    unsafe { CGLSetCurrentContext(ctx as *mut c_void) };
+}
+
+// --- Fences ----------------------------------------------------------------------------------
+
+/// A fence virglrenderer reported as signalled, waiting for the queue to answer its commands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Signal {
+    Global(u32),
+    Context { ctx: u32, ring: u32, id: u64 },
+}
+static SIGNALLED: Mutex<Vec<Signal>> = Mutex::new(Vec::new());
+
+extern "C" fn write_fence(_cookie: *mut c_void, fence: u32) {
+    SIGNALLED.lock().unwrap().push(Signal::Global(fence));
+}
+
+extern "C" fn write_context_fence(_cookie: *mut c_void, ctx: u32, ring: u32, id: u64) {
+    SIGNALLED.lock().unwrap().push(Signal::Context { ctx, ring, id });
+}
+
+/// A fenced command whose answer waits for its fence.
+pub struct Pending<E> {
+    pub element: E,
+    pub response: Vec<u8>,
+    fence: u64,
+    ctx: u32,
+    ring: Option<u32>,
+}
+
+impl<E> Pending<E> {
+    pub fn new(element: E, response: Vec<u8>, fence: u64, ctx: u32, ring: Option<u32>) -> Self {
+        Pending { element, response, fence, ctx, ring }
+    }
+}
+
+/// Removes and returns the waiting commands a signal completes (fences signal in order, so a
+/// signal completes every earlier fence on the same timeline too).
+pub fn complete<E>(pending: &mut Vec<Pending<E>>, sig: Signal) -> Vec<Pending<E>> {
+    let mut done = Vec::new();
+    let mut i = 0;
+    while i < pending.len() {
+        let p = &pending[i];
+        let hit = match sig {
+            // Global fences carry the low 32 bits of the guest's fence id.
+            Signal::Global(f) => p.ring.is_none() && (p.fence as u32) <= f,
+            Signal::Context { ctx, ring, id } => p.ring == Some(ring) && p.ctx == ctx && p.fence <= id,
+        };
+        if hit { done.push(pending.remove(i)) } else { i += 1 }
+    }
+    done
+}
+
+// --- The renderer ----------------------------------------------------------------------------
+
+/// Guest memory behind a resource: the framework's mappings (kept alive while attached) and the
+/// iovec list virglrenderer holds a pointer to.
+struct Backing {
+    _maps: Vec<Retained<NSObject>>,
+    // virglrenderer keeps a pointer to this list while the backing is attached.
+    _iov: Box<[IoVec]>,
+}
+
+pub struct Renderer {
+    lib: Lib,
+    backing: HashMap<u32, Backing>,
+    resources: Vec<u32>,
+    contexts: Vec<u32>,
+    pub info: String,
+}
+// Used only on the device's serial queue (and behind RENDERER's lock).
+unsafe impl Send for Renderer {}
+
+static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
+
+/// What the queue does with one control command.
+pub enum Reply {
+    Now(Vec<u8>),
+    Fenced { response: Vec<u8>, fence: u64, ctx: u32, ring: Option<u32> },
+}
+
+/// Loads virglrenderer and initialises it with Apple OpenGL. One VM per process.
+pub fn start() -> Result<String, String> {
+    let mut slot = RENDERER.lock().unwrap();
+    if slot.is_some() {
+        return Err("another VM in this deskvm already uses gpu=virgl".into());
+    }
+    let lib = Lib::load()?;
+    // virglrenderer keeps the pointer: the callbacks must outlive it.
+    let cbs: &'static mut Callbacks = Box::leak(Box::new(Callbacks {
+        version: 4,
+        write_fence: Some(write_fence),
+        create_gl_context: Some(create_gl_context),
+        destroy_gl_context: Some(destroy_gl_context),
+        make_current: Some(make_current),
+        get_drm_fd: None,
+        write_context_fence: Some(write_context_fence),
+        get_server_fd: None,
+        get_egl_display: None,
+    }));
+    // The cookie only has to be non-null: the callbacks use statics.
+    static COOKIE: u8 = 0;
+    let rc = unsafe { (lib.init)((&COOKIE as *const u8).cast_mut().cast(), 0, cbs) };
+    if rc != 0 {
+        return Err(format!("virgl_renderer_init failed ({rc})"));
+    }
+    let mut r = Renderer { lib, backing: HashMap::new(), resources: Vec::new(), contexts: Vec::new(), info: String::new() };
+    restore_current();
+    let caps = r.capsets();
+    r.info = format!(
+        "virgl ready: {}; capsets {}",
+        r.renderer_name().unwrap_or_else(|| "unknown renderer".into()),
+        caps.iter().map(|(id, v, s)| format!("{id} v{v} {s}B")).collect::<Vec<_>>().join(", ")
+    );
+    let info = r.info.clone();
+    // Whichever thread started it, later calls run on the device queue (see `with`).
+    unsafe { CGLSetCurrentContext(std::ptr::null_mut()) };
+    *slot = Some(r);
+    Ok(info)
+}
+
+/// Runs `f` on the renderer, with its GL context current on this thread.
+pub fn with<T>(f: impl FnOnce(&mut Renderer) -> T) -> Option<T> {
+    let mut slot = RENDERER.lock().unwrap();
+    let r = slot.as_mut()?;
+    restore_current();
+    Some(f(r))
+}
+
+/// Polls fences and returns what signalled since the last call.
+pub fn poll() -> Vec<Signal> {
+    with(|r| unsafe { (r.lib.poll)() });
+    std::mem::take(&mut *SIGNALLED.lock().unwrap())
+}
+
+fn u32_at(b: &[u8], off: usize) -> Option<u32> {
+    b.get(off..off + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+fn u64_at(b: &[u8], off: usize) -> Option<u64> {
+    b.get(off..off + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+}
+
+/// A response header echoing the request's fence and context.
+pub fn header(req: &[u8], kind: u32) -> Vec<u8> {
+    let flags = u32_at(req, 4).unwrap_or(0) & (FLAG_FENCE | FLAG_INFO_RING_IDX);
+    let mut r = Vec::with_capacity(HDR_LEN);
+    r.extend_from_slice(&kind.to_le_bytes());
+    r.extend_from_slice(&flags.to_le_bytes());
+    r.extend_from_slice(&req[8..24]);
+    r
+}
+
+impl Renderer {
+    /// (capset id, max version, max size) for each capset virglrenderer supports.
+    fn capsets(&self) -> Vec<(u32, u32, u32)> {
+        CAPSETS
+            .iter()
+            .map(|&id| {
+                let (mut v, mut s) = (0u32, 0u32);
+                unsafe { (self.lib.get_cap_set)(id, &mut v, &mut s) };
+                (id, v, s)
+            })
+            .collect()
+    }
+
+    /// The host renderer name virglrenderer reports to the guest (in the VIRGL2 caps).
+    fn renderer_name(&self) -> Option<String> {
+        let (_, v, s) = *self.capsets().iter().find(|c| c.0 == 2)?;
+        if s == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; s as usize];
+        unsafe { (self.lib.fill_caps)(2, v, buf.as_mut_ptr().cast()) };
+        // `struct virgl_caps_v2`: the renderer string is a 64-byte field; find it by content.
+        let text = String::from_utf8_lossy(&buf);
+        text.split('\0').find(|s| s.len() > 6 && s.chars().all(|c| c.is_ascii_graphic() || c == ' ')).map(str::to_string)
+    }
+
+    pub fn num_capsets(&self) -> u32 {
+        CAPSETS.len() as u32
+    }
+
+    /// Forgets every context and resource (the guest driver reset the device).
+    pub fn reset(&mut self) {
+        for ctx in std::mem::take(&mut self.contexts) {
+            unsafe { (self.lib.context_destroy)(ctx) };
+        }
+        for res in std::mem::take(&mut self.resources) {
+            self.detach(res);
+            unsafe { (self.lib.resource_unref)(res) };
+        }
+        self.backing.clear();
+        unsafe { (self.lib.reset)() };
+        SIGNALLED.lock().unwrap().clear();
+    }
+
+    fn detach(&mut self, res: u32) {
+        if self.backing.remove(&res).is_some() {
+            let mut iov: *mut IoVec = std::ptr::null_mut();
+            let mut n: c_int = 0;
+            unsafe { (self.lib.resource_detach_iov)(res as c_int, &mut iov, &mut n) };
+        }
+    }
+
+    /// Handles one control command. `map` turns a guest physical range into host memory.
+    pub fn handle(&mut self, req: &[u8], map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>) -> Reply {
+        let kind = u32_at(req, 0).unwrap_or(0);
+        let flags = u32_at(req, 4).unwrap_or(0);
+        let fence = u64_at(req, 8).unwrap_or(0);
+        let ctx = u32_at(req, 16).unwrap_or(0);
+        let ring = u32_at(req, 20).unwrap_or(0) & 0xff;
+        let body = &req[HDR_LEN.min(req.len())..];
+        let response = match self.command(kind, ctx, req, body, map) {
+            Ok(resp) => resp,
+            Err(code) => header(req, code),
+        };
+        if flags & FLAG_FENCE == 0 {
+            return Reply::Now(response);
+        }
+        // An answer to a fenced command waits until the work submitted so far has finished.
+        let (rc, ring) = if flags & FLAG_INFO_RING_IDX != 0 {
+            (unsafe { (self.lib.context_create_fence)(ctx, 0, ring, fence) }, Some(ring))
+        } else {
+            (unsafe { (self.lib.create_fence)(fence as u32 as c_int, ctx) }, None)
+        };
+        if rc != 0 {
+            return Reply::Now(response);
+        }
+        Reply::Fenced { response, fence, ctx, ring }
+    }
+
+    fn command(
+        &mut self,
+        kind: u32,
+        ctx: u32,
+        req: &[u8],
+        b: &[u8],
+        map: &dyn Fn(u64, usize) -> Option<(Retained<NSObject>, *mut c_void)>,
+    ) -> Result<Vec<u8>, u32> {
+        let ok = || header(req, RESP_OK_NODATA);
+        let need = |n: usize| if b.len() >= n { Ok(()) } else { Err(RESP_ERR_INVALID_PARAMETER) };
+        let w = |i: usize| u32_at(b, i * 4).unwrap_or(0);
+        match kind {
+            CMD_GET_DISPLAY_INFO => {
+                let mut r = header(req, RESP_OK_DISPLAY_INFO);
+                r.resize(HDR_LEN + MAX_SCANOUTS * 24, 0);
+                Ok(r)
+            }
+            CMD_GET_CAPSET_INFO => {
+                need(4)?;
+                let index = w(0) as usize;
+                let (id, v, s) = *self.capsets().get(index).ok_or(RESP_ERR_INVALID_PARAMETER)?;
+                let mut r = header(req, RESP_OK_CAPSET_INFO);
+                for x in [id, v, s, 0] {
+                    r.extend_from_slice(&x.to_le_bytes());
+                }
+                Ok(r)
+            }
+            CMD_GET_CAPSET => {
+                need(8)?;
+                let (id, version) = (w(0), w(1));
+                let (_, max_v, size) = *self.capsets().iter().find(|c| c.0 == id).ok_or(RESP_ERR_INVALID_PARAMETER)?;
+                if version > max_v || size == 0 {
+                    return Err(RESP_ERR_INVALID_PARAMETER);
+                }
+                let mut caps = vec![0u8; size as usize];
+                unsafe { (self.lib.fill_caps)(id, version, caps.as_mut_ptr().cast()) };
+                let mut r = header(req, RESP_OK_CAPSET);
+                r.extend_from_slice(&caps);
+                Ok(r)
+            }
+            CMD_RESOURCE_CREATE_2D => {
+                need(16)?;
+                let mut a = ResourceCreateArgs {
+                    handle: w(0),
+                    target: 2, // PIPE_TEXTURE_2D
+                    format: w(1),
+                    bind: 1 << 1, // render target
+                    width: w(2),
+                    height: w(3),
+                    depth: 1,
+                    array_size: 1,
+                    flags: 1 << 0, // VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP
+                    ..Default::default()
+                };
+                self.create(&mut a)?;
+                Ok(ok())
+            }
+            CMD_RESOURCE_CREATE_3D => {
+                need(48)?;
+                let mut a = ResourceCreateArgs {
+                    handle: w(0),
+                    target: w(1),
+                    format: w(2),
+                    bind: w(3),
+                    width: w(4),
+                    height: w(5),
+                    depth: w(6),
+                    array_size: w(7),
+                    last_level: w(8),
+                    nr_samples: w(9),
+                    flags: w(10),
+                };
+                self.create(&mut a)?;
+                Ok(ok())
+            }
+            CMD_RESOURCE_UNREF => {
+                need(4)?;
+                let res = w(0);
+                let i = self.resources.iter().position(|&r| r == res).ok_or(RESP_ERR_INVALID_RESOURCE_ID)?;
+                self.resources.swap_remove(i);
+                self.detach(res);
+                unsafe { (self.lib.resource_unref)(res) };
+                Ok(ok())
+            }
+            CMD_RESOURCE_ATTACH_BACKING => {
+                need(8)?;
+                let (res, n) = (w(0), w(1));
+                if !self.resources.contains(&res) {
+                    return Err(RESP_ERR_INVALID_RESOURCE_ID);
+                }
+                if n == 0 || n > MAX_BACKING_ENTRIES {
+                    return Err(RESP_ERR_INVALID_PARAMETER);
+                }
+                need(8 + n as usize * 16)?;
+                let mut maps = Vec::with_capacity(n as usize);
+                let mut iov = Vec::with_capacity(n as usize);
+                for i in 0..n as usize {
+                    let e = 8 + i * 16;
+                    let addr = u64_at(b, e).unwrap();
+                    let len = u32_at(b, e + 8).unwrap() as usize;
+                    let (m, ptr) = map(addr, len).ok_or(RESP_ERR_UNSPEC)?;
+                    maps.push(m);
+                    iov.push(IoVec { base: ptr, len });
+                }
+                self.detach(res);
+                let mut iov = iov.into_boxed_slice();
+                let rc = unsafe { (self.lib.resource_attach_iov)(res as c_int, iov.as_mut_ptr(), iov.len() as c_int) };
+                if rc != 0 {
+                    return Err(RESP_ERR_UNSPEC);
+                }
+                self.backing.insert(res, Backing { _maps: maps, _iov: iov });
+                Ok(ok())
+            }
+            CMD_RESOURCE_DETACH_BACKING => {
+                need(4)?;
+                self.detach(w(0));
+                Ok(ok())
+            }
+            CMD_TRANSFER_TO_HOST_2D => {
+                // rect x, y, w, h; offset (u64); resource id.
+                need(28)?;
+                let mut bx = VirglBox { x: w(0), y: w(1), z: 0, w: w(2), h: w(3), d: 1 };
+                let offset = u64_at(b, 16).unwrap();
+                let res = w(6);
+                let rc = unsafe { (self.lib.transfer_write_iov)(res, 0, 0, 0, 0, &mut bx, offset, std::ptr::null_mut(), 0) };
+                if rc != 0 { Err(RESP_ERR_INVALID_RESOURCE_ID) } else { Ok(ok()) }
+            }
+            CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D => {
+                // box (6 x u32), offset (u64), resource id, level, stride, layer stride.
+                need(48)?;
+                let mut bx = VirglBox { x: w(0), y: w(1), z: w(2), w: w(3), h: w(4), d: w(5) };
+                let offset = u64_at(b, 24).unwrap();
+                let (res, level, stride, layer_stride) = (w(8), w(9), w(10), w(11));
+                let rc = unsafe {
+                    if kind == CMD_TRANSFER_TO_HOST_3D {
+                        (self.lib.transfer_write_iov)(res, ctx, level as c_int, stride, layer_stride, &mut bx, offset, std::ptr::null_mut(), 0)
+                    } else {
+                        (self.lib.transfer_read_iov)(res, ctx, level, stride, layer_stride, &mut bx, offset, std::ptr::null_mut(), 0)
+                    }
+                };
+                if rc != 0 { Err(RESP_ERR_INVALID_PARAMETER) } else { Ok(ok()) }
+            }
+            CMD_CTX_CREATE => {
+                // nlen, context_init, debug_name[64].
+                need(8)?;
+                let (nlen, init) = (w(0).min(64), w(1));
+                let name: Vec<u8> = b.get(8..8 + nlen as usize).map(|s| s.to_vec()).unwrap_or_default();
+                let rc = unsafe {
+                    if init & 0xff != 0 {
+                        (self.lib.context_create_with_flags)(ctx, init & 0xff, name.len() as u32, name.as_ptr().cast())
+                    } else {
+                        (self.lib.context_create)(ctx, name.len() as u32, name.as_ptr().cast())
+                    }
+                };
+                if rc != 0 {
+                    return Err(RESP_ERR_UNSPEC);
+                }
+                self.contexts.push(ctx);
+                Ok(ok())
+            }
+            CMD_CTX_DESTROY => {
+                let i = self.contexts.iter().position(|&c| c == ctx).ok_or(RESP_ERR_INVALID_CONTEXT_ID)?;
+                self.contexts.swap_remove(i);
+                unsafe { (self.lib.context_destroy)(ctx) };
+                Ok(ok())
+            }
+            CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
+                need(4)?;
+                unsafe {
+                    if kind == CMD_CTX_ATTACH_RESOURCE {
+                        (self.lib.ctx_attach_resource)(ctx as c_int, w(0) as c_int)
+                    } else {
+                        (self.lib.ctx_detach_resource)(ctx as c_int, w(0) as c_int)
+                    }
+                };
+                Ok(ok())
+            }
+            CMD_SUBMIT_3D => {
+                need(8)?;
+                let size = w(0) as usize;
+                need(8 + size)?;
+                // virglrenderer wants a 4-byte aligned buffer.
+                let mut words = vec![0u32; size.div_ceil(4)];
+                unsafe { std::ptr::copy_nonoverlapping(b[8..8 + size].as_ptr(), words.as_mut_ptr().cast::<u8>(), size) };
+                let rc = unsafe { (self.lib.submit_cmd)(words.as_mut_ptr().cast(), ctx as c_int, (size / 4) as c_int) };
+                if rc != 0 { Err(RESP_ERR_INVALID_PARAMETER) } else { Ok(ok()) }
+            }
+            // No scanouts: nothing to show or flush.
+            CMD_SET_SCANOUT | CMD_RESOURCE_FLUSH => Ok(ok()),
+            _ => Err(RESP_ERR_UNSPEC),
+        }
+    }
+
+    fn create(&mut self, a: &mut ResourceCreateArgs) -> Result<(), u32> {
+        if a.handle == 0 || self.resources.contains(&a.handle) {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        }
+        let rc = unsafe { (self.lib.resource_create)(a, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            return Err(RESP_ERR_OUT_OF_MEMORY);
+        }
+        self.resources.push(a.handle);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(fence: u64, ctx: u32, ring: Option<u32>) -> Pending<u32> {
+        Pending { element: fence as u32, response: Vec::new(), fence, ctx, ring }
+    }
+
+    #[test]
+    fn a_global_fence_completes_every_earlier_global_fence() {
+        let mut pending = vec![p(1, 0, None), p(2, 3, None), p(3, 3, Some(0)), p(5, 0, None)];
+        let done: Vec<u32> = complete(&mut pending, Signal::Global(2)).into_iter().map(|d| d.element).collect();
+        assert_eq!(done, vec![1, 2]);
+        assert_eq!(pending.len(), 2);
+    }
+
+    #[test]
+    fn a_context_fence_completes_only_its_own_ring() {
+        let mut pending = vec![p(1, 3, Some(0)), p(2, 3, Some(1)), p(3, 4, Some(0)), p(4, 3, Some(0))];
+        let done: Vec<u32> =
+            complete(&mut pending, Signal::Context { ctx: 3, ring: 0, id: 4 }).into_iter().map(|d| d.element).collect();
+        assert_eq!(done, vec![1, 4]);
+        assert_eq!(pending.len(), 2);
+    }
+
+    #[test]
+    fn header_echoes_fence_and_context() {
+        let mut req = vec![0u8; 24];
+        req[0..4].copy_from_slice(&CMD_SUBMIT_3D.to_le_bytes());
+        req[4..8].copy_from_slice(&(FLAG_FENCE | 0x40).to_le_bytes());
+        req[8..16].copy_from_slice(&9u64.to_le_bytes());
+        req[16..20].copy_from_slice(&5u32.to_le_bytes());
+        let r = header(&req, RESP_OK_NODATA);
+        assert_eq!(u32_at(&r, 0), Some(RESP_OK_NODATA));
+        assert_eq!(u32_at(&r, 4), Some(FLAG_FENCE));
+        assert_eq!(u64_at(&r, 8), Some(9));
+        assert_eq!(u32_at(&r, 16), Some(5));
+    }
+}
