@@ -7,13 +7,141 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/miekg/dns"
 	"golang.zx2c4.com/wireguard/conn"
 )
+
+func TestHedgedExchange(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	q := new(dns.Msg).SetQuestion("example.com.", dns.TypeA)
+	from := func(protocol string, s netip.Addr) *dns.Msg {
+		return new(dns.Msg).SetQuestion(protocol+"."+s.String()+".", dns.TypeA)
+	}
+	run := func(exchange func(context.Context, string, netip.Addr, *dns.Msg) *dns.Msg) (string, time.Duration) {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		start := time.Now()
+		r := hedgedExchange(ctx, []netip.Addr{a, b}, q, exchange)
+		if r == nil {
+			return "", time.Since(start)
+		}
+		return r.Question[0].Name, time.Since(start)
+	}
+
+	// The first resolver's answer is lost: the second, asked after hedgeDelay, answers.
+	got, took := run(func(ctx context.Context, protocol string, s netip.Addr, _ *dns.Msg) *dns.Msg {
+		if s == a {
+			<-ctx.Done()
+			return nil
+		}
+		return from(protocol, s)
+	})
+	if got != "udp.192.0.2.2." || took > 2*hedgeDelay {
+		t.Fatalf("lost UDP answer: got %q after %v", got, took)
+	}
+
+	// A truncated answer moves to TCP at once.
+	got, took = run(func(_ context.Context, protocol string, s netip.Addr, _ *dns.Msg) *dns.Msg {
+		m := from(protocol, s)
+		m.Truncated = protocol == "udp"
+		return m
+	})
+	if got != "tcp.192.0.2.1." || took > hedgeDelay/2 {
+		t.Fatalf("truncated answer: got %q after %v", got, took)
+	}
+
+	// A truncated answer goes to TCP with the server that sent it, not the first one.
+	got, _ = run(func(ctx context.Context, protocol string, s netip.Addr, _ *dns.Msg) *dns.Msg {
+		if s == a {
+			<-ctx.Done()
+			return nil
+		}
+		m := from(protocol, s)
+		m.Truncated = protocol == "udp"
+		return m
+	})
+	if got != "tcp.192.0.2.2." {
+		t.Fatalf("truncated answer from the second server: got %q", got)
+	}
+
+	// A SERVFAIL waits for the other server; when every server fails, the SERVFAIL is the answer.
+	got, _ = run(func(_ context.Context, protocol string, s netip.Addr, _ *dns.Msg) *dns.Msg {
+		m := from(protocol, s)
+		if s == a {
+			m.Rcode = dns.RcodeServerFailure
+		}
+		return m
+	})
+	if got != "udp.192.0.2.2." {
+		t.Fatalf("SERVFAIL from the first server: got %q", got)
+	}
+	got, _ = run(func(_ context.Context, protocol string, s netip.Addr, _ *dns.Msg) *dns.Msg {
+		m := from(protocol, s)
+		m.Rcode = dns.RcodeServerFailure
+		return m
+	})
+	if got == "" {
+		t.Fatal("SERVFAIL everywhere: want the SERVFAIL, got nothing")
+	}
+
+	// Nothing answers: nil once every query has failed, well before the deadline.
+	got, took = run(func(context.Context, string, netip.Addr, *dns.Msg) *dns.Msg { return nil })
+	if got != "" || took > 2*hedgeDelay {
+		t.Fatalf("no answers: got %q after %v", got, took)
+	}
+
+	// A resolver that never answers ends at the deadline.
+	got, took = run(func(ctx context.Context, _ string, _ netip.Addr, _ *dns.Msg) *dns.Msg {
+		<-ctx.Done()
+		return nil
+	})
+	if got != "" || took < 3*time.Second {
+		t.Fatalf("silent resolvers: got %q after %v", got, took)
+	}
+}
+
+func TestPathDead(t *testing.T) {
+	probes := 0
+	lost := func() bool { probes++; return false }
+	if pathDead(false, lost) || probes != 0 {
+		t.Fatal("a tunnel that is not stalled is not probed")
+	}
+	if !pathDead(true, lost) || probes != 2 {
+		t.Fatal("two lost probes in a row are a dead path")
+	}
+	answered := 0
+	second := func() bool { answered++; return answered == 2 }
+	if pathDead(true, second) {
+		t.Fatal("one answered probe is a live path")
+	}
+}
+
+func TestStalled(t *testing.T) {
+	for _, c := range []struct {
+		quiet      time.Duration
+		unanswered int64
+		received   bool
+		want       bool
+	}{
+		{time.Second, 4000, true, false},           // receiving
+		{10 * time.Second, 32, true, false},        // one keepalive, no answer: idle
+		{80 * time.Second, 96, true, false},        // keepalives only: idle
+		{10 * time.Second, 300, true, true},        // queries going out, nothing back
+		{10 * time.Second, 300, false, false},      // never received: the handshake clock decides
+		{5 * time.Minute, 32*13 + 200, true, true}, // more than keepalives over a long quiet
+	} {
+		if got := stalledAt(c.quiet, c.unanswered, c.received); got != c.want {
+			t.Errorf("stalledAt(%v, %d, %v) = %v", c.quiet, c.unanswered, c.received, got)
+		}
+	}
+}
 
 func TestCfTeam(t *testing.T) {
 	for in, want := range map[string]string{
@@ -181,5 +309,17 @@ func TestApplyLicense(t *testing.T) {
 	c2.applyLicense(context.Background(), r2)
 	if c2.plus || c2.keyNote == "" || r2.License != "" {
 		t.Errorf("refused: plus=%v note=%q license=%q", c2.plus, c2.keyNote, r2.License)
+	}
+}
+
+func TestFitMTU(t *testing.T) {
+	for in, want := range map[int]int{1500: 1420, 1300: 1220, 1280: 1200, 600: 576} {
+		if got := fitMTU(in); got != want {
+			t.Errorf("fitMTU(%d) = %d, want %d", in, got, want)
+		}
+	}
+	// The route to a local address exists on any Mac; its interface carries full packets.
+	if mtu, via, ok := routeMTU("127.0.0.1:9"); !ok || via == "" || mtu < 576 {
+		t.Errorf("routeMTU(loopback) = %d, %q, %v", mtu, via, ok)
 	}
 }

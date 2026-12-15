@@ -289,36 +289,64 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		return
 	}
 	current := wg.cfg.peers[0].endpoint
-	i, waited := 0, 0
+	i, waited, tried := 0, 0, 0 // tried: ports tried since the tunnel last answered
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(3 * time.Second):
 		}
-		if wg.Status().State == "connected" {
-			waited = 0
-			wg.mu.Lock()
-			wg.hint = ""
-			wg.mu.Unlock()
-			if r.Endpoint != current {
-				r.Endpoint = current
-				if out, err := json.MarshalIndent(r, "", "  "); err == nil {
-					_ = os.WriteFile(c.regFile(), out, 0o600)
-				}
-			}
-			continue
-		}
-		waited += 3
-		if waited < 12 {
-			continue
-		}
-		waited = 0
 		wg.mu.Lock()
 		dev := wg.dev
 		wg.mu.Unlock()
 		if dev == nil {
 			continue
+		}
+		if wg.Status().State == "connected" {
+			waited = 0
+			wg.mu.Lock()
+			wg.hint = ""
+			wg.mu.Unlock()
+			// The key exchange is recent, but the path under it can still die (a NAT, or a VPN
+			// on the Mac, dropping the flow). Waiting for the key to run out costs the guest
+			// minutes of network. A dead path gets a fresh flow and a fresh session at once: a
+			// new local port, and the peer added again so that it shakes hands now (a server on
+			// another flow may not know the old session's keys). Until that handshake comes
+			// back the tunnel is not connected, and the branch below moves to other ports.
+			if !pathDead(wg.stalled(), func() bool { return wg.probe(ctx) }) {
+				tried = 0
+				// The device follows the server to wherever its answers come from.
+				if ep := wg.endpoint(); ep != "" {
+					current = ep
+				}
+				if !wg.stalled() && r.Endpoint != current {
+					r.Endpoint = current
+					if out, err := json.MarshalIndent(r, "", "  "); err == nil {
+						_ = os.WriteFile(c.regFile(), out, 0o600)
+					}
+				}
+				continue
+			}
+			// A failed rebind leaves the device without sockets: the next round tries again.
+			if err := dev.IpcSet("listen_port=0\n"); err != nil {
+				log.Printf("cloudflare: no reply through %s; a new local port failed: %v", current, err)
+				continue
+			}
+			if err := wg.restartPeer(dev, current); err != nil {
+				log.Printf("cloudflare: no reply through %s; a new handshake failed: %v", current, err)
+				continue
+			}
+			log.Printf("cloudflare: no reply through %s; new local port and handshake", current)
+			// Read the reset handshake clock now, so the next round waits for the handshake
+			// instead of judging the fresh session dead.
+			wg.refresh()
+			continue
+		} else {
+			waited += 3
+			if waited < 12 {
+				continue
+			}
+			waited = 0
 		}
 		next := net.JoinHostPort(host, cfPorts[i%len(cfPorts)])
 		i++
@@ -329,7 +357,7 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		if err := dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", pub, next)); err == nil {
 			log.Printf("cloudflare: no answer on %s, trying %s", current, next)
 			current = next
-			if i >= len(cfPorts) {
+			if tried++; tried >= len(cfPorts) {
 				wg.mu.Lock()
 				if wg.hint == "" {
 					log.Printf("cloudflare: no answer on any port yet; still trying")
@@ -462,24 +490,120 @@ func (c *cloudflareOverlay) exchangeDNS(query *dns.Msg) *dns.Msg {
 	if wg == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	for _, server := range wg.cfg.dns {
-		address := net.JoinHostPort(server.String(), "53")
-		for _, protocol := range []string{"udp", "tcp"} {
-			conn, err := wg.Dial(ctx, protocol, address)
-			if err != nil {
-				continue
+	return hedgedExchange(ctx, wg.cfg.dns, query, wg.exchange)
+}
+
+// hedgeDelay is how long an unanswered UDP query waits before the next resolver is asked too:
+// a few round trips through the tunnel (75 ms typical, 200 ms slow).
+const hedgeDelay = 400 * time.Millisecond
+
+// hedgedExchange asks each resolver over UDP, hedgeDelay apart, then the first over TCP, and
+// returns the first good answer. A lost UDP packet then costs hedgeDelay instead of a two
+// second timeout. A truncated answer moves to TCP with the server that sent it; a SERVFAIL is
+// kept only in case no other server does better.
+func hedgedExchange(ctx context.Context, servers []netip.Addr, query *dns.Msg, exchange func(context.Context, string, netip.Addr, *dns.Msg) *dns.Msg) *dns.Msg {
+	if len(servers) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		msg    *dns.Msg
+		server netip.Addr
+	}
+	// One UDP and at most one TCP query per server: the buffer holds every reply.
+	replies := make(chan answer, 2*len(servers))
+	pending := 0
+	start := func(after time.Duration, protocol string, server netip.Addr) {
+		pending++
+		q := query.Copy()
+		go func() {
+			select {
+			case <-ctx.Done():
+				replies <- answer{nil, server}
+				return
+			case <-time.After(after):
 			}
-			client := dns.Client{Net: protocol}
-			reply, _, err := client.ExchangeWithConnContext(ctx, query, &dns.Conn{Conn: conn})
-			_ = conn.Close()
-			if err == nil && reply != nil && !reply.Truncated {
-				return reply
+			replies <- answer{exchange(ctx, protocol, server, q), server}
+		}()
+	}
+	tcp := map[netip.Addr]bool{}
+	startTCP := func(server netip.Addr) bool {
+		if tcp[server] {
+			return false
+		}
+		tcp[server] = true
+		start(0, "tcp", server)
+		return true
+	}
+	for i, s := range servers {
+		start(time.Duration(i)*hedgeDelay, "udp", s)
+	}
+	later := time.NewTimer(time.Duration(len(servers)) * hedgeDelay)
+	defer later.Stop()
+	var servfail *dns.Msg
+	for {
+		select {
+		case <-ctx.Done():
+			return servfail
+		case <-later.C:
+			startTCP(servers[0])
+		case a := <-replies:
+			pending--
+			switch {
+			case a.msg == nil:
+			case a.msg.Truncated:
+				// Only TCP carries the whole answer.
+				startTCP(a.server)
+			case a.msg.Rcode == dns.RcodeServerFailure:
+				servfail = a.msg
+			default:
+				return a.msg
+			}
+			if pending == 0 && !startTCP(servers[0]) {
+				return servfail
 			}
 		}
 	}
-	return nil
+}
+
+// exchange sends one query to server through the tunnel; nil when it gets no answer.
+func (w *wireguardOverlay) exchange(ctx context.Context, protocol string, server netip.Addr, query *dns.Msg) *dns.Msg {
+	conn, err := w.Dial(ctx, protocol, net.JoinHostPort(server.String(), "53"))
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	// The client only reads the context's deadline; closing the socket ends a wait that lost.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	client := dns.Client{Net: protocol, Timeout: time.Minute}
+	reply, _, err := client.ExchangeWithConnContext(ctx, query, &dns.Conn{Conn: conn})
+	if err != nil {
+		return nil
+	}
+	return reply
+}
+
+// probe asks the tunnel's resolvers for the root zone's SOA: any answer proves the path.
+func (w *wireguardOverlay) probe(ctx context.Context) bool {
+	if len(w.cfg.dns) == 0 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return hedgedExchange(ctx, w.cfg.dns, new(dns.Msg).SetQuestion(".", dns.TypeSOA), w.exchange) != nil
+}
+
+// pathQuiet is how long a tunnel that keeps sending may go without receiving before it is
+// probed. Traffic is answered within a round trip, so only a dead path stays quiet this long.
+const pathQuiet = 6 * time.Second
+
+// pathDead: the tunnel is stalled and two probes in a row get no answer.
+func pathDead(stalled bool, probe func() bool) bool {
+	return stalled && !probe() && !probe()
 }
 
 func (c *cloudflareOverlay) Status() Status {
@@ -504,7 +628,6 @@ func (c *cloudflareOverlay) Status() Status {
 	defer c.mu.Unlock()
 	return c.st
 }
-
 
 func (c *cloudflareOverlay) Close() error {
 	if wg := c.inner(); wg != nil {

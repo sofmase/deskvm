@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -31,6 +32,10 @@ type wireguardOverlay struct {
 	started bool
 	bind    conn.Bind // nil: the default UDP bind
 	hint    string    // shown while no handshake has ever arrived
+	rx, tx  int64     // bytes received and sent, as of the last refresh
+	rxAt    time.Time // when rx last grew
+	txAtRx  int64     // tx when rx last grew
+	ep      string    // the peer's endpoint, as the device last reported it
 }
 
 type wgConfig struct {
@@ -160,7 +165,14 @@ func b64hex(s string) (string, error) {
 }
 
 func (w *wireguardOverlay) Start(ctx context.Context) error {
-	tdev, tnet, err := netstack.CreateNetTUN(w.cfg.addresses, w.cfg.dns, w.cfg.mtu)
+	mtu := w.cfg.mtu
+	if len(w.cfg.peers) > 0 && w.cfg.peers[0].endpoint != "" {
+		if fit, via, ok := routeMTU(w.cfg.peers[0].endpoint); ok && fit < mtu {
+			log.Printf("wireguard: %s carries %d-byte packets; tunnel MTU %d instead of %d", via, fit+wgOverhead, fit, mtu)
+			mtu = fit
+		}
+	}
+	tdev, tnet, err := netstack.CreateNetTUN(w.cfg.addresses, w.cfg.dns, mtu)
 	if err != nil {
 		return w.fail(err)
 	}
@@ -238,10 +250,13 @@ func (w *wireguardOverlay) refresh() {
 	}
 	var newest int64
 	var rx, tx int64
+	var ep string
 	for _, l := range strings.Split(out, "\n") {
 		k, v, _ := strings.Cut(l, "=")
 		n, _ := strconv.ParseInt(v, 10, 64)
 		switch k {
+		case "endpoint":
+			ep = v
 		case "last_handshake_time_sec":
 			if n > newest {
 				newest = n
@@ -272,7 +287,35 @@ func (w *wireguardOverlay) refresh() {
 	st.Detail = strings.TrimSpace(fmt.Sprintf("%s %s in, %s out", st.Detail, human(rx), human(tx)))
 	w.mu.Lock()
 	w.st = st
+	if rx != w.rx {
+		w.rx, w.rxAt, w.txAtRx = rx, time.Now(), tx
+	}
+	w.tx, w.ep = tx, ep
 	w.mu.Unlock()
+}
+
+// stalled says the tunnel has sent more than keepalives since it last received anything, at
+// least pathQuiet ago (as of the last refresh, every 3 seconds): traffic goes out and nothing
+// comes back. An idle tunnel is never stalled.
+func (w *wireguardOverlay) stalled() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return stalledAt(time.Since(w.rxAt), w.tx-w.txAtRx, !w.rxAt.IsZero())
+}
+
+func stalledAt(quiet time.Duration, unanswered int64, received bool) bool {
+	if !received || quiet < pathQuiet {
+		return false
+	}
+	// A keepalive is 32 bytes every 25 seconds, and the server does not answer it.
+	return unanswered > 32*(int64(quiet/(25*time.Second))+1)
+}
+
+// endpoint is the peer's endpoint as the device last reported it.
+func (w *wireguardOverlay) endpoint() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ep
 }
 
 func human(n int64) string {
@@ -358,10 +401,78 @@ func (w *wireguardOverlay) Status() Status {
 	return w.st
 }
 
-
 func (w *wireguardOverlay) Close() error {
 	if w.dev != nil {
 		w.dev.Close()
 	}
 	return nil
+}
+
+// wgOverhead is what WireGuard adds to each packet: 40 (IPv6) + 8 (UDP) + 32 (WireGuard).
+const wgOverhead = 80
+
+// routeMTU is the largest tunnel MTU whose packets fit the Mac interface that carries them to
+// endpoint, and that interface's name. A VPN on the Mac often has a smaller MTU than the
+// tunnel's own, and packets that do not fit vanish without an error: every connection then
+// stalls for seconds while the far end's TCP gives up on full-size segments.
+func routeMTU(endpoint string) (int, string, bool) {
+	c, err := net.Dial("udp", endpoint) // picks the route; sends nothing
+	if err != nil {
+		return 0, "", false
+	}
+	local := c.LocalAddr().(*net.UDPAddr).IP
+	_ = c.Close()
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return 0, "", false
+	}
+	for _, ifc := range ifs {
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.Equal(local) {
+				return fitMTU(ifc.MTU), ifc.Name, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// fitMTU is the tunnel MTU for a carrying interface's MTU, never below IPv4's 576.
+func fitMTU(ifaceMTU int) int {
+	return max(ifaceMTU-wgOverhead, 576)
+}
+
+// restartPeer removes the first peer and adds it again at endpoint. The device forgets the
+// session and, with a persistent keepalive set, starts a handshake at once.
+func (w *wireguardOverlay) restartPeer(dev *device.Device, endpoint string) error {
+	if len(w.cfg.peers) == 0 {
+		return fmt.Errorf("no peer")
+	}
+	p := w.cfg.peers[0]
+	pub, err := b64hex(p.publicKey)
+	if err != nil {
+		return err
+	}
+	ua, err := net.ResolveUDPAddr("udp", endpoint)
+	if err != nil {
+		return err
+	}
+	var uapi strings.Builder
+	fmt.Fprintf(&uapi, "public_key=%s\nremove=true\npublic_key=%s\nendpoint=%s\n", pub, pub, ua)
+	if p.presharedKey != "" {
+		psk, err := b64hex(p.presharedKey)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&uapi, "preshared_key=%s\n", psk)
+	}
+	keep := p.keepalive
+	if keep == 0 {
+		keep = 25
+	}
+	fmt.Fprintf(&uapi, "persistent_keepalive_interval=%d\n", keep)
+	for _, a := range p.allowed {
+		fmt.Fprintf(&uapi, "allowed_ip=%s\n", a)
+	}
+	return dev.IpcSet(uapi.String())
 }

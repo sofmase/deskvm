@@ -41,6 +41,13 @@ or turn it off from the **Network** tab. For a VM using macOS NAT, choose **Enab
 WARP** in its **Network** tab. A running VM asks you to approve a restart. The VM keeps its guest
 IP and disk, and DeskVM assigns a local SSH port.
 
+A VPN on the Mac carries WARP's packets inside its own, often smaller ones. When the VM starts,
+DeskVM sizes the tunnel to fit the Mac's route to the WARP server (the VM's `gvproxy.log` says
+so), so pages do not stall on packets that are too big to pass. Restart the VM after connecting
+a Mac VPN with a smaller MTU. DNS asks both of WARP's resolvers a moment apart. When a WARP path
+stops answering, DeskVM starts a fresh session from a new local port within seconds, and tries
+other WARP ports if that one gets no answer.
+
 ### Omarchy Desktop pilot
 
 Choose **Virtual machines → New VM → Omarchy · Desktop Pilot**. The first use downloads and verifies about
