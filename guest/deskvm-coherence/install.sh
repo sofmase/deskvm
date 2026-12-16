@@ -38,7 +38,17 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || [ -S "/run/user/$(id -u)/bus" ]; th
         command -v $k >/dev/null 2>&1 && { $k >/dev/null 2>&1 || true; break; }
     done
     systemctl --user daemon-reload
-    systemctl --user restart deskvm-coherence.service || true
+    # Restart it in a running Wayland session. Otherwise the session starts it: started now
+    # (a console-only VM, a session still starting) it would fail and hit its start limit.
+    # DESKVM_AGENT_KEEP_RUNNING=1: a running agent keeps its session; the next one starts this.
+    wd=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p')
+    if [ "${DESKVM_AGENT_KEEP_RUNNING:-0}" = 1 ]; then
+        :
+    elif [ -n "$wd" ] && [ -S "$XDG_RUNTIME_DIR/$wd" ]; then
+        systemctl --user restart deskvm-coherence.service || true
+    else
+        systemctl --user try-restart deskvm-coherence.service || true
+    fi
     systemctl --user --no-pager --lines=5 status deskvm-coherence.service || true
 fi
 echo "installed /usr/local/bin/deskvm-coherence (user service deskvm-coherence.service)"

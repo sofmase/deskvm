@@ -169,7 +169,10 @@ available.
 ### Build a DMG
 
 On an Apple silicon Mac with Rust and Go, run `./tools/package-dmg.sh`. The DMG and its SHA-256
-checksum go in `target/release/`. This development build uses ad hoc signing. The **macOS DMG**
+checksum go in `target/release/`. To include the Apps mode agent that DeskVM installs in Debian
+VMs, first run `./tools/build-debian-agent.sh VM DIR` with any running Debian 13 VM, then set
+`DESKVM_DEBIAN_AGENT=DIR`. The script stops without it unless you set
+`DESKVM_ALLOW_NO_DEBIAN_AGENT=1`; published releases always include it. This development build uses ad hoc signing. The **macOS DMG**
 workflow on a branch uploads a development build as an Actions artifact.
 
 ### Publish a notarized GitHub prerelease

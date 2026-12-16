@@ -24,6 +24,21 @@ notarytool() {
 
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || fail 'An Apple silicon Mac is required.'
 command -v go >/dev/null 2>&1 || fail 'Go is required to bundle deskvm-net.'
+# Debian VMs get the Apps mode agent from the app (OPS-07). DESKVM_DEBIAN_AGENT names the output
+# of tools/build-debian-agent.sh for these exact sources; without it the app installs no agent
+# in Debian VMs, which a published release must not do (AGENTS.md rule 4). GitHub Actions has
+# no Debian VM; DESKVM_ALLOW_NO_DEBIAN_AGENT=1 allows such a build elsewhere.
+if [ -z "${DESKVM_DEBIAN_AGENT:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${DESKVM_ALLOW_NO_DEBIAN_AGENT:-}" != 1 ]; then
+  fail 'Set DESKVM_DEBIAN_AGENT to the output directory of tools/build-debian-agent.sh (or DESKVM_ALLOW_NO_DEBIAN_AGENT=1 for a build without it).'
+fi
+if [ -n "${DESKVM_DEBIAN_AGENT:-}" ]; then
+  [ "$(cat "$DESKVM_DEBIAN_AGENT/deskvm-coherence.version" 2>/dev/null)" = "$(python3 tools/coherence_version.py)" ] ||
+    fail 'DESKVM_DEBIAN_AGENT holds an agent built from other sources: run tools/build-debian-agent.sh again.'
+  export DESKVM_DEBIAN_AGENT
+  echo "Bundling the Debian Apps mode agent from $DESKVM_DEBIAN_AGENT."
+else
+  echo 'warning: DESKVM_DEBIAN_AGENT is not set, so this build installs no Apps mode agent in Debian VMs.' >&2
+fi
 
 version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'

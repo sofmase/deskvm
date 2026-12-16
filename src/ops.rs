@@ -454,6 +454,10 @@ echo installed
 static COHERENCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence.tar.gz"));
 const COHERENCE_VERSION: &str = env!("COHERENCE_VERSION");
 
+/// The agent built on Debian 13 arm64 from these sources (gzip; build.rs, DESKVM_DEBIAN_AGENT),
+/// or empty in builds made without it. Debian VMs install it without building anything.
+static DEBIAN_AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deskvm-coherence-debian.gz"));
+
 /// VMs checked for the Apps mode guest agent this run, or being installed now.
 static APPS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -495,18 +499,67 @@ echo installed
     )
 }
 
+/// Installs the bundled Debian build of deskvm-coherence (`bin`, gzip) with its install files
+/// (`src`, the source tarball) when the VM's agent is another version. Debian 13 arm64 with
+/// Plasma on Wayland only; a binary that lacks a library in this guest is not installed.
+/// `restart`: restart an agent that is running now; otherwise its session keeps it and the next
+/// session starts the new one.
+pub(crate) fn debian_agent_script(src: &str, bin: &str, restart: bool) -> String {
+    format!(
+        r#"set -e
+want={v}
+[ "$(cat /usr/local/lib/deskvm-coherence/.version 2>/dev/null)" = "$want" ] && exit 0
+# One install at a time (the app's check and a Quick Launch can overlap).
+exec 9>"/tmp/deskvm-agent-install.$(id -u).lock"
+flock -w 300 9
+[ "$(cat /usr/local/lib/deskvm-coherence/.version 2>/dev/null)" = "$want" ] && exit 0
+. /etc/os-release
+[ "$ID/$VERSION_ID/$(uname -m)" = debian/13/aarch64 ] || {{ echo "not Debian 13 arm64"; exit 0; }}
+[ -f /etc/deskvm-wayland ] || {{ echo "not Plasma on Wayland"; exit 0; }}
+top=$(mktemp -d)
+trap 'rm -rf "$top"' EXIT
+base64 -d <<'DESKVM_EOF' | tar -xzf - -C "$top"
+{src}
+DESKVM_EOF
+base64 -d <<'DESKVM_EOF' | gzip -dc > "$top/agent"
+{bin}
+DESKVM_EOF
+chmod 755 "$top/agent"
+if ldd "$top/agent" | grep -q 'not found'; then
+  echo "not installed, this VM lacks: $(ldd "$top/agent" | grep 'not found' | awk '{{print $1}}' | tr '\n' ' ')"
+  exit 0
+fi
+cd "$top/deskvm-coherence"
+DESKVM_AGENT_KEEP_RUNNING={keep} sh ./install.sh "$top/agent" >/dev/null </dev/null
+sudo mkdir -p /usr/local/lib/deskvm-coherence
+echo "$want" | sudo tee /usr/local/lib/deskvm-coherence/.version >/dev/null
+echo installed
+"#,
+        v = COHERENCE_VERSION,
+        keep = if restart { 0 } else { 1 }
+    )
+}
+
+/// The bundled agent's install script, or None in builds made without it.
+pub(crate) fn debian_agent_install(restart: bool) -> Option<String> {
+    (!DEBIAN_AGENT.is_empty()).then(|| debian_agent_script(&base64_encode(COHERENCE), &base64_encode(DEBIAN_AGENT), restart))
+}
+
 /// Install or update the Apps mode guest agent in the background, once per VM per deskvm run.
-pub(crate) fn ensure_apps(cfg: &Config) {
+/// `debian_base`: a VM from the Debian base template (Quick Launch, agent workspaces), which
+/// gets the agent but not the desktop launcher.
+pub(crate) fn ensure_apps(cfg: &Config, debian_base: bool) {
     if cfg.desktop != "kde" || !APPS.lock().unwrap().insert(cfg.name.clone()) {
         return;
     }
     let cfg = cfg.clone();
     std::thread::spawn(move || {
-        let (script, package) = if cfg.distro == "debian" {
-            // The template already includes the agent. Upgrade older copies of the template
-            // with the small desktop launcher while leaving their session running.
+        let mut steps = Vec::new();
+        if cfg.distro == "debian" && !debian_base {
+            // Upgrade older copies of the template with the small desktop launcher while
+            // leaving their session running.
             let install = include_str!("../guest/debian-desktop/install.sh");
-            (format!(r#"set -e
+            steps.push((format!(r#"set -e
 [ -f /etc/deskvm-template ] && [ ! -f /usr/lib/systemd/user/deskvm-desktop.service ] || exit 0
 if ! command -v waybar >/dev/null || ! command -v swaybg >/dev/null || ! command -v fuzzel >/dev/null; then
     sudo -n apt-get -q -o Acquire::Retries=2 update >/dev/null
@@ -524,26 +577,54 @@ if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
     fi
 fi
 echo installed
-"#), "Debian desktop launcher")
-        } else {
-            (coherence_script(&base64_encode(COHERENCE)), "deskvm-coherence")
-        };
-        match ssh_run(&cfg, &script, Duration::from_secs(3600)) {
-            Ok(out) if out.contains("installed") => crate::vm_log(&cfg, &format!("apps: {package} installed")),
-            Ok(_) => {}
-            Err(e) => {
-                crate::vm_log(&cfg, &format!("apps: {package} not installed: {e}"));
-                if cfg.distro == "debian" {
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-                APPS.lock().unwrap().remove(&cfg.name);
+"#), "Debian desktop launcher"));
+        }
+        if cfg.distro == "debian" {
+            // The template's agent is as old as the template: replace it with this build's.
+            // Builds made without the Debian agent leave it as it is.
+            // A base VM's agent may be serving a Quick Launch that is starting now: leave it
+            // running (Quick Launch installs the new one before it starts the session).
+            if let Some(script) = debian_agent_install(!debian_base) {
+                steps.push((script, "deskvm-coherence"));
             }
+        } else {
+            steps.push((coherence_script(&base64_encode(COHERENCE)), "deskvm-coherence"));
+        }
+        // Each step on its own: the agent needs no network, the launcher may.
+        let mut failed = false;
+        for (script, package) in steps {
+            match ssh_run(&cfg, &script, Duration::from_secs(3600)) {
+                Ok(out) if out.trim() == "installed" || out.trim().ends_with("\ninstalled") => {
+                    crate::vm_log(&cfg, &format!("apps: {package} installed"))
+                }
+                Ok(out) if !out.trim().is_empty() => crate::vm_log(&cfg, &format!("apps: {package}: {}", out.trim())),
+                Ok(_) => {}
+                Err(e) => {
+                    crate::vm_log(&cfg, &format!("apps: {package} not installed: {e}"));
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            // Try again later, not on every status poll.
+            std::thread::sleep(Duration::from_secs(300));
+            APPS.lock().unwrap().remove(&cfg.name);
         }
     });
 }
 
 #[cfg(test)]
 mod coherence_tests {
+    #[test]
+    fn debian_agent_script_parses() {
+        let s = super::debian_agent_script("QUJD", "REVG", false);
+        assert!(s.contains(super::COHERENCE_VERSION) && s.contains("QUJD\nDESKVM_EOF") && s.contains("REVG\nDESKVM_EOF"));
+        assert!(s.contains("DESKVM_AGENT_KEEP_RUNNING=1 sh ./install.sh"));
+        assert!(super::debian_agent_script("QUJD", "REVG", true).contains("DESKVM_AGENT_KEEP_RUNNING=0 sh ./install.sh"));
+        let out = std::process::Command::new("bash").args(["-n", "-c", &s]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn coherence_script_parses() {
         let s = super::coherence_script("QUJD");
@@ -892,9 +973,7 @@ pub(crate) fn start_monitor() {
                     if cfg.games && (cfg.distro != "debian" || info.craterline_runtime) {
                         ensure_games(&cfg);
                     }
-                    if !info.debian_base {
-                        ensure_apps(&cfg);
-                    }
+                    ensure_apps(&cfg, info.debian_base);
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

@@ -141,9 +141,23 @@ echo 'Installing KDE Plasma in the background.'
 }
 
 /// Install only what the selected graphical app needs. Runs on a worker, never on AppKit.
+/// The Apps mode agent of this build goes in first, before the installer starts the session.
 pub(crate) fn prepare_app(cfg: &crate::Config, app: App) -> Result<(), String> {
-    let script = format!(r#"set -e
+    let agent = crate::ops::debian_agent_install(false).unwrap_or_default();
+    crate::ops::ssh_run(cfg, &prepare_script(app.id(), &agent), Duration::from_secs(1800))?;
+    match app {
+        App::Chrome => prepare_chrome(cfg),
+        App::Craterline => crate::ops::install_craterline(cfg),
+        _ => Ok(()),
+    }
+}
+
+fn prepare_script(app: &str, agent: &str) -> String {
+    format!(r#"set -e
 sudo -n cloud-init status --wait >/dev/null 2>&1 || true
+sh -s <<'DESKVM_AGENT' || echo "Apps mode agent not updated" >&2
+{agent}
+DESKVM_AGENT
 sudo -n sh -s -- {} "$(id -un)" <<'DESKVM_QUICK_INSTALLER'
 {QUICK_INSTALLER}
 DESKVM_QUICK_INSTALLER
@@ -153,13 +167,7 @@ if systemctl --user is-active --quiet deskvm-coherence.service; then
     systemd-run --user --quiet --wait --pipe -p RuntimeMaxSec=5s /bin/sh -s -- --once <<'DESKVM_DISPLAY' || true
 {display}DESKVM_DISPLAY
 fi
-"#, app.id(), display = crate::DISPLAY_SCRIPT);
-    crate::ops::ssh_run(cfg, &script, Duration::from_secs(1800))?;
-    match app {
-        App::Chrome => prepare_chrome(cfg),
-        App::Craterline => crate::ops::install_craterline(cfg),
-        _ => Ok(()),
-    }
+"#, app, display = crate::DISPLAY_SCRIPT)
 }
 
 fn prepare_chrome(cfg: &crate::Config) -> Result<(), String> {
@@ -358,6 +366,20 @@ impl App {
             Self::Dolphin => Some("dolphin"),
             Self::Craterline => Some("craterline"),
             Self::Desktop | Self::Terminal => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prepare_script_parses_with_the_agent() {
+        let agent = crate::ops::debian_agent_script("QUJD", "REVG", false);
+        let s = super::prepare_script("chrome", &agent);
+        assert!(s.find("DESKVM_AGENT_KEEP_RUNNING=1").unwrap() < s.find("DESKVM_QUICK_INSTALLER").unwrap());
+        for script in [s, super::prepare_script("chrome", "")] {
+            let out = std::process::Command::new("bash").args(["-n", "-c", &script]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
     }
 }

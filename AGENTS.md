@@ -82,10 +82,11 @@ habit of your own tooling.
 3. Work directly on current `main`. Fetch again before pushing, integrate concurrent
    updates and rerun the affected tests. Run `cargo test --release` and use a normal push.
 4. A completed change must land on GitHub `main` in the same session and get a new macOS
-   Apple silicon DMG. Build from the exact `main` commit with `./tools/package-dmg.sh`,
-   verify the image, and publish it and its SHA-256 in a new GitHub release tagged to that
-   commit. Verify the public assets and share the release link. Coordinate the next tag
-   across sessions. Record any blocker under **Working now**.
+   Apple silicon DMG. Build from the exact `main` commit with `./tools/package-dmg.sh`, with
+   `DESKVM_DEBIAN_AGENT` set to the output of `tools/build-debian-agent.sh VM DIR` for that
+   commit (the Apps mode agent for Debian VMs, built in any Debian 13 VM). Verify the image,
+   and publish it and its SHA-256 in a new GitHub release tagged to that commit. Verify the
+   public assets and share the release link. Coordinate the next tag across sessions. Record any blocker under **Working now**.
 5. Merging someone else's branch: do it when it merges cleanly and does not contradict an
    entry under **Owner decisions**. If it conflicts with a decision, or the conflict is a
    product choice rather than mechanics, stop and ask the owner; do not pick a side yourself.

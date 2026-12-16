@@ -211,13 +211,17 @@ finger-source `wl_pointer` scrolling in pixels with `axis_stop`, the same as a L
   has the device and took those settings (the helper retries `/dev/uinput` for a minute after
   it starts, for udev to grant it).
 
-Delivery: `install.sh` and the Debian template install a udev rule giving the active session's
-user `/dev/uinput` (`70-deskvm-uinput.rules`, `uaccess` as for game controllers). They also
-install a libinput quirk that turns touch-jump detection off for this device
+Delivery: DeskVM installs the agent of its own build in Debian VMs (OPS-07: the release app
+bundles a Debian 13 build, `tools/build-debian-agent.sh`, and `ensure_apps` installs it over SSH
+when the VM's version marker differs; Quick Launch installs it before it starts the session, and
+an agent already serving a base VM's session keeps running until that session ends). With it, `install.sh` (and the Debian template build)
+installs a udev rule giving the active session's user `/dev/uinput` (`70-deskvm-uinput.rules`,
+`uaccess` as for game controllers) and a libinput quirk that turns touch-jump detection off for this device
 (`deskvm-trackpad.quirks`): libinput scales each frame's motion to a 12 ms interval, so the
 frames written together as the fingers land, and fast flicks, would count as jumps. KWin reads
-quirks when it starts, so in a VM updated in place, until the next login, the first two events
-of each gesture and the fastest flicks' frames are dropped. Without `/dev/uinput` the helper
+quirks when it starts, so in a VM that got the agent while running (a template VM's first
+session too), until the next login, the first two events of each gesture and the fastest
+flicks' frames are dropped. Without `/dev/uinput` the helper
 logs it and keeps fake input.
 
 ## Stages and tester checks

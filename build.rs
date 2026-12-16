@@ -4,10 +4,37 @@ use std::process::Command;
 fn main() {
     // games/craterline (Craterline) and guest/deskvm-coherence (Apps mode, built in the guest).
     pack("games", "craterline", "craterline.tar.gz", "CRATERLINE_VERSION");
-    pack("guest", "deskvm-coherence", "deskvm-coherence.tar.gz", "COHERENCE_VERSION");
+    let coherence = pack("guest", "deskvm-coherence", "deskvm-coherence.tar.gz", "COHERENCE_VERSION");
+    debian_agent(&coherence);
 }
 
-fn pack(parent: &str, name: &str, file: &str, env: &str) {
+/// The Apps mode agent built on Debian 13 arm64 from these sources (tools/build-debian-agent.sh),
+/// gzipped for DeskVM to install in Debian VMs; an empty file when DESKVM_DEBIAN_AGENT is unset.
+fn debian_agent(version: &str) {
+    println!("cargo:rerun-if-env-changed=DESKVM_DEBIAN_AGENT");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("deskvm-coherence-debian.gz");
+    let dir = std::env::var("DESKVM_DEBIAN_AGENT").unwrap_or_default();
+    if dir.is_empty() {
+        std::fs::write(&out, b"").unwrap();
+        return;
+    }
+    let dir = std::path::Path::new(&dir);
+    let (bin, ver) = (dir.join("deskvm-coherence"), dir.join("deskvm-coherence.version"));
+    println!("cargo:rerun-if-changed={}", bin.display());
+    println!("cargo:rerun-if-changed={}", ver.display());
+    let built = std::fs::read_to_string(&ver).unwrap_or_default();
+    assert_eq!(
+        built.trim(),
+        version,
+        "DESKVM_DEBIAN_AGENT ({}) holds an agent built from other sources than guest/deskvm-coherence; run tools/build-debian-agent.sh again",
+        dir.display()
+    );
+    let gz = Command::new("gzip").args(["-9nc"]).arg(&bin).output().expect("gzip");
+    assert!(gz.status.success() && !gz.stdout.is_empty(), "gzip {} failed", bin.display());
+    std::fs::write(&out, gz.stdout).unwrap();
+}
+
+fn pack(parent: &str, name: &str, file: &str, env: &str) -> String {
     let dir = format!("{parent}/{name}");
     println!("cargo:rerun-if-changed={dir}");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(file);
@@ -30,6 +57,7 @@ fn pack(parent: &str, name: &str, file: &str, env: &str) {
         }
     }
     println!("cargo:rustc-env={env}={h:016x}");
+    format!("{h:016x}")
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
