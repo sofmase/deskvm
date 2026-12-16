@@ -3740,6 +3740,14 @@ impl Manager {
                     _ => "usage: click|rclick NAME WINDOW X Y, key NAME WINDOW EVDEV..., close NAME WINDOW, wresize NAME WINDOW W H, drag NAME WINDOW X Y DX DY\n".into(),
                 }
             }
+            "scroll" => {
+                let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
+                match n[..] {
+                    [id, x, y, dy] => apps::test_scroll(&name, id as u32, x, y, dy, false),
+                    [id, x, y, dy, m] => apps::test_scroll(&name, id as u32, x, y, dy, m != 0.0),
+                    _ => "usage: scroll NAME WINDOW X Y DY [MOMENTUM 0|1]\n".into(),
+                }
+            }
             "point" => {
                 let n: Vec<f64> = line.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
                 match n[..] {

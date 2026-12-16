@@ -83,9 +83,11 @@ chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 
 chroot "$root" apt-get clean
 rm -rf "$root/var/lib/apt/lists"/*
 
-# Debian's smaller cloud kernel can omit the sound device exposed by DeskVM.
+# Debian's smaller cloud kernel can omit the sound device exposed by DeskVM, or uinput.
 for modules in "$root"/usr/lib/modules/*; do
   chroot "$root" modinfo -k "$(basename "$modules")" virtio_snd >/dev/null
+  # Apps mode's trackpad scrolling needs uinput (deskvm-coherence src/trackpad.rs).
+  chroot "$root" modinfo -k "$(basename "$modules")" uinput >/dev/null
 done
 
 if [ -n "$agent_build" ]; then
@@ -95,6 +97,8 @@ fi
 install -D -m 755 "$binary" "$root/usr/local/bin/deskvm-coherence"
 install -D -m 644 "$agent/deskvm-coherence.desktop" "$root/usr/share/applications/deskvm-coherence.desktop"
 install -D -m 644 "$agent/deskvm-coherence.service" "$root/usr/lib/systemd/user/deskvm-coherence.service"
+install -D -m 644 "$agent/70-deskvm-uinput.rules" "$root/usr/lib/udev/rules.d/70-deskvm-uinput.rules"
+install -D -m 644 "$agent/deskvm-trackpad.quirks" "$root/usr/share/libinput/60-deskvm-trackpad.quirks"
 sh guest/debian-desktop/install.sh "$root"
 systemctl --root="$root" enable ssh.service systemd-networkd.service systemd-resolved.service
 systemctl --root="$root" enable greetd.service

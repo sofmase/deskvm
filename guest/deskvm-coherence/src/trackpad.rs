@@ -1,0 +1,482 @@
+//! Mac trackpad scrolling through a virtual two-finger touchpad (uinput).
+//!
+//! KWin's fake input reports scrolling with no axis source, so toolkits take it for a mouse
+//! wheel: Chrome multiplies each value by 12 and animates it, GTK turns it into wheel clicks.
+//! A touchpad gets what a Linux laptop gets instead: finger-source scrolling in pixels that
+//! apps follow 1:1, and `axis_stop` when the fingers lift. The Mac's own momentum events keep
+//! the fingers moving, so a flick glides with the Mac's curve, and the fingers lift only after
+//! the motion has settled, so apps add no second fling of their own.
+//!
+//! libinput turns two fingers moving 1 mm into 10.516 scroll units on a touchpad with the
+//! adaptive profile (1000 dpi normalisation × TP_MAGIC_SLOWDOWN 0.2968 × baseline 0.9, at any
+//! speed setting), and KWin multiplies by the device's scroll factor. This module sets that
+//! profile and a factor of 1 over KWin's D-Bus and moves the fingers by the Mac's point
+//! deltas divided by 10.516.
+//!
+//! Needs write access to /dev/uinput (install.sh adds a udev rule for the session user) and
+//! the libinput quirk that turns off touch-jump detection for this device: libinput scales each
+//! frame's motion to a 12 ms interval, so the frames written together as the fingers land, and
+//! fast flicks, would count as jumps and be dropped. Scrolls go to the device only once KWin
+//! has it and took the settings (`ready`); until then, or without /dev/uinput, they stay on
+//! fake input.
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The device name; the libinput quirk (deskvm-trackpad.quirks) matches it.
+pub const NAME: &str = "DeskVM Mac trackpad";
+
+/// NSEventPhase bits as the host sends them.
+pub const PHASE_BEGAN: u32 = 1;
+pub const PHASE_STATIONARY: u32 = 2;
+pub const PHASE_CHANGED: u32 = 4;
+pub const PHASE_ENDED: u32 = 8;
+pub const PHASE_CANCELLED: u32 = 16;
+pub const PHASE_MAY_BEGIN: u32 = 32;
+
+/// Scroll units libinput posts per millimetre of two-finger motion (see the module comment).
+const UNITS_PER_MM: f64 = 39.370_078_740 * 0.2968 * 0.9;
+/// Device resolution, units per millimetre.
+const RES: i32 = 100;
+/// Axis range: 10 m, so one gesture can travel about 31 000 points before it is restarted.
+const MAX: i32 = 1_000_000;
+const CENTER: f64 = MAX as f64 / 2.0;
+/// Restart a gesture whose fingers moved further than this from the centre (device units).
+const TRAVEL: f64 = MAX as f64 * 0.3;
+/// Half the distance between the two fingers.
+const SPREAD: f64 = 10.0 * RES as f64;
+/// libinput decides "scroll" once both touches moved 1.5 mm from where they landed, and only
+/// starts posting from the frame after the one where a touch first moves. The fingers move
+/// this much as they land, in two frames, so both happen before the first Mac delta, which
+/// already scrolls.
+const PRIME_MM: f64 = 1.6;
+/// After the fingers lift on the Mac (or momentum ends), keep them down this long: momentum
+/// usually begins within a frame or two, and apps see a stop with no speed left.
+const SETTLE: Duration = Duration::from_millis(100);
+/// Lift if nothing arrives for this long (the end of a gesture went to another window).
+const IDLE: Duration = Duration::from_millis(1000);
+
+pub enum Cmd {
+    /// One Mac scroll event: deltas in points, positive = content moves up (wl_pointer axis sign).
+    Scroll { dx: f64, dy: f64, phase: u32, momentum: u32 },
+    /// Lift now (Apps mode off, host gone).
+    Lift,
+}
+
+/// How long to keep trying to open /dev/uinput (udev may not have granted it yet).
+const OPEN_FOR: Duration = Duration::from_secs(60);
+
+pub struct Trackpad {
+    tx: Sender<Cmd>,
+    ready: Arc<AtomicBool>,
+}
+
+impl Trackpad {
+    /// Starts the thread that creates the device and has KWin set it up; `ready` turns true
+    /// when that is done. None only if the thread cannot start.
+    pub fn start(verbose: bool) -> Option<Trackpad> {
+        let (tx, rx) = mpsc::channel();
+        let ready = Arc::new(AtomicBool::new(false));
+        let r = ready.clone();
+        std::thread::Builder::new()
+            .name("trackpad".into())
+            .spawn(move || run(rx, r, verbose))
+            .ok()?;
+        Some(Trackpad { tx, ready })
+    }
+
+    /// KWin has the device with the settings this module needs; send scrolls here.
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+}
+
+fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, verbose: bool) {
+    let until = Instant::now() + OPEN_FOR;
+    let mut pad = loop {
+        match Pad::create() {
+            Ok(p) => break p,
+            Err(e) if Instant::now() > until => {
+                eprintln!("deskvm-coherence: no virtual trackpad ({e}); trackpad scrolling uses wheel events");
+                return;
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+        }
+    };
+    let Some(node) = pad.event_node() else {
+        eprintln!("deskvm-coherence: virtual trackpad: no event node in sysfs; trackpad scrolling uses wheel events");
+        return;
+    };
+    if !configure(&node, verbose) {
+        eprintln!("deskvm-coherence: virtual trackpad not in use; trackpad scrolling uses wheel events");
+        return;
+    }
+    // Lifts queued before this are moot: the fingers are up.
+    while rx.try_recv().is_ok() {}
+    ready.store(true, Ordering::Release);
+    loop {
+        let wait = match (pad.down, pad.lift_at) {
+            (false, _) => Duration::from_secs(3600),
+            (true, Some(t)) => t.saturating_duration_since(Instant::now()),
+            (true, None) => (pad.last + IDLE).saturating_duration_since(Instant::now()),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(Cmd::Scroll { dx, dy, phase, momentum }) => pad.scroll(dx, dy, phase, momentum),
+            Ok(Cmd::Lift) => pad.lift(),
+            Err(RecvTimeoutError::Timeout) => {
+                if pad.down {
+                    pad.lift();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                pad.lift();
+                return;
+            }
+        }
+    }
+}
+
+/// Have KWin treat the device the same everywhere: the adaptive profile (its scroll scale is
+/// fixed), scroll factor 1, no natural scrolling (the Mac already applied the user's direction),
+/// and no tapping, typing or external-mouse suppression. KWin adds the device a moment after
+/// it appears, so this waits for it. True once KWin has it enabled.
+fn configure(node: &str, verbose: bool) -> bool {
+    let path = format!("/org/kde/KWin/InputDevice/{node}");
+    let conn = match zbus::blocking::Connection::session() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("deskvm-coherence: virtual trackpad: D-Bus: {e}");
+            return false;
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let proxy = loop {
+        let p = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&conn)
+            .destination("org.kde.KWin")
+            .and_then(|b| b.path(path.as_str()))
+            .and_then(|b| b.interface("org.kde.KWin.InputDevice"))
+            .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
+            .and_then(|b| b.build());
+        if let Ok(p) = p {
+            if p.get_property::<String>("name").map(|n| n == NAME).unwrap_or(false) {
+                break p;
+            }
+        }
+        if Instant::now() > deadline {
+            eprintln!("deskvm-coherence: virtual trackpad: KWin has no {path}");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let set = |name: &str, v: zbus::zvariant::Value| {
+        if let Err(e) = proxy.set_property(name, v) {
+            eprintln!("deskvm-coherence: virtual trackpad: {name}: {e}");
+        }
+    };
+    set("enabled", true.into());
+    set("pointerAccelerationProfileAdaptive", true.into());
+    set("scrollFactor", 1.0f64.into());
+    set("naturalScroll", false.into());
+    set("scrollTwoFinger", true.into());
+    set("tapToClick", false.into());
+    set("disableWhileTyping", false.into());
+    set("disableEventsOnExternalMouse", false.into());
+    let enabled = proxy.get_property::<bool>("enabled").unwrap_or(false);
+    if !enabled {
+        eprintln!("deskvm-coherence: virtual trackpad: KWin keeps {node} disabled");
+    } else if verbose {
+        eprintln!("deskvm-coherence: virtual trackpad {node} configured");
+    }
+    enabled
+}
+
+struct Pad {
+    fd: OwnedFd,
+    down: bool,
+    /// Finger offset from where the gesture started, in device units.
+    pos: (f64, f64),
+    /// Device coordinates last written, to skip frames that do not move.
+    written: (i32, i32),
+    tracking: i32,
+    lift_at: Option<Instant>,
+    last: Instant,
+}
+
+impl Pad {
+    fn create() -> Result<Pad, String> {
+        let raw = unsafe { libc::open(c"/dev/uinput".as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        if raw < 0 {
+            return Err(format!("/dev/uinput: {}", std::io::Error::last_os_error()));
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let f = fd.as_raw_fd();
+        let int = |req: u64, v: i32| -> Result<(), String> {
+            if unsafe { libc::ioctl(f, req as _, v as libc::c_int) } < 0 {
+                return Err(format!("uinput ioctl {req:#x}: {}", std::io::Error::last_os_error()));
+            }
+            Ok(())
+        };
+        int(UI_SET_EVBIT, EV_SYN)?;
+        int(UI_SET_EVBIT, EV_KEY)?;
+        int(UI_SET_EVBIT, EV_ABS)?;
+        for k in [BTN_LEFT, BTN_RIGHT, BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP] {
+            int(UI_SET_KEYBIT, k)?;
+        }
+        int(UI_SET_PROPBIT, INPUT_PROP_POINTER)?;
+        for (code, max, res) in [
+            (ABS_X, MAX, RES),
+            (ABS_Y, MAX, RES),
+            (ABS_MT_SLOT, 1, 0),
+            (ABS_MT_POSITION_X, MAX, RES),
+            (ABS_MT_POSITION_Y, MAX, RES),
+            (ABS_MT_TRACKING_ID, 65535, 0),
+        ] {
+            int(UI_SET_ABSBIT, code)?;
+            let s = AbsSetup { code: code as u16, _pad: 0, info: AbsInfo { value: 0, minimum: 0, maximum: max, fuzz: 0, flat: 0, resolution: res } };
+            if unsafe { libc::ioctl(f, UI_ABS_SETUP as _, &s as *const AbsSetup) } < 0 {
+                return Err(format!("UI_ABS_SETUP: {}", std::io::Error::last_os_error()));
+            }
+        }
+        let mut setup = Setup { bustype: BUS_VIRTUAL, vendor: 0, product: 0, version: 1, name: [0; 80], ff_effects_max: 0 };
+        setup.name[..NAME.len()].copy_from_slice(NAME.as_bytes());
+        if unsafe { libc::ioctl(f, UI_DEV_SETUP as _, &setup as *const Setup) } < 0 {
+            return Err(format!("UI_DEV_SETUP: {}", std::io::Error::last_os_error()));
+        }
+        if unsafe { libc::ioctl(f, UI_DEV_CREATE as _) } < 0 {
+            return Err(format!("UI_DEV_CREATE: {}", std::io::Error::last_os_error()));
+        }
+        Ok(Pad { fd, down: false, pos: (0.0, 0.0), written: (i32::MIN, i32::MIN), tracking: 0, lift_at: None, last: Instant::now() })
+    }
+
+    /// `eventN` of this device, from its sysfs directory.
+    fn event_node(&self) -> Option<String> {
+        let mut name = [0u8; 64];
+        let req = ioc(IOC_READ, b'U', 44, name.len());
+        if unsafe { libc::ioctl(self.fd.as_raw_fd(), req as _, name.as_mut_ptr()) } < 0 {
+            return None;
+        }
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        let sys = std::str::from_utf8(&name[..end]).ok()?;
+        for _ in 0..50 {
+            if let Ok(dir) = std::fs::read_dir(format!("/sys/devices/virtual/input/{sys}")) {
+                for e in dir.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.starts_with("event") {
+                        return Some(n);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    fn scroll(&mut self, dx: f64, dy: f64, phase: u32, momentum: u32) {
+        let now = Instant::now();
+        let moving = dx != 0.0 || dy != 0.0;
+        if moving {
+            if !self.down {
+                self.land(dx, dy);
+            } else if self.pos.0.abs() > TRAVEL || self.pos.1.abs() > TRAVEL {
+                self.lift();
+                self.land(dx, dy);
+            }
+            let k = RES as f64 / UNITS_PER_MM;
+            self.pos.0 += dx * k;
+            self.pos.1 += dy * k;
+            self.frame();
+        }
+        if !self.down {
+            return;
+        }
+        self.last = now;
+        let ends = phase & (PHASE_ENDED | PHASE_CANCELLED) != 0 || momentum & (PHASE_ENDED | PHASE_CANCELLED) != 0;
+        let touching = phase & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED | PHASE_MAY_BEGIN) != 0
+            || momentum & (PHASE_BEGAN | PHASE_CHANGED) != 0;
+        if ends {
+            self.lift_at = Some(now + SETTLE);
+        } else if moving || touching {
+            self.lift_at = None;
+        }
+    }
+
+    /// Two fingers land at the centre and move PRIME_MM towards the first delta in two frames;
+    /// libinput posts nothing for them (see PRIME_MM).
+    fn land(&mut self, dx: f64, dy: f64) {
+        // Two ids per landing, both within the declared 0..=65535.
+        self.tracking = (self.tracking + 2) % 65534;
+        self.pos = (0.0, 0.0);
+        let mut ev = Vec::with_capacity(16);
+        for (slot, x) in [(0, CENTER - SPREAD), (1, CENTER + SPREAD)] {
+            ev.push((EV_ABS, ABS_MT_SLOT, slot));
+            ev.push((EV_ABS, ABS_MT_TRACKING_ID, self.tracking + slot));
+            ev.push((EV_ABS, ABS_MT_POSITION_X, x as i32));
+            ev.push((EV_ABS, ABS_MT_POSITION_Y, CENTER as i32));
+        }
+        ev.push((EV_KEY, BTN_TOUCH, 1));
+        ev.push((EV_KEY, BTN_TOOL_DOUBLETAP, 1));
+        ev.push((EV_ABS, ABS_X, (CENTER - SPREAD) as i32));
+        ev.push((EV_ABS, ABS_Y, CENTER as i32));
+        self.write(&mut ev);
+        self.down = true;
+        self.written = (0, 0);
+        let len = dx.hypot(dy);
+        for p in [PRIME_MM / 2.0, PRIME_MM] {
+            let p = p * RES as f64;
+            self.pos = (dx / len * p, dy / len * p);
+            self.frame();
+        }
+    }
+
+    /// Writes the fingers' current position if it changed.
+    fn frame(&mut self) {
+        let at = (self.pos.0.round() as i32, self.pos.1.round() as i32);
+        if at == self.written {
+            return;
+        }
+        self.written = at;
+        let y = CENTER as i32 + at.1;
+        let mut ev = Vec::with_capacity(8);
+        for (slot, x) in [(0, CENTER - SPREAD), (1, CENTER + SPREAD)] {
+            ev.push((EV_ABS, ABS_MT_SLOT, slot));
+            ev.push((EV_ABS, ABS_MT_POSITION_X, x as i32 + at.0));
+            ev.push((EV_ABS, ABS_MT_POSITION_Y, y));
+        }
+        ev.push((EV_ABS, ABS_X, (CENTER - SPREAD) as i32 + at.0));
+        ev.push((EV_ABS, ABS_Y, y));
+        self.write(&mut ev);
+    }
+
+    fn lift(&mut self) {
+        self.lift_at = None;
+        if !self.down {
+            return;
+        }
+        self.down = false;
+        let mut ev = vec![
+            (EV_ABS, ABS_MT_SLOT, 0),
+            (EV_ABS, ABS_MT_TRACKING_ID, -1),
+            (EV_ABS, ABS_MT_SLOT, 1),
+            (EV_ABS, ABS_MT_TRACKING_ID, -1),
+            (EV_KEY, BTN_TOUCH, 0),
+            (EV_KEY, BTN_TOOL_DOUBLETAP, 0),
+        ];
+        self.write(&mut ev);
+    }
+
+    /// One evdev frame: the events, then SYN_REPORT.
+    fn write(&self, ev: &mut Vec<(i32, i32, i32)>) {
+        ev.push((EV_SYN, SYN_REPORT, 0));
+        let buf: Vec<InputEvent> = ev
+            .iter()
+            .map(|&(t, c, v)| InputEvent { sec: 0, usec: 0, kind: t as u16, code: c as u16, value: v })
+            .collect();
+        let bytes = std::mem::size_of_val(buf.as_slice());
+        let n = unsafe { libc::write(self.fd.as_raw_fd(), buf.as_ptr() as *const libc::c_void, bytes) };
+        if n != bytes as isize {
+            eprintln!("deskvm-coherence: virtual trackpad write: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
+impl Drop for Pad {
+    fn drop(&mut self) {
+        unsafe { libc::ioctl(self.fd.as_raw_fd(), UI_DEV_DESTROY as _) };
+    }
+}
+
+// linux/input.h and linux/uinput.h.
+#[repr(C)]
+struct InputEvent {
+    sec: libc::time_t,
+    usec: libc::suseconds_t,
+    kind: u16,
+    code: u16,
+    value: i32,
+}
+#[repr(C)]
+struct AbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+#[repr(C)]
+struct AbsSetup {
+    code: u16,
+    _pad: u16,
+    info: AbsInfo,
+}
+#[repr(C)]
+struct Setup {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+    name: [u8; 80],
+    ff_effects_max: u32,
+}
+
+const IOC_WRITE: u64 = 1;
+const IOC_READ: u64 = 2;
+const fn ioc(dir: u64, ty: u8, nr: u64, size: usize) -> u64 {
+    (dir << 30) | ((size as u64) << 16) | ((ty as u64) << 8) | nr
+}
+const UI_DEV_CREATE: u64 = ioc(0, b'U', 1, 0);
+const UI_DEV_DESTROY: u64 = ioc(0, b'U', 2, 0);
+const UI_DEV_SETUP: u64 = ioc(IOC_WRITE, b'U', 3, std::mem::size_of::<Setup>());
+const UI_ABS_SETUP: u64 = ioc(IOC_WRITE, b'U', 4, std::mem::size_of::<AbsSetup>());
+const UI_SET_EVBIT: u64 = ioc(IOC_WRITE, b'U', 100, 4);
+const UI_SET_KEYBIT: u64 = ioc(IOC_WRITE, b'U', 101, 4);
+const UI_SET_ABSBIT: u64 = ioc(IOC_WRITE, b'U', 103, 4);
+const UI_SET_PROPBIT: u64 = ioc(IOC_WRITE, b'U', 110, 4);
+
+const EV_SYN: i32 = 0;
+const EV_KEY: i32 = 1;
+const EV_ABS: i32 = 3;
+const SYN_REPORT: i32 = 0;
+const BTN_LEFT: i32 = 0x110;
+const BTN_RIGHT: i32 = 0x111;
+const BTN_TOOL_FINGER: i32 = 0x145;
+const BTN_TOUCH: i32 = 0x14a;
+const BTN_TOOL_DOUBLETAP: i32 = 0x14d;
+const BTN_TOOL_TRIPLETAP: i32 = 0x14e;
+const ABS_X: i32 = 0;
+const ABS_Y: i32 = 1;
+const ABS_MT_SLOT: i32 = 0x2f;
+const ABS_MT_POSITION_X: i32 = 0x35;
+const ABS_MT_POSITION_Y: i32 = 0x36;
+const ABS_MT_TRACKING_ID: i32 = 0x39;
+const INPUT_PROP_POINTER: i32 = 0;
+const BUS_VIRTUAL: u16 = 0x06;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ioctl_numbers_match_linux_headers() {
+        assert_eq!(std::mem::size_of::<Setup>(), 92);
+        assert_eq!(std::mem::size_of::<AbsSetup>(), 28);
+        assert_eq!(std::mem::size_of::<InputEvent>(), 24);
+        assert_eq!(UI_DEV_CREATE, 0x5501);
+        assert_eq!(UI_DEV_SETUP, 0x405c_5503);
+        assert_eq!(UI_ABS_SETUP, 0x401c_5504);
+        assert_eq!(UI_SET_EVBIT, 0x4004_5564);
+    }
+
+    #[test]
+    fn one_point_is_one_scroll_unit() {
+        // 1 mm of motion posts UNITS_PER_MM; the measured value on libinput 1.28 is 10.52.
+        assert!((UNITS_PER_MM - 10.516).abs() < 0.001);
+    }
+}

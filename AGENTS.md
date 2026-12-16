@@ -228,7 +228,9 @@ does not render when the window is on an asleep or secondary display, so prefer 
 (choose item N of a pane popup, as a click), `type KEY TEXT` (focus a pane field and type).
 Apps mode: `apps NAME` (mirrored windows with frame), `appstats`, `point NAME WINDOW X Y` (move the guest
 pointer in an app window, as the mouse would), `click`/`rclick NAME WINDOW X Y`, `key NAME WINDOW
-EVDEV...` (a chord: pressed in order, released in reverse), `close NAME WINDOW`, `wresize NAME
+EVDEV...` (a chord: pressed in order, released in reverse), `scroll NAME WINDOW X Y DY [1]` (a Mac
+two-finger swipe of DY points with its phases at 120 Hz; `1` adds the Mac's momentum glide),
+`close NAME WINDOW`, `wresize NAME
 WINDOW W H` (as dragging the edge), `wpng NAME WINDOW` (the window's picture as
 `.app-NAME-WINDOW.png`, in points), `cursor NAME` (the guest cursor as
 `.cursor-NAME.png` with size and hot spot), `clipcheck TOKEN`.

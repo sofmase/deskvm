@@ -13,6 +13,7 @@ mod kwin;
 mod proto;
 mod pw;
 mod shot;
+mod trackpad;
 mod transport;
 mod wl;
 mod workspace;
@@ -293,6 +294,8 @@ struct App {
     workspace: Option<workspace::Workspace>,
     kwin: kwin::Kwin,
     wl: wl::Wl,
+    /// Mac trackpad scrolling as a two-finger touchpad (used once `ready`).
+    trackpad: Option<trackpad::Trackpad>,
     pw: pw::Pw,
     shot: shot::Shot,
     /// Window screenshots at the display's scale work (Plasma 5.27; see shot.rs).
@@ -390,6 +393,7 @@ fn main() {
         workspace: managed.then(workspace::Workspace::default),
         kwin,
         wl,
+        trackpad: trackpad::Trackpad::start(verbose),
         pw,
         shot: shot::start(tx.clone()),
         hires_ok: true,
@@ -977,7 +981,13 @@ impl App {
                 }
                 self.wl.send(wl::Cmd::Button { button, pressed });
             }
-            HostMsg::Scroll { dx, dy, .. } => {
+            HostMsg::Scroll { dx, dy, phase, momentum, precise, .. } => {
+                // A trackpad gesture (it has phases) goes to the virtual touchpad, so apps get
+                // finger scrolling; wheels and older hosts keep fake-input axis events.
+                if let Some(t) = self.trackpad.as_ref().filter(|t| precise && (phase | momentum) != 0 && t.ready()) {
+                    t.send(trackpad::Cmd::Scroll { dx, dy, phase, momentum });
+                    return;
+                }
                 if dy != 0.0 {
                     self.wl.send(wl::Cmd::Axis { axis: 0, value: dy });
                 }
@@ -1022,6 +1032,9 @@ impl App {
     }
 
     fn release_all(&mut self) {
+        if let Some(t) = &self.trackpad {
+            t.send(trackpad::Cmd::Lift);
+        }
         for code in std::mem::take(&mut self.keys_down) {
             let code = *self.key_map.get(&code).unwrap_or(&code);
             self.wl.send(wl::Cmd::Key { code, pressed: false });
@@ -1485,6 +1498,9 @@ impl App {
             }
             if let Some(c) = self.inhibit.take() {
                 self.kwin.uninhibit(c);
+            }
+            if let Some(t) = &self.trackpad {
+                t.send(trackpad::Cmd::Lift);
             }
             self.apps = false;
             let ids: Vec<u32> = self.wins.values().filter(|w| w.announced).map(|w| w.id).collect();

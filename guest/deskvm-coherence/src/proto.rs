@@ -44,7 +44,10 @@ pub enum HostMsg {
     Key { id: u32, code: u32, pressed: bool },
     PointerMove { id: u32, x: f64, y: f64 },
     Button { id: u32, button: u32, pressed: bool },
-    Scroll { id: u32, dx: f64, dy: f64 },
+    /// `phase` and `momentum` are the Mac event's NSEventPhase bits and `precise` says the
+    /// deltas are points from a trackpad (or Magic Mouse), not wheel lines; hosts before
+    /// these fields send none (all zero).
+    Scroll { id: u32, dx: f64, dy: f64, phase: u32, momentum: u32, precise: bool },
     Launch { command: String },
     PointerLeave { id: u32 },
     /// The host has shown the window's last GpuFrame.
@@ -97,6 +100,9 @@ pub fn read_msg(r: &mut impl Read) -> io::Result<HostMsg> {
             id: p.u32().ok_or_else(bad)?,
             dx: p.f64().ok_or_else(bad)?,
             dy: p.f64().ok_or_else(bad)?,
+            phase: p.u32().unwrap_or(0),
+            momentum: p.u32().unwrap_or(0),
+            precise: p.u32().unwrap_or(0) & 1 != 0,
         },
         108 => HostMsg::Launch { command: p.str().ok_or_else(bad)? },
         109 => HostMsg::PointerLeave { id: p.u32().ok_or_else(bad)? },

@@ -184,6 +184,42 @@ the maximize area, with borderless maximized windows). A window announced full s
 maximized with borderless maximized windows, gets no flag (and so a second bar) until it leaves
 that state. KWin 5.27 scripts cannot tell a maximized window, so no zoom there.
 
+## Trackpad scrolling (any version, optional fields)
+
+Host → guest 107 Scroll may continue with `u32 phase, u32 momentum, u32 flags`: the Mac event's
+NSEventPhase bits for the fingers and for the Mac's momentum glide (began 1, stationary 2,
+changed 4, ended 8, cancelled 16, may begin 32), and flags bit 0 = precise deltas (trackpad or
+Magic Mouse; the deltas are points, not wheel lines ×10). A gesture's events can carry no
+motion (began, ended). Older guests read the first three fields and ignore the rest; older hosts
+send none, which reads as 0.
+
+deskvm-coherence sends a scroll with phases to a virtual two-finger touchpad
+(`src/trackpad.rs`, uinput, named "DeskVM Mac trackpad") rather than KWin's fake input. Fake
+input scrolls carry no axis source, so toolkits treat them as a mouse wheel: Chrome multiplies
+each value by 12 and animates it, GTK makes wheel clicks of it. The touchpad gives apps
+finger-source `wl_pointer` scrolling in pixels with `axis_stop`, the same as a Linux laptop:
+- Fingers land on the first motion and move 1.6 mm in two frames: libinput decides "scroll"
+  after 1.5 mm and starts posting from the frame after a touch first moves, so the first Mac
+  delta already scrolls (measured with `libinput debug-events`: 47 of 47 points posted).
+- libinput posts 10.516 units per millimetre on the adaptive profile at any speed. The helper
+  sets that profile, scroll factor 1, no natural scrolling and no tapping over KWin's D-Bus, and
+  moves the fingers by the point deltas ÷ 10.516.
+- The Mac's momentum events keep the fingers moving, so a flick glides along the Mac's curve.
+- The fingers lift 100 ms after the gesture or glide ends (any new touch or motion first cancels
+  the lift), so apps see a stop with no speed left and add no fling of their own.
+- Wheel events and scrolls with no phases keep fake input, and so does everything until KWin
+  has the device and took those settings (the helper retries `/dev/uinput` for a minute after
+  it starts, for udev to grant it).
+
+Delivery: `install.sh` and the Debian template install a udev rule giving the active session's
+user `/dev/uinput` (`70-deskvm-uinput.rules`, `uaccess` as for game controllers). They also
+install a libinput quirk that turns touch-jump detection off for this device
+(`deskvm-trackpad.quirks`): libinput scales each frame's motion to a 12 ms interval, so the
+frames written together as the fingers land, and fast flicks, would count as jumps. KWin reads
+quirks when it starts, so in a VM updated in place, until the next login, the first two events
+of each gesture and the fastest flicks' frames are dropped. Without `/dev/uinput` the helper
+logs it and keeps fake input.
+
 ## Stages and tester checks
 
 Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):

@@ -1127,14 +1127,27 @@ define_class!(
         fn scroll_wheel(&self, e: &NSEvent) {
             self.pointer(e);
             let (mut dx, mut dy) = (e.scrollingDeltaX(), e.scrollingDeltaY());
-            if !e.hasPreciseScrollingDeltas() {
+            let precise = e.hasPreciseScrollingDeltas();
+            if !precise {
                 // A mouse wheel reports lines.
                 dx *= 10.0;
                 dy *= 10.0;
             }
-            if dx != 0.0 || dy != 0.0 {
+            // A trackpad gesture's phases (NSEventPhase bits) tell the guest when the fingers
+            // land and lift and when the Mac's momentum runs, so it can scroll apps the way a
+            // touchpad does; those events can have no motion.
+            let (phase, momentum) = (e.phase().0 as u32, e.momentumPhase().0 as u32);
+            if dx != 0.0 || dy != 0.0 || (precise && (phase | momentum) != 0) {
                 // Mac deltas are positive when content moves down/right; the wire is the opposite.
-                self.send(Out::new(SCROLL).u32(self.ivars().id).f64(-dx).f64(-dy));
+                self.send(
+                    Out::new(SCROLL)
+                        .u32(self.ivars().id)
+                        .f64(-dx)
+                        .f64(-dy)
+                        .u32(phase)
+                        .u32(momentum)
+                        .u32(precise as u32),
+                );
             }
         }
     }
@@ -1706,6 +1719,47 @@ pub(crate) fn test_input(name: &str, id: u32, x: f64, y: f64, code: u32) -> Stri
         let _ = c.tx.send(Out::new(BUTTON).u32(id).u32(code).u32(0).done());
         format!("{name}: button {code:#x} at {x},{y} in window {id}\n")
     })
+}
+
+/// Test hook: a two-finger trackpad swipe over app window `id` at (x, y), as the Mac sends it at
+/// 120 events a second: Began, Changed with a speed ramp moving `dy` points in all (positive =
+/// content moves up, the wire's sign), Ended, then with `momentum` the Mac's glide (Began,
+/// Changed decaying 6% a frame, Ended).
+pub(crate) fn test_scroll(name: &str, id: u32, x: f64, y: f64, dy: f64, momentum: bool) -> String {
+    let tx = STATE.with(|s| {
+        let s = s.borrow();
+        let c = s.by_vm.get(name).and_then(|i| s.conns.get(i))?;
+        (c.windows.contains_key(&id) || mac_apps::has(name, id)).then(|| c.tx.clone())
+    });
+    let Some(tx) = tx else { return format!("{name}: not connected or no app window {id}\n") };
+    const BEGAN: u32 = 1;
+    const CHANGED: u32 = 4;
+    const ENDED: u32 = 8;
+    let ramp: Vec<f64> = (1..=20).map(|i| i.min(8) as f64).collect();
+    let unit = dy / ramp.iter().sum::<f64>();
+    let mut events: Vec<(f64, u32, u32)> = ramp.iter().enumerate().map(|(i, r)| (r * unit, if i == 0 { BEGAN } else { CHANGED }, 0)).collect();
+    events.push((0.0, ENDED, 0));
+    let mut glide = 0.0;
+    if momentum {
+        let mut v = 8.0 * unit;
+        let mut first = true;
+        while v.abs() > 0.5 {
+            v *= 0.94;
+            glide += v;
+            events.push((v, 0, if first { BEGAN } else { CHANGED }));
+            first = false;
+        }
+        events.push((0.0, 0, ENDED));
+    }
+    let n = events.len();
+    let _ = tx.send(Out::new(POINTER_MOVE).u32(id).f64(x).f64(y).done());
+    std::thread::spawn(move || {
+        for (d, phase, mom) in events {
+            std::thread::sleep(std::time::Duration::from_micros(8333));
+            let _ = tx.send(Out::new(SCROLL).u32(id).f64(0.0).f64(d).u32(phase).u32(mom).u32(1).done());
+        }
+    });
+    format!("{name}: scroll {dy:.0} + glide {glide:.0} points in {n} events in window {id}\n")
 }
 
 /// Test hook: a key chord in app window `id`: press the evdev codes in order, release in reverse.

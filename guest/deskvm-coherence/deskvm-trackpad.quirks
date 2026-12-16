@@ -1,0 +1,8 @@
+# deskvm-coherence's virtual touchpad carries Mac trackpad scrolling. A fast flick moves its
+# touches further per frame than libinput's touch-jump limit (20 mm per 12 ms, or 7 mm faster
+# than the frame before), and libinput would drop that motion. This model flag only turns
+# jump detection off (libinput 1.28 evdev-mt-touchpad.c, tp_init).
+[DeskVM Mac trackpad]
+MatchName=DeskVM Mac trackpad
+MatchUdevType=touchpad
+ModelLenovoX1Gen6Touchpad=1

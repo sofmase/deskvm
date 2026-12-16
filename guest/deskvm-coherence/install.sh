@@ -15,6 +15,15 @@ sudo install -D -m 644 deskvm-coherence.service /usr/lib/systemd/user/deskvm-coh
 # Every user's session starts it.
 sudo systemctl --global enable deskvm-coherence.service
 
+# Mac trackpad scrolling goes through a virtual touchpad (src/trackpad.rs). It needs
+# /dev/uinput, and libinput must not drop its fast flicks as touch jumps (read when KWin starts).
+sudo install -D -m 644 70-deskvm-uinput.rules /usr/lib/udev/rules.d/70-deskvm-uinput.rules
+sudo install -D -m 644 deskvm-trackpad.quirks /usr/share/libinput/60-deskvm-trackpad.quirks
+sudo modprobe uinput 2>/dev/null || true
+sudo udevadm control --reload 2>/dev/null || true
+sudo udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+sudo udevadm settle --timeout=10 2>/dev/null || true
+
 # The old private compositor (guest/deskvm-apps) used the same vsock port.
 if [ -e /usr/lib/systemd/user/deskvm-apps.service ] || [ -e "$HOME/.config/systemd/user/deskvm-apps.service" ]; then
     systemctl --user disable --now deskvm-apps.service 2>/dev/null || true

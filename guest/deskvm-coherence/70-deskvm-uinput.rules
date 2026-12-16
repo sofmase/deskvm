@@ -1,0 +1,5 @@
+# deskvm-coherence (DeskVM Apps mode) passes Mac trackpad scrolling to apps through a virtual
+# touchpad. Let the user of the active local session create it (as game controller drivers
+# do). This lets any of that user's programs create input devices; DeskVM's user already has
+# administrator rights in the VM.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
