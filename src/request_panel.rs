@@ -33,7 +33,12 @@ struct Parts {
 struct Ivars {
     parts: OnceCell<Parts>,
     current: RefCell<Option<String>>,
+    /// When the request on screen appeared. A click that lands right after a new request
+    /// replaced the answered one was aimed at the old one, so it is ignored.
+    shown: std::cell::Cell<Option<std::time::Instant>>,
 }
+
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(700);
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -127,9 +132,7 @@ impl Target {
                 let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(label), Some(target), Some(action), mtm) };
                 x -= 78.0;
                 b.setFrame(rect(x, 10.0, 74.0, 28.0));
-                if label == "Allow" {
-                    b.setKeyEquivalent(&ns("\r"));
-                }
+                // No Return key equivalent: a held or repeated key would allow the next request too.
                 fx.addSubview(&b);
             }
             panel.setContentView(Some(&fx));
@@ -139,6 +142,9 @@ impl Target {
 
     fn answer(&self, allow: Option<bool>) {
         let Some(id) = self.ivars().current.borrow().clone() else { return };
+        if self.ivars().shown.get().is_some_and(|t| t.elapsed() < SETTLE) {
+            return;
+        }
         match allow {
             Some(allow) => {
                 if let Err(e) = policy::decide(&id, allow) {
@@ -170,6 +176,10 @@ impl Target {
             return;
         };
         let parts = self.parts();
+        let fresh = self.ivars().current.borrow().as_deref() != Some(r.id.as_str());
+        if fresh {
+            self.ivars().shown.set(Some(std::time::Instant::now()));
+        }
         *self.ivars().current.borrow_mut() = Some(r.id.clone());
         parts.title.setStringValue(&ns(&policy::headline(r)));
         parts.detail.setStringValue(&ns(&policy::reason_line(r)));

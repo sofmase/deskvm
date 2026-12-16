@@ -103,9 +103,17 @@ impl Template {
     pub(crate) fn integrations(&self) -> Result<crate::integrations::Integrations, String> {
         let base = crate::integrations::Integrations::defaults(true);
         let mut s = match &self.integrations {
-            Some(spec) => spec.apply(base)?,
-            None => base,
+            Some(spec) => spec.apply(base.clone())?,
+            None => base.clone(),
         };
+        // A manifest only narrows the personal defaults: whoever writes one can pin it, so
+        // turning clipboard or file drag on stays the owner's call (a request, or the Library).
+        // Egress limited with an allow list is narrower than open, the default.
+        for key in ["clipboard", "file_drag", "keyboard_language", "ssh", "egress_ask"] {
+            if base.widens(key, &s.get(key))? {
+                s.set(key, &base.get(key))?;
+            }
+        }
         s.oauth.clear();
         Ok(s)
     }
@@ -214,6 +222,7 @@ impl Template {
             "disk_gib",
             "image_sha256",
             "guidance",
+            "integrations",
         ] {
             if old[k] != new[k] {
                 lines.push(format!("{k}   {} → {}", old[k], new[k]));
@@ -351,7 +360,7 @@ impl Template {
     }
     pub(crate) fn summary(&self) -> String {
         format!(
-            "{} · {} · revision {}\n{} CPUs · {} GiB RAM · {} GiB disk\nStart at {}{}{}\n\nClipboard sync, Mac folders, automatic port forwarding and agent pairing are off. Network and host administration remain available. The VM retains sign-ins and files.",
+            "{} · {} · revision {}\n{} CPUs · {} GiB RAM · {} GiB disk\nStart at {}{}{}\n\nClipboard sync, file drag, Mac folders, automatic port forwarding and agent pairing are off. Network and host administration remain available. The VM retains sign-ins and files.{}",
             self.label,
             self.id(),
             self.revision,
@@ -373,8 +382,29 @@ impl Template {
             self.guidance
                 .as_ref()
                 .map(profiles::Guidance::summary)
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            self.integrations_summary()
         )
+    }
+    /// What the manifest's `integrations` change, for the owner's review.
+    fn integrations_summary(&self) -> String {
+        let Ok(s) = self.integrations() else { return String::new() };
+        let mut lines = Vec::new();
+        if !s.keyboard_language {
+            lines.push("Keyboard language does not follow the Mac.".to_string());
+        }
+        if !s.ssh {
+            lines.push("SSH access is off.".to_string());
+        }
+        if s.egress_limited {
+            let allow = s.get("egress_allow");
+            lines.push(if allow.is_empty() { "Network: limited, nothing allowed.".to_string() } else { format!("Network: limited to {allow}.") });
+        }
+        let oauth = self.listed_oauth();
+        if !oauth.is_empty() {
+            lines.push(format!("Asks for accounts: {} (each one is a request you answer).", oauth.join(", ")));
+        }
+        if lines.is_empty() { String::new() } else { format!("\n{}", lines.join("\n")) }
     }
 }
 
@@ -614,6 +644,18 @@ pub(crate) fn cli(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_setup_only_narrows_the_personal_defaults() {
+        let mut t = Template::browser("Admin", None);
+        let wide: crate::integrations::Spec = serde_json::from_str(r#"{"clipboard":"both","file_drag":"both","egress":"limited","egress_allow":["api.example.com"],"ssh":false}"#).unwrap();
+        t.integrations = Some(wide);
+        let s = t.integrations().unwrap();
+        let base = crate::integrations::Integrations::defaults(true);
+        assert_eq!((s.get("clipboard"), s.get("file_drag")), (base.get("clipboard"), base.get("file_drag")));
+        assert!(s.egress_limited && !s.ssh && s.egress_allow.contains("api.example.com"));
+        let summary = t.summary();
+        assert!(summary.contains("SSH access is off.") && summary.contains("limited to api.example.com"), "{summary}");
+    }
     #[test]
     fn revision_does_not_import_state_or_silently_rebind() {
         let original = Template::browser("Admin", Some("old.example.org"));

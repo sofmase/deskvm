@@ -282,7 +282,9 @@ impl Integrations {
             && (!self.keyboard_language || other.keyboard_language)
             && (!self.ssh || other.ssh)
             && (self.egress_limited || !other.egress_limited)
-            && (!other.egress_limited || list_within(&self.egress_allow, &other.egress_allow))
+            // Always compared: an open VM's list matters as soon as it is limited, so adding to
+            // it while open and then limiting would widen in two "narrowing" steps.
+            && list_within(&self.egress_allow, &other.egress_allow)
             && list_within(&self.oauth, &other.oauth)
     }
 
@@ -404,9 +406,10 @@ mod tests {
         assert!(widens("egress_allow", "github.com,api.example.com") && !widens("egress_allow", ""));
         assert!(widens("oauth", "github") && !widens("oauth", ""));
         assert!(widens("egress_ask", "off"), "hiding refusals is the owner's call");
-        // An open VM's allow list does not matter.
+        // An open VM's allow list counts too: it applies the moment the VM is limited.
         let open = Integrations::defaults(false);
-        assert!(!open.widens("egress_allow", "anything.example").unwrap());
+        assert!(open.widens("egress_allow", "anything.example").unwrap());
+        assert!(!open.widens("egress", "limited").unwrap());
     }
 
     #[test]

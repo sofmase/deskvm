@@ -766,8 +766,9 @@ fn push(cfg: &Config) -> Vec<(Provider, String)> {
         return served;
     }
     // Still there? (deskvm-net restarts with the network and then has nothing.)
-    if let Some(p) = PUSHED.lock().unwrap().get(&cfg.name)
-        && p.version == version
+    // The guard must be gone before the body locks PUSHED again.
+    let same = PUSHED.lock().unwrap().get(&cfg.name).is_some_and(|p| p.version == version);
+    if same
         && let Ok(text) = net_request(cfg, "/oauth.txt", None)
         && text.lines().next() == Some(&format!("version={version}"))
     {

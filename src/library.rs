@@ -111,6 +111,13 @@ pub(crate) struct ManagerIvars {
     quiet_start: Cell<bool>,
 }
 
+thread_local! {
+    /// What the Sharing pane last showed, so a button acts on the row the owner saw even if
+    /// the lists changed since (a request answered elsewhere, a new refusal).
+    static SHOWN_GRANTS: std::cell::RefCell<Vec<(String, String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SHOWN_REFUSED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -608,8 +615,11 @@ define_class!(
         fn revoke_grant(&self, sender: Option<&AnyObject>) {
             let Some(cfg) = self.sel_cfg() else { return };
             let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
-            if let Some(g) = crate::integrations::load_grants(&cfg.dir).get(b.tag() as usize)
-                && let Err(e) = crate::policy::revoke(&cfg.name, &g.key, &g.value)
+            // The row the owner saw, not whatever sits at that index now.
+            let shown = SHOWN_GRANTS.with(|s| s.borrow().get(b.tag() as usize).cloned());
+            if let Some((vm, key, value)) = shown
+                && vm == cfg.name
+                && let Err(e) = crate::policy::revoke(&cfg.name, &key, &value)
             {
                 self.alert("Could not revoke", &e);
             }
@@ -620,13 +630,16 @@ define_class!(
         fn allow_refused(&self, sender: Option<&AnyObject>) {
             let Some(cfg) = self.sel_cfg() else { return };
             let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
-            let Some(f) = crate::policy::refused(&cfg.name).get(b.tag() as usize).cloned() else { return };
-            let pending = crate::policy::pending().into_iter().find(|r| r.vm == cfg.name && r.key == "egress_allow" && r.value == f.target);
+            let Some((vm, target)) = SHOWN_REFUSED.with(|s| s.borrow().get(b.tag() as usize).cloned()) else { return };
+            if vm != cfg.name || !crate::policy::requestable_target(&target) {
+                return;
+            }
+            let pending = crate::policy::pending().into_iter().find(|r| r.vm == cfg.name && r.key == "egress_allow" && r.value == target);
             let result = match pending {
                 Some(r) => crate::policy::decide(&r.id, true).map(|_| ()),
                 None => {
                     let mut list = cfg.integrations.egress_allow.clone();
-                    list.insert(f.target.clone());
+                    list.insert(target.clone());
                     crate::policy::owner_set(&cfg.name, "egress_allow", &list.into_iter().collect::<Vec<_>>().join(","))
                 }
             };
@@ -2745,7 +2758,7 @@ impl Manager {
         }
         for (tag, title, text, on) in [
             (2, "Keyboard", "Follow the Mac's input language", eff.keyboard_language),
-            (3, "SSH", "Allow deskvm ssh, Terminal and agent commands", eff.ssh),
+            (3, "SSH", "Allow deskvm ssh, Terminal and deskvm app commands", eff.ssh),
         ] {
             f.key(title);
             let b = unsafe { NSButton::checkboxWithTitle_target_action(&ns(text), Some(self), Some(sel!(integrationChanged:)), f.mtm) };
@@ -2791,9 +2804,11 @@ impl Manager {
         f.note(if personal {
             "This workspace takes these settings from its setup (Details → Edit setup…). Requests you allow are listed below."
         } else {
-            "Agents ask for more with a reason; you answer in a Mac notification. Changes reach a running VM right away."
+            "Agents ask for more with a reason; DeskVM shows you each request to allow or deny. Changes reach a running VM right away."
         });
         let grants = crate::integrations::load_grants(&cfg.dir);
+        SHOWN_GRANTS.with(|s| *s.borrow_mut() = grants.iter().map(|g| (cfg.name.clone(), g.key.clone(), g.value.clone())).collect());
+        SHOWN_REFUSED.with(|s| s.borrow_mut().clear());
         if !grants.is_empty() {
             f.section("Allowed on request");
             for (i, g) in grants.iter().enumerate() {
@@ -2811,16 +2826,24 @@ impl Manager {
         let refused = crate::policy::refused(&cfg.name);
         if eff.egress_limited && !refused.is_empty() {
             f.section("Refused destinations");
-            for (i, r) in refused.iter().enumerate().rev().take(12) {
+            for r in refused.iter().rev().take(12) {
                 let what = if r.proto == "dns" { format!("{}  ·  lookup ×{}", r.target, r.count) } else { format!("{}  ·  {} {} ×{}", r.target, r.proto, r.port, r.count) };
                 let t = label(&what, 12.0, false, false, f.mtm);
                 t.setFrame(rect(Form::X, f.y + 2.0, f.width - 2.0 * Form::X - 100.0, 16.0));
                 f.view.addSubview(&t);
-                let b = make_button("Allow", sel!(allowRefused:), self, f.mtm);
-                b.setTag(i as isize);
-                b.setFrame(rect(f.width - Form::X - 90.0, f.y - 4.0, 90.0, 26.0));
-                b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-                f.view.addSubview(&b);
+                // Only a plain host name or one address gets a button: the guest picks the names.
+                if crate::policy::requestable_target(&r.target) {
+                    let i = SHOWN_REFUSED.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.push((cfg.name.clone(), r.target.clone()));
+                        s.len() - 1
+                    });
+                    let b = make_button("Allow", sel!(allowRefused:), self, f.mtm);
+                    b.setTag(i as isize);
+                    b.setFrame(rect(f.width - Form::X - 90.0, f.y - 4.0, 90.0, 26.0));
+                    b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                    f.view.addSubview(&b);
+                }
                 f.y += 30.0;
             }
         }
@@ -4120,6 +4143,11 @@ impl Manager {
                 Ok(_) => "start the VM first\n".into(),
                 Err(e) => format!("{e}\n"),
             },
+            // A caller on the socket runs any command it names, so this is a command route like
+            // `deskvm ssh`. DeskVM's own launches (Library, Dock, vault) call apps::launch directly.
+            "app" if Config::load(&name).is_ok_and(|c| !crate::integrations::effective(&c).ssh) => {
+                format!("SSH access to {name} is off in its settings, so commands from outside DeskVM are refused. Ask the owner: deskvm policy {name} request ssh on --reason \"…\"\n")
+            }
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
             "apps" => apps::list(&name),
             "menu" => apps::dump_menu(self.mtm()),

@@ -2510,7 +2510,7 @@ fn policy_cli(args: &[String]) -> i32 {
                 }
             },
         },
-        [vm, "set", key, value] if valid_name(vm) => {
+        [vm, "set", key, value] if valid_name(vm) && integrations::KEYS.contains(key) && !value.contains(char::is_whitespace) => {
             let r = ask(&format!("policy-set {vm} {key} {value}")).unwrap_or_else(|| match policy::narrow(vm, key, value) {
                 Ok(()) => "ok\n".into(),
                 Err(e) => format!("error: {e}\n"),
@@ -2523,7 +2523,7 @@ fn policy_cli(args: &[String]) -> i32 {
                 0
             }
         }
-        [vm, "request", key, value, rest @ ..] if valid_name(vm) && !value.contains(char::is_whitespace) => {
+        [vm, "request", key, value, rest @ ..] if valid_name(vm) && integrations::KEYS.contains(key) && !value.contains(char::is_whitespace) => {
             let (mut reason, mut wait, mut requester) = (None, 0u64, "cli");
             let mut it = rest.iter();
             while let Some(a) = it.next() {

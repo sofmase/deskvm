@@ -13,7 +13,7 @@ A VM touches the Mac in a few places: the clipboard, dragged files, the keyboard
 | `clipboard` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side of the guest connection: text is not sent, or guest text is not applied |
 | `file_drag` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side: windows do not accept a drop, and guest drags do not leave the window |
 | `keyboard_language` | `on`, `off` | `on` | `on` | Mac side: the input source is not sent |
-| `ssh` | `on`, `off` | `on` | `on` | `deskvm ssh`, Terminal and agent command routes refuse. DeskVM's own management channel stays, because installs, stats and Apps mode setup use it. A same-user process that reads the VM's key file can still connect. This setting is not isolation from local software |
+| `ssh` | `on`, `off` | `on` | `on` | `deskvm ssh`, Terminal and `deskvm app` (the API's `app` command) refuse. Agent workspaces are not covered: their commands go through the workspace lease and its reviewed access rules. DeskVM's own management channel stays, because installs, stats and Apps mode setup use it. A same-user process that reads the VM's key file can still connect. This setting is not isolation from local software |
 | `egress` | `open`, `limited` | `open` | `open` | `deskvm-net`, the VM's network stack, for every guest connection and DNS name |
 | `egress_allow` | names (`github.com`), wildcards (`*.github.com`), addresses and networks, `host.deskvm.internal` for the Mac | empty | empty | as above |
 | `egress_ask` | `on`, `off` | `on` | `on` | Notify the owner of new refused destinations |

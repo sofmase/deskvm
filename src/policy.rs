@@ -17,6 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const EXPIRY_SECS: u64 = 3600;
 /// The longest reason shown to the owner.
 pub(crate) const MAX_REASON: usize = 500;
+/// Pending requests a VM files on its own (refused destinations), and in all.
+const MAX_VM_PENDING: usize = 5;
+const MAX_PENDING: usize = 100;
 /// Requests kept in memory, answered ones included.
 const KEEP: usize = 200;
 
@@ -40,7 +43,7 @@ static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 /// Refused destinations per VM, newest last, as deskvm-net reported them.
 static REFUSED: Mutex<BTreeMap<String, Vec<Refusal>>> = Mutex::new(BTreeMap::new());
 /// VMs whose refusals are being followed.
-static WATCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static WATCHING: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
@@ -182,15 +185,30 @@ pub(crate) fn request(vm: &str, key: &str, value: &str, requester: &str, reason:
         return Ok(r.clone());
     }
     let r = Request { id: new_id(), vm: vm.into(), key: key.into(), value, reason, requester: requester.into(), created: t, state: "pending".into(), decided: 0 };
-    all.push(r.clone());
-    if all.len() > KEEP {
-        let drop_n = all.len() - KEEP;
-        all.drain(..drop_n);
-    }
+    admit(&mut all, r.clone())?;
     drop(all);
     log(&cfg, &r);
     announce(&r);
     Ok(r)
+}
+
+/// Add a new pending request within the limits. A guest that keeps hitting new names must not
+/// bury the owner: past a few of its own, refusals are only listed (Refused destinations).
+/// Old answered requests make room; nothing pending is ever dropped.
+fn admit(all: &mut Vec<Request>, r: Request) -> Result<(), String> {
+    let pending = |vm_only: bool| all.iter().filter(|x| x.state == "pending" && (!vm_only || x.vm == r.vm && x.requester == "vm")).count();
+    if r.requester == "vm" && pending(true) >= MAX_VM_PENDING {
+        return Err(format!("{} already has {MAX_VM_PENDING} refused destinations waiting for the owner.", r.vm));
+    }
+    if pending(false) >= MAX_PENDING {
+        return Err("Too many requests are waiting for the owner. Try again after they are answered.".into());
+    }
+    all.push(r);
+    while all.len() > KEEP {
+        let Some(i) = all.iter().position(|x| x.state != "pending") else { break };
+        all.remove(i);
+    }
+    Ok(())
 }
 
 fn expire_locked(all: &mut [Request], t: u64) {
@@ -240,18 +258,22 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
         }
         grants.push(Grant { key: r.key.clone(), value: r.value.clone(), when: t, request: r.id.clone() });
         integrations::save_grants(&cfg.dir, &grants)?;
-        if r.key.starts_with("egress") {
-            integrations::apply_egress(&cfg)?;
-        }
-        if r.key == "oauth" {
-            crate::oauth::changed_vm(&r.vm);
-        }
     }
     r.state = if allow { "allowed" } else { "denied" }.into();
     r.decided = t;
     let r = r.clone();
     drop(all);
     log(&cfg, &r);
+    // The grant is saved, so the answer stands even if a running VM cannot take it now: it
+    // applies when the VM's network next starts.
+    if allow && r.key.starts_with("egress")
+        && let Err(e) = integrations::apply_egress(&cfg)
+    {
+        crate::vm_log(&cfg, &format!("allowed {} {} but the running network did not take it yet: {e}", r.key, r.value));
+    }
+    if allow && r.key == "oauth" {
+        crate::oauth::changed_vm(&r.vm);
+    }
     crate::notify::remove(&r.id);
     crate::request_panel::refresh_soon();
     if allow && r.key == "egress_allow" {
@@ -313,6 +335,16 @@ pub(crate) fn owner_set(vm: &str, key: &str, value: &str) -> Result<(), String> 
         return Err("Limited egress needs the VM's network in user mode.".into());
     }
     cfg.integrations.set(key, value)?;
+    // The owner's choice for a single-valued setting is the answer: an earlier grant for it
+    // would otherwise keep overriding it. Grants on lists stay, listed with their Revoke.
+    if !matches!(key, "egress_allow" | "oauth") {
+        let mut grants = integrations::load_grants(&cfg.dir);
+        let before = grants.len();
+        grants.retain(|g| g.key != key);
+        if grants.len() != before {
+            integrations::save_grants(&cfg.dir, &grants)?;
+        }
+    }
     cfg.save().map_err(|e| e.to_string())?;
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
@@ -352,25 +384,41 @@ fn parse_refusals(text: &str) -> (u64, Vec<Refusal>) {
 
 /// Follow a running VM's refused destinations until its network helper goes away.
 pub(crate) fn watch_refusals(vm: &str) {
-    if !WATCHING.lock().unwrap().insert(vm.to_string()) {
-        return;
-    }
+    // A new call (the VM's network helper restarted) replaces the running watcher.
+    let generation = {
+        let mut w = WATCHING.lock().unwrap();
+        let g = w.get(vm).map_or(1, |g| g + 1);
+        w.insert(vm.to_string(), g);
+        g
+    };
     let vm = vm.to_string();
     std::thread::spawn(move || {
+        let current = || WATCHING.lock().unwrap().get(&vm) == Some(&generation);
         let mut seq = 0u64;
         let mut failures = 0;
-        while failures < 5 {
+        while failures < 30 && current() {
             let Ok(cfg) = Config::load(&vm) else { break };
             match crate::ops::net_call(&cfg, &format!("/egress.txt?after={seq}&wait=25"), None, 35) {
                 Ok(text) if text.starts_with("mode=") => {
                     failures = 0;
                     let (latest, blocks) = parse_refusals(&text);
-                    seq = latest.max(seq);
+                    if latest < seq {
+                        // A new deskvm-net counts from 0 again.
+                        seq = 0;
+                        continue;
+                    }
+                    seq = latest;
                     if blocks.is_empty() {
                         continue;
                     }
                     let ask = integrations::effective(&cfg).egress_ask;
                     for b in blocks {
+                        // The guest chooses the names it looks up: only a plain host name or a
+                        // single address can become a request or an Allow button, never a
+                        // wildcard or a network.
+                        if !requestable(&b.kind, &b.target) {
+                            continue;
+                        }
                         let target = b.target.clone();
                         let reason = match (b.kind.as_str(), b.name.is_empty()) {
                             ("address", false) => format!("{vm} tried to connect to {} ({}, {} port {}); the policy no longer allows that name.", b.target, b.name, b.proto, b.port),
@@ -398,8 +446,28 @@ pub(crate) fn watch_refusals(vm: &str) {
                 }
             }
         }
-        WATCHING.lock().unwrap().remove(&vm);
+        let mut w = WATCHING.lock().unwrap();
+        if w.get(&vm) == Some(&generation) {
+            w.remove(&vm);
+        }
     });
+}
+
+/// Either kind of [`requestable`] target.
+pub(crate) fn requestable_target(target: &str) -> bool {
+    requestable("address", target) || requestable("name", target)
+}
+
+/// A refused destination that may be offered for approval: one address, or a host name of
+/// letters, digits and hyphens with at least one dot.
+fn requestable(kind: &str, target: &str) -> bool {
+    if kind == "address" {
+        return target.parse::<std::net::IpAddr>().is_ok();
+    }
+    target.len() <= 253
+        && target.contains('.')
+        && target.parse::<std::net::IpAddr>().is_err()
+        && target.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
 }
 
 /// The settings as text, for `deskvm policy NAME` and agents.
@@ -539,8 +607,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_plain_names_and_single_addresses_are_requestable() {
+        assert!(requestable("name", "api.github.com") && requestable("address", "140.82.112.6") && requestable("address", "2606:4700::1"));
+        for bad in ["*.com", "0.0.0.0/0", "com", "a..b", "-x.com", "x.com/8", "Example.com", "a b.com", "10.0.0.1"] {
+            assert!(!requestable("name", bad), "{bad}");
+        }
+        assert!(!requestable("address", "10.0.0.0/8"));
+    }
+
+    #[test]
     fn socket_requests_cannot_claim_to_be_the_vm() {
         assert!(command("policy-request", "debian egress_allow example.com vm The VM needs it").starts_with("error: the requester"));
+    }
+
+    #[test]
+    fn vm_requests_are_capped_and_pending_ones_are_never_dropped() {
+        let req = |id: usize, vm: &str, who: &str, state: &str| Request { id: id.to_string(), vm: vm.into(), key: "egress_allow".into(), value: format!("h{id}.example"), reason: "r".into(), requester: who.into(), created: 1, state: state.into(), decided: 0 };
+        let mut all = Vec::new();
+        for i in 0..MAX_VM_PENDING {
+            admit(&mut all, req(i, "a", "vm", "pending")).unwrap();
+        }
+        assert!(admit(&mut all, req(99, "a", "vm", "pending")).is_err());
+        // Another VM and an agent still get through.
+        admit(&mut all, req(100, "b", "vm", "pending")).unwrap();
+        admit(&mut all, req(101, "a", "agent", "pending")).unwrap();
+        // Answered requests make room; pending ones stay.
+        let mut all: Vec<Request> = (0..KEEP).map(|i| req(i, "c", "agent", if i < 10 { "pending" } else { "denied" })).collect();
+        admit(&mut all, req(1000, "c", "agent", "pending")).unwrap();
+        assert_eq!(all.len(), KEEP);
+        assert_eq!(all.iter().filter(|r| r.state == "pending").count(), 11);
+        let mut all: Vec<Request> = (0..MAX_PENDING).map(|i| req(i, &format!("v{i}"), "agent", "pending")).collect();
+        assert!(admit(&mut all, req(5000, "z", "agent", "pending")).is_err());
     }
 
     #[test]
