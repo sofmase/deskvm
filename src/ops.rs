@@ -1154,6 +1154,9 @@ pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
     take_snapshot(cfg, &format!("Before restoring, {}", when(now_secs())))?;
     // Saved memory belongs to the disk being replaced.
     let _ = std::fs::remove_file(crate::suspend_file(cfg));
+    let conf = cfg.dir.join("vm.conf");
+    let kept = cfg.dir.join("vm.conf.before-restore");
+    std::fs::copy(&conf, &kept).map_err(|e| e.to_string())?;
     for f in SNAPSHOT_FILES {
         let tmp = cfg.dir.join(format!("{f}.restore"));
         let _ = std::fs::remove_file(&tmp);
@@ -1169,7 +1172,13 @@ pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
         }
         std::fs::rename(&tmp, cfg.dir.join(f)).map_err(|e| e.to_string())?;
     }
-    Config::load(&cfg.name).map(|_| ())
+    // A snapshot whose settings no longer load leaves the VM with its current settings file.
+    if let Err(e) = Config::load(&cfg.name) {
+        std::fs::rename(&kept, &conf).map_err(|e| e.to_string())?;
+        return Err(format!("restored the disk, but kept the VM's current settings: the snapshot's do not load ({e})"));
+    }
+    let _ = std::fs::remove_file(&kept);
+    Ok(())
 }
 
 /// A snapshot's vm.conf with the current file's lines for the settings that belong to the VM

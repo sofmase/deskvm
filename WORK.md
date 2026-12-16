@@ -6,7 +6,7 @@ Source snapshot · 2026-12-16 · dev.54 build · [previous release](https://gith
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| REL-17 | Active | Release | Publish dev.54 | Verify tag, application and plugin downloads. | After the fifth review's fixes are checked. |
+| REL-17 | Active | Release | Publish dev.54 | Verify tag, application and plugin downloads. | After the sixth review's fixes are checked. |
 | REL-16 | Released | Release | Publish dev.53 | Verify tag, application and plugin downloads. | dev.53 · e5845b7 · Four downloads verified by the publisher. |
 | UX-15 | Released | Mac | Trackpad scrolling at Mac speed in every app engine | A swipe scrolls as far in Chrome and Firefox as on the Mac; other apps unchanged. | dev.53 · e5845b7 · guest/deskvm-coherence/src/trackpad.rs engine_gain · docs/SEAMLESS-APPS.md · 6 helper tests · owner's Debian VM through the host: a 577-point flick scrolls 576 px in Chrome 159 and Firefox ESR 153 (before about 7,000 and 2,309), a 300-point swipe 300 px in Firefox (before 1,200); after review fixes a 382-point flick 381 and 382 px. Xwayland windows keep gain 1. Not checked: real fingers, Electron and Flatpak apps. |
 | REL-15 | Released | Release | Publish dev.52 | Verify tag, application and plugin downloads. | dev.52 · 511694f · Four downloads verified by the publisher. |

@@ -329,16 +329,14 @@ tmp= before=
 trap 'rm -f "$ours" ${{tmp:+"$tmp"}} ${{before:+"$before"}}' EXIT
 cat > "$ours" <<'DESKVM_KXKBRC' || exit 1
 {text}DESKVM_KXKBRC
-put() {{
-  tmp=$(mktemp "$dir/.deskvm-kxkbrc-new.XXXXXX") && cp "$1" "$tmp" || return 1
-  if [ -e "$target" ]; then chmod --reference="$target" "$tmp"; else chmod 600 "$tmp"; fi
-  mv -f "$tmp" "$target" && tmp=
-}}
 changed=0
 if ! cmp -s "$target" "$ours"; then
   if [ -e "$target" ]; then before=$(mktemp "$dir/.deskvm-kxkbrc-before.XXXXXX") && cp -p "$target" "$before" || exit 1; fi
+  tmp=$(mktemp "$dir/.deskvm-kxkbrc-new.XXXXXX") && cp "$ours" "$tmp" || exit 1
+  if [ -e "$target" ]; then chmod --reference="$target" "$tmp"; else chmod 600 "$tmp"; fi
+  # Last look, right before the rename: the file must still be the one DeskVM read.
   [ "$(cat "$target" 2>/dev/null | sha256sum | cut -c1-64)" = "{sum}" ] || {{ echo "kxkbrc changed while DeskVM was reading it" >&2; exit 1; }}
-  put "$ours" || exit 1
+  mv -f "$tmp" "$target" && tmp= || exit 1
   changed=1
 fi
 if [ {count} -lt 2 ]; then
@@ -356,7 +354,12 @@ if [ $changed = 1 ] || ! loaded; then
   until loaded; do
     if [ $SECONDS -ge $end ]; then
       if [ $changed = 1 ] && cmp -s "$target" "$ours"; then
-        if [ -n "$before" ]; then mv -f "$before" "$target" && before=; else rm -f "$target"; fi
+        if [ -z "$before" ]; then
+          rm -f "$target"
+        elif ! mv -f "$before" "$target"; then
+          echo "could not put kxkbrc back; the previous one is kept as $before" >&2
+        fi
+        before=
         busctl --user emit /Layouts org.kde.keyboard reloadConfig
       fi
       echo "KWin did not load the new layout list" >&2
