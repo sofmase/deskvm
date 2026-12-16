@@ -34,7 +34,6 @@ pub(in crate::sandbox::sessions) struct Runtime {
     pub manifest: Option<String>,
     pub consumed: bool,
     pub attempt: Option<String>,
-    pub request: String,
 }
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
@@ -216,9 +215,9 @@ impl Journal {
     }
 
     pub(in crate::sandbox::sessions) fn runtime(&self, id: &str) -> Result<Option<Runtime>> {
-        let row=self.0.query_row("SELECT generation,epoch,binding,manifest,consumed,attempt,request FROM workspace_runtime WHERE session=?",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,String>(6)?))).optional().msg()?;
+        let row=self.0.query_row("SELECT generation,epoch,binding,manifest,consumed,attempt FROM workspace_runtime WHERE session=?",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?))).optional().msg()?;
         row.map(
-            |(generation, epoch, binding, manifest, consumed, attempt, request)| {
+            |(generation, epoch, binding, manifest, consumed, attempt)| {
                 Ok(Runtime {
                     generation,
                     epoch,
@@ -226,7 +225,6 @@ impl Journal {
                     manifest,
                     consumed,
                     attempt,
-                    request,
                 })
             },
         )
