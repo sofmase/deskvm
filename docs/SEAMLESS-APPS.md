@@ -202,8 +202,14 @@ finger-source `wl_pointer` scrolling in pixels with `axis_stop`, the same as a L
   after 1.5 mm and starts posting from the frame after a touch first moves, so the first Mac
   delta already scrolls (measured with `libinput debug-events`: 47 of 47 points posted).
 - libinput posts 10.516 units per millimetre on the adaptive profile at any speed. The helper
-  sets that profile, scroll factor 1, no natural scrolling and no tapping over KWin's D-Bus, and
-  moves the fingers by the point deltas ÷ 10.516.
+  sets that profile, no natural scrolling and no tapping over KWin's D-Bus, and moves the
+  fingers by the point deltas ÷ 10.516.
+- Scroll speed is KDE's own setting for the device (System Settings → Touchpad → DeskVM Mac
+  trackpad → Scrolling speed). At its default of 1 the values are pixel-exact, one surface pixel
+  per Mac point; apps then scale them as on any Linux laptop. Measured in the owner's Debian VM
+  (scale 2): Firefox ESR 153 scrolls 4 CSS pixels per Mac point and Chrome 159 scrolls 12.
+  Chromium multiplies every Wayland axis value by 12 unless its `WaylandUnscaledTouchpadScrolling`
+  feature is on (default off; factor 2.5).
 - The Mac's momentum events keep the fingers moving, so a flick glides along the Mac's curve.
 - The fingers lift 100 ms after the gesture or glide ends (any new touch or motion first cancels
   the lift), so apps see a stop with no speed left and add no fling of their own.

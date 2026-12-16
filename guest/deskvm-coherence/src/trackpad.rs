@@ -143,9 +143,10 @@ fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, verbose: bool) {
     }
 }
 
-/// Have KWin treat the device the same everywhere: the adaptive profile (its scroll scale is
-/// fixed), scroll factor 1, no natural scrolling (the Mac already applied the user's direction),
-/// and no tapping, typing or external-mouse suppression. KWin adds the device a moment after
+/// Have KWin treat the device the same everywhere: the adaptive profile (its scroll scale
+/// is fixed), no natural scrolling (the Mac already applied the user's direction), and no
+/// tapping, typing or external-mouse suppression. The scroll speed stays KDE's own setting
+/// for this device (System Settings → Touchpad): 1, pixel-exact, unless the user changes it. KWin adds the device a moment after
 /// it appears, so this waits for it. True once KWin has it enabled.
 fn configure(node: &str, verbose: bool) -> bool {
     let path = format!("/org/kde/KWin/InputDevice/{node}");
@@ -182,7 +183,6 @@ fn configure(node: &str, verbose: bool) -> bool {
     };
     set("enabled", true.into());
     set("pointerAccelerationProfileAdaptive", true.into());
-    set("scrollFactor", 1.0f64.into());
     set("naturalScroll", false.into());
     set("scrollTwoFinger", true.into());
     set("tapToClick", false.into());
