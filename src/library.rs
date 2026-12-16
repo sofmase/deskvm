@@ -2872,6 +2872,10 @@ impl Manager {
             return;
         }
         let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+        if let Err(e) = crate::machine_tools::outside_deskvm(&path) {
+            self.alert("This folder can't be shared", &e);
+            return;
+        }
         let name = Self::share_name_for(&cfg, &path);
         self.edit_shares(|shares| shares.push(Share { name, path, read_only: false }));
     }
@@ -4302,6 +4306,9 @@ impl Manager {
                 if !path.is_dir() {
                     return format!("error: {} is not a folder\n", path.display());
                 }
+                if let Err(e) = crate::machine_tools::outside_deskvm(&path) {
+                    return format!("error: {e}\n");
+                }
                 let Ok(cfg) = Config::load(&name) else { return format!("error: no VM named {name}\n") };
                 let share = Self::share_name_for(&cfg, &path);
                 let s2 = share.clone();
@@ -4503,6 +4510,7 @@ impl Manager {
                 }
                 out
             }
+            "popup" | "type" if !crate::ui_test_hooks() => "UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\n".into(),
             "popup" => {
                 // Test hook: choose item N of a pane popup and send its action, like a click.
                 let key = name.clone();

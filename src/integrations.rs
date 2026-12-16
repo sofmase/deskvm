@@ -497,8 +497,12 @@ pub(crate) fn write_egress(cfg: &crate::Config) -> Result<(), String> {
 }
 
 /// Write the policy file and have the VM's running deskvm-net reread it. A VM that is not
-/// running reads it when it starts.
+/// running reads it when it starts. One writer at a time, each from the settings as saved
+/// now, so a reload queued earlier cannot put back an older policy.
 pub(crate) fn apply_egress(cfg: &crate::Config) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = &crate::Config::load(&cfg.name)?;
     write_egress(cfg)?;
     match crate::ops::net_call(cfg, "/egress/reload", Some(""), 5) {
         Ok(out) if out.trim() == "ok" => Ok(()),

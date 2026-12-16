@@ -1680,6 +1680,30 @@ impl VmWindow {
         Ok(this)
     }
 
+    /// Desktop mode's clipboard is the SPICE agent's: give the running VM's agent port a new
+    /// attachment when the setting no longer matches (VZ lets a running console port take one).
+    pub(crate) fn update_spice_clipboard(&self) {
+        let cfg = &self.ivars().cfg;
+        let (Some(vm), Ok(now)) = (self.ivars().vm.get(), Config::load(&cfg.name)) else { return };
+        if now.personal.is_some() {
+            return;
+        }
+        let on = integrations::effective(&now).clipboard == integrations::Flow::Both;
+        let devices = unsafe { vm.consoleDevices() };
+        for i in 0..devices.count() {
+            let Ok(device) = devices.objectAtIndex(i).downcast::<VZVirtioConsoleDevice>() else { continue };
+            let ports = unsafe { device.ports() };
+            let Some(port) = (unsafe { ports.objectAtIndexedSubscript(0) }) else { continue };
+            let Some(Ok(current)) = unsafe { port.attachment() }.map(|a| a.downcast::<VZSpiceAgentPortAttachment>()) else { continue };
+            if unsafe { current.sharesClipboard() } != on {
+                let spice = unsafe { VZSpiceAgentPortAttachment::new() };
+                unsafe { spice.setSharesClipboard(on) };
+                unsafe { port.setAttachment(Some(&spice)) };
+                vm_log(cfg, &format!("Desktop mode clipboard {}", if on { "shared" } else { "not shared" }));
+            }
+        }
+    }
+
     fn vm(&self) -> &VZVirtualMachine {
         self.ivars().vm.get().unwrap()
     }
@@ -2344,6 +2368,19 @@ fn check_limits(cpus: usize, mem: u64, disk: u64) -> Result<(), String> {
 
 thread_local! {
     static MANAGER: OnceCell<Retained<Manager>> = const { OnceCell::new() };
+}
+
+/// A VM's clipboard setting changed: apply it to the running VM's Desktop mode agent.
+pub(crate) fn clipboard_setting_changed(vm: &str) {
+    let vm = vm.to_string();
+    DispatchQueue::main().exec_async(move || {
+        MANAGER.with(|m| {
+            let w = m.get().and_then(|m| m.ivars().running.borrow().get(&vm).cloned());
+            if let Some(w) = w {
+                w.update_spice_clipboard();
+            }
+        })
+    });
 }
 
 fn serve_control_socket() {

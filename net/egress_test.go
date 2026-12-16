@@ -205,7 +205,7 @@ func TestEgressMacAndSharedAddresses(t *testing.T) {
 	}
 	write("mode limited\nallow *.internal\nallow 192.168.0.0/16\nallow a.example\nallow b.example\n")
 	p := newEgressPolicy(path)
-	p.macAddrs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.168.1.5")} }
+	p.macAddrs = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("192.168.1.5")}, nil }
 	if err := p.load(); err != nil {
 		t.Fatal(err)
 	}
@@ -247,5 +247,64 @@ func TestEgressEntriesMatchDeskVM(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("%q: parse error %v, want ok=%v", entry, err, ok)
 		}
+	}
+}
+
+func TestEgressMacCheckFailsClosedAndMappedNetworks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "egress")
+	if err := os.WriteFile(path, []byte("mode limited\nallow 10.0.0.0/8\nallow ::ffff:192.0.2.0/120\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := newEgressPolicy(path)
+	macs := []netip.Addr{}
+	var macErr error
+	p.macAddrs = func() ([]netip.Addr, error) { return macs, macErr }
+	if err := p.load(); err != nil {
+		t.Fatal(err)
+	}
+	// An IPv4-mapped network allows the IPv4 addresses it maps.
+	if !p.Addr(netip.MustParseAddr("192.0.2.7"), 443, "tcp") || p.Addr(netip.MustParseAddr("192.0.3.7"), 443, "tcp") {
+		t.Fatal("::ffff:192.0.2.0/120 must allow 192.0.2.0/24 and nothing else")
+	}
+	if !p.Addr(netip.MustParseAddr("10.1.2.3"), 443, "tcp") {
+		t.Fatal("an allowed network")
+	}
+	// The Mac joins a network inside an allowed one: its new address is the Mac at once.
+	macs = []netip.Addr{netip.MustParseAddr("10.1.2.3")}
+	if p.Addr(netip.MustParseAddr("10.1.2.3"), 443, "tcp") {
+		t.Fatal("the Mac's new address needs host.deskvm.internal")
+	}
+	// Unreadable Mac addresses: nothing is reachable without the Mac's entry.
+	macs, macErr = nil, os.ErrPermission
+	if p.Addr(netip.MustParseAddr("10.9.9.9"), 443, "tcp") {
+		t.Fatal("the Mac check must fail closed")
+	}
+}
+
+func TestEgressRepeatedRefusalReachesTheApp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "egress")
+	if err := os.WriteFile(path, []byte("mode limited\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := newEgressPolicy(path)
+	p.macAddrs = func() ([]netip.Addr, error) { return nil, nil }
+	now := time.Unix(1000, 0)
+	p.now = func() time.Time { return now }
+	if err := p.load(); err != nil {
+		t.Fatal(err)
+	}
+	p.Name("blocked.example.")
+	_, seq, _ := p.Since(0, 0)
+	p.Name("blocked.example.") // within a second: counted, not raised again
+	if got, _, _ := p.Since(seq, 0); len(got) != 0 {
+		t.Fatalf("a repeat within a second is raised: %+v", got)
+	}
+	now = now.Add(2 * time.Second)
+	p.Name("blocked.example.")
+	got, _, _ := p.Since(seq, 0)
+	if len(got) != 1 || got[0].Count != 3 {
+		t.Fatalf("a later repeat must reach the app with its count: %+v", got)
 	}
 }

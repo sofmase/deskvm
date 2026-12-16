@@ -149,12 +149,23 @@ pub(crate) fn api(args: &[String]) -> Result<Value, String> {
 /// A VM never gets DeskVM's own folder through an agent: in it are every VM's settings, grants
 /// and keys, and the owner's provider settings.
 fn check_share(args: &[String]) -> Result<(), String> {
-    let root = std::fs::canonicalize(vms_root()).unwrap_or_else(|_| vms_root());
     for a in args.iter().skip(2).filter(|a| *a != "--ro") {
-        let path = std::fs::canonicalize(a).map_err(|_| format!("{a} is not a folder"))?;
-        if path.starts_with(&root) || root.starts_with(&path) {
-            return Err(format!("{} holds DeskVM's own files ({}); share a folder outside it.", path.display(), root.display()));
-        }
+        outside_deskvm(std::path::Path::new(a))?;
+    }
+    Ok(())
+}
+
+/// A folder shared with a VM must not hold DeskVM's own folder or sit inside it, from any
+/// entry point (the API, the CLI, the Library).
+pub(crate) fn outside_deskvm(folder: &std::path::Path) -> Result<(), String> {
+    outside(&vms_root(), folder)
+}
+
+fn outside(root: &std::path::Path, folder: &std::path::Path) -> Result<(), String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(folder).map_err(|_| format!("{} is not a folder", folder.display()))?;
+    if path.starts_with(&root) || root.starts_with(&path) {
+        return Err(format!("{} holds DeskVM's own files ({}); share a folder outside it.", path.display(), root.display()));
     }
     Ok(())
 }
@@ -211,6 +222,21 @@ fn valid_api(args: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deskvm_folder_and_its_parents_are_never_shared() {
+        let base = std::env::temp_dir().join(format!("deskvm-share-{}", std::process::id()));
+        let root = base.join("home/vms");
+        let other = base.join("work");
+        std::fs::create_dir_all(root.join("debian")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(super::outside(&root, &root).is_err());
+        assert!(super::outside(&root, &root.join("debian")).is_err());
+        assert!(super::outside(&root, &base.join("home")).is_err());
+        assert!(super::outside(&root, &other).is_ok());
+        assert!(super::outside(&root, &base.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     use super::*;
     #[test]
     fn published_api_examples_are_routable() {

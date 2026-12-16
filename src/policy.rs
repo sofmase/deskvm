@@ -285,6 +285,12 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
     if allow && r.key == "oauth" {
         crate::oauth::changed_vm(&r.vm);
     }
+    if allow && r.key == "clipboard" {
+        crate::clipboard_setting_changed(&r.vm);
+    }
+    if !allow && r.key == "egress_allow" {
+        DENIED.lock().unwrap().entry(r.vm.clone()).or_default().push((r.value.clone(), r.decided));
+    }
     crate::notify::remove(&r.id);
     crate::request_panel::refresh_soon();
     if allow && r.key == "egress_allow" {
@@ -308,6 +314,9 @@ pub(crate) fn revoke(vm: &str, key: &str, value: &str) -> Result<(), String> {
     }
     if key == "oauth" {
         crate::oauth::changed_vm(vm);
+    }
+    if key == "clipboard" {
+        crate::clipboard_setting_changed(vm);
     }
     Ok(())
 }
@@ -335,6 +344,9 @@ pub(crate) fn narrow(vm: &str, key: &str, value: &str) -> Result<(), String> {
     }
     if key == "oauth" {
         crate::oauth::changed_vm(vm);
+    }
+    if key == "clipboard" {
+        crate::clipboard_setting_changed(vm);
     }
     Ok(())
 }
@@ -366,6 +378,9 @@ pub(crate) fn owner_set(vm: &str, key: &str, value: &str) -> Result<(), String> 
     if key == "oauth" {
         crate::oauth::changed_vm(vm);
     }
+    if key == "clipboard" {
+        crate::clipboard_setting_changed(vm);
+    }
     Ok(())
 }
 
@@ -395,6 +410,9 @@ pub(crate) fn owner_grant(vm: &str, key: &str, value: &str) -> Result<(), String
     REFUSED.lock().unwrap().entry(vm.to_string()).or_default().retain(|f| f.target != value);
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
+    }
+    if key == "clipboard" {
+        crate::clipboard_setting_changed(vm);
     }
     Ok(())
 }
@@ -433,6 +451,9 @@ pub(crate) fn watch_refusals(vm: &str) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     WATCHING.lock().unwrap().insert(vm.to_string(), generation);
+    if let Ok(cfg) = Config::load(vm) {
+        load_denials(&cfg);
+    }
     let vm = vm.to_string();
     std::thread::spawn(move || {
         let current = || WATCHING.lock().unwrap().get(&vm) == Some(&generation);
@@ -496,10 +517,31 @@ pub(crate) fn watch_refusals(vm: &str) {
     });
 }
 
+/// Destinations the owner denied in the last day, per VM, kept apart from the bounded request
+/// list and read back from the request log when DeskVM starts following the VM.
+static DENIED: Mutex<BTreeMap<String, Vec<(String, u64)>>> = Mutex::new(BTreeMap::new());
+
+fn load_denials(cfg: &Config) {
+    let list = std::fs::read_to_string(log_path(cfg)).map(|text| denials_in(&text, now())).unwrap_or_default();
+    DENIED.lock().unwrap().insert(cfg.name.clone(), list);
+}
+
+/// Destinations denied in the last day, from a request log.
+fn denials_in(log: &str, t: u64) -> Vec<(String, u64)> {
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Request>(l).ok())
+        .filter(|r| r.key == "egress_allow" && r.state == "denied" && t.saturating_sub(r.decided) < 86_400)
+        .map(|r| (r.value, r.decided))
+        .collect()
+}
+
 /// The owner denied this destination for this VM in the last day.
 fn denied_recently(vm: &str, target: &str) -> bool {
     let t = now();
-    REQUESTS.lock().unwrap().iter().any(|r| r.vm == vm && r.key == "egress_allow" && r.value == target && r.state == "denied" && t.saturating_sub(r.decided) < 86_400)
+    let mut map = DENIED.lock().unwrap();
+    let list = map.entry(vm.to_string()).or_default();
+    list.retain(|(_, when)| t.saturating_sub(*when) < 86_400);
+    list.iter().any(|(v, _)| v == target)
 }
 
 /// Either kind of [`requestable`] target.
@@ -660,6 +702,15 @@ pub(crate) fn command(cmd: &str, rest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denials_come_back_from_the_log() {
+        let line = |value: &str, state: &str, decided: u64| {
+            serde_json::to_string(&Request { id: "x".into(), vm: "v".into(), key: "egress_allow".into(), value: value.into(), reason: "r".into(), requester: "vm".into(), created: 1, state: state.into(), decided }).unwrap()
+        };
+        let log = [line("a.example", "denied", 100_000), line("b.example", "allowed", 100_000), line("c.example", "denied", 1), "not json".into()].join("\n");
+        assert_eq!(denials_in(&log, 150_000), vec![("a.example".to_string(), 100_000)]);
+    }
 
     #[test]
     fn only_plain_names_and_single_addresses_are_requestable() {

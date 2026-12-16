@@ -294,8 +294,9 @@ fn read_script(want: &Layout) -> String {
 f=/usr/share/X11/xkb/symbols/{l}
 test -f "$f" || {{ echo nolayout; exit 0; }}
 if [ -n '{v}' ] && ! grep -q 'xkb_symbols "{v}"' "$f"; then echo novariant; fi
+echo "sum $(cat ~/.config/kxkbrc 2>/dev/null | sha256sum | cut -c1-64)"
 echo '--kxkbrc'
-cat ~/.config/kxkbrc 2>/dev/null
+cat ~/.config/kxkbrc 2>/dev/null || true
 "#
     )
 }
@@ -303,28 +304,37 @@ cat ~/.config/kxkbrc 2>/dev/null
 /// Write kxkbrc if it changed and have KWin reload it; wait for KWin's new layout list (its
 /// entries are `(layout, display name, long name)`, matched layout by layout) and select the
 /// layout. One update at a time (a lock in ~/.config), finished within the Mac's 10-second
-/// wait. If KWin cannot load the new list, the previous file comes back, unless something
-/// else wrote the file meanwhile. A symlinked kxkbrc stays a symlink.
-fn apply_script(text: &str, index: usize, list: &[Layout]) -> String {
+/// wait. `sum` is the SHA-256 of the file DeskVM read: if the file changed since, nothing is
+/// written and the update is tried again later. The file is replaced in one step (a new file
+/// renamed over it, through a symlink to its target, so a symlinked kxkbrc stays one). If
+/// KWin cannot load the new list, the previous file comes back, unless something else wrote
+/// the file meanwhile.
+fn apply_script(text: &str, sum: &str, index: usize, list: &[Layout]) -> String {
     let count = list.len();
     let pattern = format!("'a(sss) {count} '{}*", list.iter().map(|l| format!("'\"{}\" '", l.layout)).collect::<Vec<_>>().join("*"));
     format!(
         r#"{ENV}mkdir -p ~/.config
 cd ~/.config
-if command -v flock >/dev/null; then
-  exec 9>.deskvm-kxkbrc.lock
-  flock -w 2 9 || {{ echo "another keyboard update is running" >&2; exit 1; }}
-fi
+exec 9>.deskvm-kxkbrc.lock
+flock -w 2 9 || {{ echo "another keyboard update is running" >&2; exit 1; }}
+[ "$(cat kxkbrc 2>/dev/null | sha256sum | cut -c1-64)" = "{sum}" ] || {{ echo "kxkbrc changed while DeskVM was reading it" >&2; exit 1; }}
+target=$(readlink -f kxkbrc) || target=$HOME/.config/kxkbrc
+dir=$(dirname "$target")
 end=$((SECONDS + 5))
-new=$(mktemp .deskvm-kxkbrc.XXXXXX)
-before=
-trap 'rm -f "$new" ${{before:+"$before"}}' EXIT
-cat > "$new" <<'DESKVM_KXKBRC'
+ours=$(mktemp "$dir/.deskvm-kxkbrc.XXXXXX") || exit 1
+tmp= before=
+trap 'rm -f "$ours" ${{tmp:+"$tmp"}} ${{before:+"$before"}}' EXIT
+cat > "$ours" <<'DESKVM_KXKBRC' || exit 1
 {text}DESKVM_KXKBRC
+put() {{
+  tmp=$(mktemp "$dir/.deskvm-kxkbrc-new.XXXXXX") && cp "$1" "$tmp" || return 1
+  if [ -e "$target" ]; then chmod --reference="$target" "$tmp"; else chmod 600 "$tmp"; fi
+  mv -f "$tmp" "$target" && tmp=
+}}
 changed=0
-if ! cmp -s kxkbrc "$new"; then
-  if [ -e kxkbrc ]; then before=$(mktemp .deskvm-kxkbrc-before.XXXXXX); cat kxkbrc > "$before"; fi
-  cat "$new" > kxkbrc
+if ! cmp -s "$target" "$ours"; then
+  if [ -e "$target" ]; then before=$(mktemp "$dir/.deskvm-kxkbrc-before.XXXXXX") && cp -p "$target" "$before" || exit 1; fi
+  put "$ours" || exit 1
   changed=1
 fi
 if [ {count} -lt 2 ]; then
@@ -337,12 +347,12 @@ loaded() {{
   esac
   return 1
 }}
-if ! loaded; then
+if [ $changed = 1 ] || ! loaded; then
   busctl --user emit /Layouts org.kde.keyboard reloadConfig
   until loaded; do
     if [ $SECONDS -ge $end ]; then
-      if [ $changed = 1 ] && cmp -s kxkbrc "$new"; then
-        if [ -n "$before" ]; then cat "$before" > kxkbrc; else rm -f kxkbrc; fi
+      if [ $changed = 1 ] && cmp -s "$target" "$ours"; then
+        if [ -n "$before" ]; then put "$before"; else rm -f "$target"; fi
         busctl --user emit /Layouts org.kde.keyboard reloadConfig
       fi
       echo "KWin did not load the new layout list" >&2
@@ -374,6 +384,10 @@ fn apply(cfg: &Config, want: &Layout) -> Result<Outcome, String> {
     if head.lines().any(|l| l == "nolayout") {
         return Ok(Outcome::Skipped(format!("the guest has no XKB layout {}", want.layout)));
     }
+    let sum = head.lines().find_map(|l| l.strip_prefix("sum ")).unwrap_or("");
+    if !out.contains("--kxkbrc\n") || sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("the guest did not send its kxkbrc".into());
+    }
     let mut want = want.clone();
     if head.lines().any(|l| l == "novariant") {
         want.variant.clear();
@@ -382,7 +396,7 @@ fn apply(cfg: &Config, want: &Layout) -> Result<Outcome, String> {
     if text.contains("DESKVM_KXKBRC") {
         return Err("kxkbrc contains the script's delimiter".into());
     }
-    crate::ops::ssh_run(cfg, &apply_script(&text, index, &list), Duration::from_secs(10))?;
+    crate::ops::ssh_run(cfg, &apply_script(&text, sum, index, &list), Duration::from_secs(10))?;
     Ok(Outcome::Applied)
 }
 
@@ -583,13 +597,13 @@ mod tests {
 
     #[test]
     #[ignore]
-    /// For a check on a real guest: DESKVM_KXKBRC_IN=<file> DESKVM_LAYOUT=il prints the apply
-    /// script for that kxkbrc (empty file = none) to stdout.
+    /// For a check on a real guest: DESKVM_KXKBRC_IN=<file> DESKVM_KXKBRC_SUM=<its sha256>
+    /// DESKVM_LAYOUT=il prints the apply script for that kxkbrc (empty file = none) to stdout.
     fn print_apply_script() {
         let text = std::fs::read_to_string(std::env::var("DESKVM_KXKBRC_IN").unwrap()).unwrap();
         let want = Layout::new(&std::env::var("DESKVM_LAYOUT").unwrap(), "");
         let (new, index, list) = rewrite_kxkbrc(&text, &want);
-        print!("{}", apply_script(&new, index, &list));
+        print!("{}", apply_script(&new, &std::env::var("DESKVM_KXKBRC_SUM").unwrap(), index, &list));
     }
 
     #[test]
@@ -711,10 +725,11 @@ mod tests {
     #[test]
     fn the_guest_script_checks_every_layout_and_cannot_run_twice() {
         let (text, index, list) = rewrite_kxkbrc(TEMPLATE, &l("il", ""));
-        let script = apply_script(&text, index, &list);
+        let script = apply_script(&text, &"0".repeat(64), index, &list);
         assert!(script.contains(r#"'a(sss) 2 ''"us" '*'"il" '*)"#), "{script}");
-        assert!(script.contains("flock -w 2 9") && script.contains("mktemp") && script.contains("cmp -s kxkbrc \"$new\""));
-        assert!(!script.contains("mv "), "a symlinked kxkbrc must stay a symlink");
+        assert!(script.contains("flock -w 2 9") && script.contains(&format!("= \"{}\" ]", "0".repeat(64))));
+        // Replaced in one step, through a symlink to its target.
+        assert!(script.contains("readlink -f kxkbrc") && script.contains("mv -f \"$tmp\" \"$target\""));
     }
 
     #[test]

@@ -47,6 +47,7 @@ type egressBlock struct {
 	Count  int
 	First  time.Time
 	Last   time.Time
+	bumped time.Time // when a repeat last moved it to a new seq
 }
 
 // learnedAddr holds the allowed names an address was resolved from (CDNs share addresses),
@@ -71,9 +72,10 @@ type egressPolicy struct {
 	seq     uint64
 	wake    chan struct{} // closed and replaced when a new refusal is recorded
 	now     func() time.Time
-	// macAddrs lists the Mac's own addresses (LAN, VPN). A guest reaching one of them reaches
-	// the Mac's services like loopback does, so it needs the same exact allow entry.
-	macAddrs func() []netip.Addr
+	// macAddrs lists the Mac's own addresses (LAN, VPN), read at each limited-mode check so a
+	// newly joined network counts at once. A guest reaching one of them reaches the Mac's
+	// services like loopback does, so it needs the same exact allow entry.
+	macAddrs func() ([]netip.Addr, error)
 }
 
 func newEgressPolicy(path string) *egressPolicy {
@@ -85,32 +87,25 @@ func newEgressPolicy(path string) *egressPolicy {
 		wake:    make(chan struct{}),
 		now:     time.Now,
 	}
-	p.macAddrs = cachedInterfaceAddrs(p.now)
+	p.macAddrs = interfaceAddrs
 	return p
 }
 
-// cachedInterfaceAddrs returns the Mac's interface addresses, read at most every 5 seconds.
-func cachedInterfaceAddrs(now func() time.Time) func() []netip.Addr {
-	var mu sync.Mutex
-	var at time.Time
-	var cached []netip.Addr
-	return func() []netip.Addr {
-		mu.Lock()
-		defer mu.Unlock()
-		if t := now(); cached == nil || t.Sub(at) > 5*time.Second {
-			at, cached = t, []netip.Addr{}
-			if addrs, err := net.InterfaceAddrs(); err == nil {
-				for _, a := range addrs {
-					if ipn, ok := a.(*net.IPNet); ok {
-						if ip, ok := netip.AddrFromSlice(ipn.IP); ok {
-							cached = append(cached, ip.Unmap())
-						}
-					}
-				}
+// interfaceAddrs returns the Mac's interface addresses.
+func interfaceAddrs() ([]netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(ipn.IP); ok {
+				out = append(out, ip.Unmap())
 			}
 		}
-		return cached
 	}
+	return out, nil
 }
 
 // macAllowedLocked: the Mac is reached only through an exact host.deskvm.internal entry; no
@@ -119,14 +114,13 @@ func (p *egressPolicy) macAllowedLocked() bool {
 	return !p.limited || p.exact[egressHostName]
 }
 
-func (p *egressPolicy) isMacLocked(addr netip.Addr) bool {
-	if addr.IsLoopback() {
+// isMac answers whether addr is the Mac. When the Mac's addresses cannot be read, every
+// address counts as the Mac: the check fails closed.
+func isMac(addr netip.Addr, macs []netip.Addr, err error) bool {
+	if addr.IsLoopback() || err != nil {
 		return true
 	}
-	if p.macAddrs == nil {
-		return false
-	}
-	for _, a := range p.macAddrs() {
+	for _, a := range macs {
 		if a == addr {
 			return true
 		}
@@ -181,6 +175,10 @@ func parseEgress(r io.Reader) (limited bool, exact map[string]bool, suffix []str
 			}
 		case "allow":
 			if pfx, err := netip.ParsePrefix(value); err == nil {
+				// Connections are matched unmapped, so an IPv4-mapped network is its IPv4 one.
+				if a := pfx.Addr(); a.Is4In6() && pfx.Bits() >= 96 {
+					pfx = netip.PrefixFrom(a.Unmap(), pfx.Bits()-96)
+				}
 				nets = append(nets, pfx.Masked())
 				continue
 			}
@@ -353,11 +351,22 @@ func (p *egressPolicy) Learn(name string, addrs []netip.Addr, ttl uint32) {
 func (p *egressPolicy) Addr(addr netip.Addr, port int, proto string) bool {
 	addr = addr.Unmap()
 	p.mu.Lock()
+	limited := p.limited
+	p.mu.Unlock()
+	if !limited {
+		return true
+	}
+	var macs []netip.Addr
+	var macErr error
+	if p.macAddrs != nil {
+		macs, macErr = p.macAddrs()
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.limited {
 		return true
 	}
-	if p.isMacLocked(addr) {
+	if isMac(addr, macs, macErr) {
 		if p.macAllowedLocked() {
 			return true
 		}
@@ -392,6 +401,13 @@ func (p *egressPolicy) recordLocked(kind, target string, port int, proto, name s
 		if name != "" {
 			b.Name = name
 		}
+		// A repeat reaches the app again with its new count, at most once a second.
+		if now.Sub(b.bumped) >= time.Second {
+			p.seq++
+			b.Seq, b.bumped = p.seq, now
+			close(p.wake)
+			p.wake = make(chan struct{})
+		}
 		return
 	}
 	if len(p.blocks) >= egressMaxBlocks {
@@ -404,7 +420,7 @@ func (p *egressPolicy) recordLocked(kind, target string, port int, proto, name s
 		delete(p.blocks, oldest)
 	}
 	p.seq++
-	p.blocks[key] = &egressBlock{Seq: p.seq, Kind: kind, Target: target, Port: port, Proto: proto, Name: name, Count: 1, First: now, Last: now}
+	p.blocks[key] = &egressBlock{Seq: p.seq, Kind: kind, Target: target, Port: port, Proto: proto, Name: name, Count: 1, First: now, Last: now, bumped: now}
 	close(p.wake)
 	p.wake = make(chan struct{})
 }
