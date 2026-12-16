@@ -156,6 +156,7 @@ pub(crate) fn request(vm: &str, key: &str, value: &str, requester: &str, reason:
     let cfg = Config::load(vm)?;
     let current = integrations::effective(&cfg);
     let next = requested(&current, key, value)?;
+    vault_rule(&cfg, key, value)?;
     let value = match key {
         "egress_allow" | "oauth" => value.trim().trim_end_matches('.').to_ascii_lowercase(),
         _ => value.to_string(),
@@ -254,6 +255,9 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
     }
     let cfg = Config::load(&r.vm)?;
     if allow {
+        // Still possible? (A list may have filled since the request was made.)
+        requested(&integrations::effective(&cfg), &r.key, &r.value)?;
+        vault_rule(&cfg, &r.key, &r.value)?;
         let mut grants = integrations::load_grants(&cfg.dir);
         // A later grant for the same single-valued setting replaces the earlier one.
         if !matches!(r.key.as_str(), "egress_allow" | "oauth") {
@@ -268,11 +272,15 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
     drop(all);
     log(&cfg, &r);
     // The grant is saved, so the answer stands even if a running VM cannot take it now: it
-    // applies when the VM's network next starts.
-    if allow && r.key.starts_with("egress")
-        && let Err(e) = integrations::apply_egress(&cfg)
-    {
-        crate::vm_log(&cfg, &format!("allowed {} {} but the running network did not take it yet: {e}", r.key, r.value));
+    // applies when the VM's network next starts. The reload runs off the caller's (often the
+    // main) thread.
+    if allow && r.key.starts_with("egress") {
+        let (cfg, r) = (cfg.clone(), r.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = integrations::apply_egress(&cfg) {
+                crate::vm_log(&cfg, &format!("allowed {} {} but the running network did not take it yet: {e}", r.key, r.value));
+            }
+        });
     }
     if allow && r.key == "oauth" {
         crate::oauth::changed_vm(&r.vm);
@@ -314,6 +322,9 @@ pub(crate) fn narrow(vm: &str, key: &str, value: &str) -> Result<(), String> {
     if current.widens(key, value)? {
         return Err(format!("That gives {vm} more than it has. Ask the owner: deskvm policy {vm} request {key} {value} --reason \"…\""));
     }
+    if key == "egress" && value == "limited" && cfg.network != "user" {
+        return Err("Limited egress needs the VM's network in user mode.".into());
+    }
     cfg.integrations.set(key, value)?;
     // Grants for this setting would undo the narrowing; they go too.
     let grants: Vec<Grant> = integrations::load_grants(&cfg.dir).into_iter().filter(|g| g.key != key).collect();
@@ -338,6 +349,7 @@ pub(crate) fn owner_set(vm: &str, key: &str, value: &str) -> Result<(), String> 
         return Err("Limited egress needs the VM's network in user mode.".into());
     }
     cfg.integrations.set(key, value)?;
+    cfg.save().map_err(|e| e.to_string())?;
     // The owner's choice for a single-valued setting is the answer: an earlier grant for it
     // would otherwise keep overriding it. Grants on lists stay, listed with their Revoke.
     if !matches!(key, "egress_allow" | "oauth") {
@@ -348,12 +360,41 @@ pub(crate) fn owner_set(vm: &str, key: &str, value: &str) -> Result<(), String> 
             integrations::save_grants(&cfg.dir, &grants)?;
         }
     }
-    cfg.save().map_err(|e| e.to_string())?;
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
     }
     if key == "oauth" {
         crate::oauth::changed_vm(vm);
+    }
+    Ok(())
+}
+
+/// The private vault never shares its clipboard or files and uses no OAuth account, whatever a
+/// request says (personal.rs checks its manifest the same way).
+fn vault_rule(cfg: &Config, key: &str, value: &str) -> Result<(), String> {
+    let vault = cfg.personal.as_ref().is_some_and(|t| t.is_vault());
+    if vault && (key == "oauth" || matches!(key, "clipboard" | "file_drag") && value != "off") {
+        return Err("The private vault keeps its clipboard, files and accounts to itself.".into());
+    }
+    Ok(())
+}
+
+/// The owner's Allow on a personal app's refused destination: personal apps take their
+/// settings from their setup, so the owner's answer is a grant, like an allowed request.
+pub(crate) fn owner_grant(vm: &str, key: &str, value: &str) -> Result<(), String> {
+    let cfg = Config::load(vm)?;
+    let value = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    requested(&integrations::effective(&cfg), key, &value)?;
+    vault_rule(&cfg, key, &value)?;
+    let mut grants = integrations::load_grants(&cfg.dir);
+    if grants.iter().any(|g| g.key == key && g.value == value) {
+        return Ok(());
+    }
+    grants.push(Grant { key: key.into(), value: value.clone(), when: now(), request: "owner".into() });
+    integrations::save_grants(&cfg.dir, &grants)?;
+    REFUSED.lock().unwrap().entry(vm.to_string()).or_default().retain(|f| f.target != value);
+    if key.starts_with("egress") {
+        integrations::apply_egress(&cfg)?;
     }
     Ok(())
 }
@@ -387,13 +428,11 @@ fn parse_refusals(text: &str) -> (u64, Vec<Refusal>) {
 
 /// Follow a running VM's refused destinations until its network helper goes away.
 pub(crate) fn watch_refusals(vm: &str) {
-    // A new call (the VM's network helper restarted) replaces the running watcher.
-    let generation = {
-        let mut w = WATCHING.lock().unwrap();
-        let g = w.get(vm).map_or(1, |g| g + 1);
-        w.insert(vm.to_string(), g);
-        g
-    };
+    // A new call (the VM's network helper restarted) replaces the running watcher. Numbers
+    // never repeat, so an old watcher can never mistake itself for the current one.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WATCHING.lock().unwrap().insert(vm.to_string(), generation);
     let vm = vm.to_string();
     std::thread::spawn(move || {
         let current = || WATCHING.lock().unwrap().get(&vm) == Some(&generation);
@@ -402,6 +441,8 @@ pub(crate) fn watch_refusals(vm: &str) {
         while failures < 30 && current() {
             let Ok(cfg) = Config::load(&vm) else { break };
             match crate::ops::net_call(&cfg, &format!("/egress.txt?after={seq}&wait=25"), None, 35) {
+                // A watcher replaced while it waited publishes nothing.
+                Ok(_) if !current() => break,
                 Ok(text) if text.starts_with("mode=") => {
                     failures = 0;
                     let (latest, blocks) = parse_refusals(&text);
@@ -416,13 +457,12 @@ pub(crate) fn watch_refusals(vm: &str) {
                     }
                     let ask = integrations::effective(&cfg).egress_ask;
                     for b in blocks {
-                        // The guest chooses the names it looks up: only a plain host name or a
-                        // single address can become a request or an Allow button, never a
-                        // wildcard or a network.
-                        if !requestable(&b.kind, &b.target) {
-                            continue;
-                        }
                         let target = b.target.clone();
+                        // Every refusal is listed. The guest chooses the names it looks up, so
+                        // only a plain host name or a single address can become a request or an
+                        // Allow button (never a wildcard or a network), and one the owner denied
+                        // today is not asked again.
+                        let ask = ask && requestable(&b.kind, &b.target) && !denied_recently(&vm, &target);
                         let reason = match (b.kind.as_str(), b.name.is_empty()) {
                             ("address", false) => format!("{vm} tried to connect to {} ({}, {} port {}); the policy no longer allows that name.", b.target, b.name, b.proto, b.port),
                             ("address", true) => format!("{vm} tried to connect to the address {} ({} port {}).", b.target, b.proto, b.port),
@@ -456,6 +496,12 @@ pub(crate) fn watch_refusals(vm: &str) {
     });
 }
 
+/// The owner denied this destination for this VM in the last day.
+fn denied_recently(vm: &str, target: &str) -> bool {
+    let t = now();
+    REQUESTS.lock().unwrap().iter().any(|r| r.vm == vm && r.key == "egress_allow" && r.value == target && r.state == "denied" && t.saturating_sub(r.decided) < 86_400)
+}
+
 /// Either kind of [`requestable`] target.
 pub(crate) fn requestable_target(target: &str) -> bool {
     requestable("address", target) || requestable("name", target)
@@ -470,7 +516,7 @@ fn requestable(kind: &str, target: &str) -> bool {
     target.len() <= 253
         && target.contains('.')
         && target.parse::<std::net::IpAddr>().is_err()
-        && target.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+        && target.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_'))
 }
 
 /// The settings as text, for `deskvm policy NAME` and agents.
@@ -538,9 +584,12 @@ pub(crate) fn ask_owner(id: &str, mtm: objc2::MainThreadMarker) {
         _ => "The requester's reason, in its own words:".to_string(),
     };
     alert.setInformativeText(&objc2_foundation::NSString::from_str(&format!("{who}\n\n{}\n\nAllow adds this to the VM's settings until you revoke it in the Library.", r.reason)));
-    alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Allow"));
+    // Return must not approve: Allow has no key equivalent, Escape is Later.
+    let allow = alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Allow"));
+    allow.setKeyEquivalent(&objc2_foundation::NSString::from_str(""));
     alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Deny"));
-    alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Later"));
+    let later = alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Later"));
+    later.setKeyEquivalent(&objc2_foundation::NSString::from_str("\u{1b}"));
     let answer = match alert.runModal() {
         1000 => Some(true),
         1001 => Some(false),
@@ -572,6 +621,9 @@ pub(crate) fn on_notification(id: &str, answer: crate::notify::Answer) {
 
 /// Control-socket commands (the GUI side of `deskvm policy`). No command answers a request.
 pub(crate) fn command(cmd: &str, rest: &str) -> String {
+    if cmd != "policy-status" && !crate::valid_name(rest.split(' ').next().unwrap_or("")) {
+        return "error: not a VM name\n".into();
+    }
     let mut p = rest.splitn(5, ' ');
     let mut next = || p.next().unwrap_or("").to_string();
     let ok_or = |r: Result<String, String>| r.unwrap_or_else(|e| format!("error: {e}\n"));
@@ -611,7 +663,7 @@ mod tests {
 
     #[test]
     fn only_plain_names_and_single_addresses_are_requestable() {
-        assert!(requestable("name", "api.github.com") && requestable("address", "140.82.112.6") && requestable("address", "2606:4700::1"));
+        assert!(requestable("name", "api.github.com") && requestable("name", "_ldap._tcp.example.com") && requestable("address", "140.82.112.6") && requestable("address", "2606:4700::1"));
         for bad in ["*.com", "0.0.0.0/0", "com", "a..b", "-x.com", "x.com/8", "Example.com", "a b.com", "10.0.0.1"] {
             assert!(!requestable("name", bad), "{bad}");
         }

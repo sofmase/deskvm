@@ -127,7 +127,7 @@ def check(binary, template, root, browser_pack):
     cache = root / ".cache"
     cache.mkdir()
     subprocess.run(["cp", "-c", template, cache / "deskvm-debian13-desktop-v2-arm64.qcow2"], check=True)
-    env = dict(os.environ, DESKVM_ROOT=str(root))
+    env = dict(os.environ, DESKVM_ROOT=str(root), DESKVM_UI_TEST="1")
     guest = root / NAME
     memory = guest / STATE
 

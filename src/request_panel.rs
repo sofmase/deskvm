@@ -176,9 +176,13 @@ impl Target {
             return;
         };
         let parts = self.parts();
-        let fresh = self.ivars().current.borrow().as_deref() != Some(r.id.as_str());
-        if fresh {
+        // Only a request that takes the place of another one on screen waits: a click then may
+        // have been aimed at the one before. A panel that just appeared answers at once.
+        let replaced = self.ivars().current.borrow().as_deref().is_some_and(|id| id != r.id);
+        if replaced {
             self.ivars().shown.set(Some(std::time::Instant::now()));
+        } else if self.ivars().current.borrow().is_none() {
+            self.ivars().shown.set(None);
         }
         *self.ivars().current.borrow_mut() = Some(r.id.clone());
         parts.title.setStringValue(&ns(&policy::headline(r)));

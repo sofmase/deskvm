@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"sort"
@@ -48,10 +49,15 @@ type egressBlock struct {
 	Last   time.Time
 }
 
+// learnedAddr holds the allowed names an address was resolved from (CDNs share addresses),
+// each with when its answer expires, and the most recent one for refusal notes.
 type learnedAddr struct {
-	name  string
-	until time.Time
+	names map[string]time.Time
+	last  string
 }
+
+// learnedNames bounds the names kept per address.
+const learnedNames = 16
 
 type egressPolicy struct {
 	mu      sync.Mutex
@@ -65,6 +71,9 @@ type egressPolicy struct {
 	seq     uint64
 	wake    chan struct{} // closed and replaced when a new refusal is recorded
 	now     func() time.Time
+	// macAddrs lists the Mac's own addresses (LAN, VPN). A guest reaching one of them reaches
+	// the Mac's services like loopback does, so it needs the same exact allow entry.
+	macAddrs func() []netip.Addr
 }
 
 func newEgressPolicy(path string) *egressPolicy {
@@ -76,7 +85,53 @@ func newEgressPolicy(path string) *egressPolicy {
 		wake:    make(chan struct{}),
 		now:     time.Now,
 	}
+	p.macAddrs = cachedInterfaceAddrs(p.now)
 	return p
+}
+
+// cachedInterfaceAddrs returns the Mac's interface addresses, read at most every 5 seconds.
+func cachedInterfaceAddrs(now func() time.Time) func() []netip.Addr {
+	var mu sync.Mutex
+	var at time.Time
+	var cached []netip.Addr
+	return func() []netip.Addr {
+		mu.Lock()
+		defer mu.Unlock()
+		if t := now(); cached == nil || t.Sub(at) > 5*time.Second {
+			at, cached = t, []netip.Addr{}
+			if addrs, err := net.InterfaceAddrs(); err == nil {
+				for _, a := range addrs {
+					if ipn, ok := a.(*net.IPNet); ok {
+						if ip, ok := netip.AddrFromSlice(ipn.IP); ok {
+							cached = append(cached, ip.Unmap())
+						}
+					}
+				}
+			}
+		}
+		return cached
+	}
+}
+
+// macAllowedLocked: the Mac is reached only through an exact host.deskvm.internal entry; no
+// wildcard ("*.internal") covers it.
+func (p *egressPolicy) macAllowedLocked() bool {
+	return !p.limited || p.exact[egressHostName]
+}
+
+func (p *egressPolicy) isMacLocked(addr netip.Addr) bool {
+	if addr.IsLoopback() {
+		return true
+	}
+	if p.macAddrs == nil {
+		return false
+	}
+	for _, a := range p.macAddrs() {
+		if a == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // load reads the policy file. A missing file means open. A malformed file leaves the
@@ -200,6 +255,9 @@ func (p *egressPolicy) nameAllowedLocked(name string) bool {
 	if p.exact[name] {
 		return true
 	}
+	if name == egressHostName {
+		return false
+	}
 	for _, s := range p.suffix {
 		if strings.HasSuffix(name, s) {
 			return true
@@ -250,13 +308,40 @@ func (p *egressPolicy) Learn(name string, addrs []netip.Addr, ttl uint32) {
 		return
 	}
 	until := p.now().Add(time.Duration(max(ttl, 60))*time.Second + egressGrace)
+	now := p.now()
 	for _, a := range addrs {
-		p.learned[a.Unmap()] = learnedAddr{name: name, until: until}
+		a = a.Unmap()
+		l, ok := p.learned[a]
+		if !ok {
+			l = learnedAddr{names: map[string]time.Time{}}
+		}
+		l.names[name] = until
+		l.last = name
+		if len(l.names) > learnedNames {
+			for n, u := range l.names {
+				if now.After(u) {
+					delete(l.names, n)
+				}
+			}
+		}
+		for n := range l.names {
+			if len(l.names) <= learnedNames {
+				break
+			}
+			if n != name {
+				delete(l.names, n)
+			}
+		}
+		p.learned[a] = l
 	}
 	if len(p.learned) > 65536 {
-		now := p.now()
 		for a, l := range p.learned {
-			if now.After(l.until) {
+			for n, u := range l.names {
+				if now.After(u) {
+					delete(l.names, n)
+				}
+			}
+			if len(l.names) == 0 {
 				delete(p.learned, a)
 			}
 		}
@@ -272,8 +357,8 @@ func (p *egressPolicy) Addr(addr netip.Addr, port int, proto string) bool {
 	if !p.limited {
 		return true
 	}
-	if addr.IsLoopback() {
-		if p.nameAllowedLocked(egressHostName) {
+	if p.isMacLocked(addr) {
+		if p.macAllowedLocked() {
 			return true
 		}
 		p.recordLocked("name", egressHostName, port, proto, "")
@@ -284,11 +369,14 @@ func (p *egressPolicy) Addr(addr netip.Addr, port int, proto string) bool {
 			return true
 		}
 	}
-	l, known := p.learned[addr]
-	if known && p.nameAllowedLocked(l.name) && !p.now().After(l.until) {
-		return true
+	l := p.learned[addr]
+	now := p.now()
+	for n, until := range l.names {
+		if !now.After(until) && p.nameAllowedLocked(n) {
+			return true
+		}
 	}
-	p.recordLocked("address", addr.String(), port, proto, l.name)
+	p.recordLocked("address", addr.String(), port, proto, l.last)
 	return false
 }
 

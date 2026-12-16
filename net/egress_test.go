@@ -194,3 +194,58 @@ func TestEgressBlockListIsBounded(t *testing.T) {
 		t.Fatalf("kept %d refusals, want %d", got, egressMaxBlocks)
 	}
 }
+
+func TestEgressMacAndSharedAddresses(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "egress")
+	write := func(text string) {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mode limited\nallow *.internal\nallow 192.168.0.0/16\nallow a.example\nallow b.example\n")
+	p := newEgressPolicy(path)
+	p.macAddrs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.168.1.5")} }
+	if err := p.load(); err != nil {
+		t.Fatal(err)
+	}
+	// No wildcard covers the Mac's name, and the Mac's own LAN address is the Mac.
+	if p.Name("host.deskvm.internal.") || !p.Name("other.internal.") {
+		t.Fatal("*.internal must not cover host.deskvm.internal")
+	}
+	if p.Addr(netip.MustParseAddr("127.0.0.1"), 22, "tcp") || p.Addr(netip.MustParseAddr("192.168.1.5"), 22, "tcp") {
+		t.Fatal("the Mac was reachable without an exact host.deskvm.internal")
+	}
+	if !p.Addr(netip.MustParseAddr("192.168.1.6"), 22, "tcp") {
+		t.Fatal("another address in an allowed network was refused")
+	}
+	// Two allowed names share one CDN address: dropping one keeps the other working.
+	cdn := netip.MustParseAddr("151.101.1.1")
+	p.Learn("a.example.", []netip.Addr{cdn}, 300)
+	p.Learn("b.example.", []netip.Addr{cdn}, 300)
+	write("mode limited\nallow b.example\nallow host.deskvm.internal\n")
+	if err := p.load(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Addr(cdn, 443, "tcp") {
+		t.Fatal("revoking a.example refused b.example's shared address")
+	}
+	if !p.Addr(netip.MustParseAddr("192.168.1.5"), 22, "tcp") || !p.Addr(netip.MustParseAddr("127.0.0.1"), 22, "tcp") {
+		t.Fatal("the exact host.deskvm.internal entry did not allow the Mac")
+	}
+}
+
+// The same table is in src/integrations.rs (valid_destination): DeskVM must never save an
+// entry deskvm-net rejects, or every later reload fails.
+func TestEgressEntriesMatchDeskVM(t *testing.T) {
+	for entry, ok := range map[string]bool{
+		"10.0.0.0/8": true, "10.0.0.0/08": false, "10.0.0.0/+8": false, "10.0.0.0/024": false,
+		"10.0.0.0/33": false, "::1/128": true, "2001:db8::/32": true, "192.0.2.7": true,
+		"*.example.com": true, "api.example.com": true, "_srv._tcp.example.com": true,
+	} {
+		_, _, _, _, err := parseEgress(strings.NewReader("mode limited\nallow " + entry + "\n"))
+		if (err == nil) != ok {
+			t.Errorf("%q: parse error %v, want ok=%v", entry, err, ok)
+		}
+	}
+}

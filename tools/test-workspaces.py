@@ -27,7 +27,7 @@ class Library:
         self.args = args
         self.root = root
         self.binary = args.binary.resolve(strict=True)
-        self.env = dict(os.environ, DESKVM_ROOT=str(root))
+        self.env = dict(os.environ, DESKVM_ROOT=str(root), DESKVM_UI_TEST="1")
         self.process = None
         self.log = (root / "library.log").open("w")
         cache = root / ".cache"

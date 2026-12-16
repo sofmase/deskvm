@@ -82,6 +82,12 @@ const UBUNTU_URL: &str =
 // ================================================================ paths & config
 
 /// Append a timestamped line to ~/vms/NAME/deskvm.log (and stderr).
+/// UI test hooks (`workspace-ui`, `panel ACTION`) press buttons and menu items for tests. They
+/// could answer an owner's dialog, so they exist only in an app started with DESKVM_UI_TEST=1.
+pub(crate) fn ui_test_hooks() -> bool {
+    std::env::var_os("DESKVM_UI_TEST").is_some_and(|v| v == "1")
+}
+
 pub(crate) fn vm_log(cfg: &Config, msg: &str) {
     let ts = Command::new("date").arg("+%F %T").output().ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
@@ -1135,7 +1141,9 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
             let port = VZVirtioConsolePortConfiguration::new();
             port.setName(Some(&VZSpiceAgentPortAttachment::spiceAgentPortName()));
             let spice = VZSpiceAgentPortAttachment::new();
-            spice.setSharesClipboard(true);
+            // Desktop mode's clipboard is the SPICE agent's, which copies both ways or not at all:
+            // it is on only for `clipboard both`, from the VM's start.
+            spice.setSharesClipboard(integrations::effective(cfg).clipboard == integrations::Flow::Both);
             port.setAttachment(Some(&spice));
             console.ports().setObject_atIndexedSubscript(Some(&port), 0);
             let console_ref: &VZConsoleDeviceConfiguration = &console;
@@ -1267,12 +1275,16 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     use std::os::unix::net::UnixStream;
     let helper = net_helper_path();
     let custom_ip = !cfg.ip.is_empty() && cfg.ip != USER_NET_IP;
-    let limited = integrations::effective(cfg).egress_limited;
+    // Egress follows the saved settings, not the copy this VM started with: a helper restarted
+    // later must not bring back an older, wider policy.
+    let saved = Config::load(&cfg.name).ok();
+    let egress_cfg = saved.as_ref().unwrap_or(cfg);
+    let limited = integrations::effective(egress_cfg).egress_limited;
     if helper.is_none() && (!cfg.overlay.is_empty() || custom_ip || limited) {
         return Err("This VM needs deskvm-net next to the deskvm binary (run ./build.sh).".into());
     }
     if helper.is_some() {
-        integrations::write_egress(cfg)?;
+        integrations::write_egress(egress_cfg)?;
     }
     let gv = match &helper {
         Some(h) => h.clone(),

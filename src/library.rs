@@ -637,6 +637,8 @@ define_class!(
             let pending = crate::policy::pending().into_iter().find(|r| r.vm == cfg.name && r.key == "egress_allow" && r.value == target);
             let result = match pending {
                 Some(r) => crate::policy::decide(&r.id, true).map(|_| ()),
+                // A personal app's settings come from its setup: the owner's Allow is a grant.
+                None if cfg.personal.is_some() => crate::policy::owner_grant(&cfg.name, "egress_allow", &target),
                 None => {
                     let mut list = cfg.integrations.egress_allow.clone();
                     list.insert(target.clone());
@@ -4043,6 +4045,11 @@ impl Manager {
     pub(crate) fn handle(&self, line: &str) -> String {
         if let Some(reply) = apps::mac_apps::control(self, line) { return reply; }
         if let Some(request) = line.strip_prefix("workspace-ui ") {
+            // Test hooks can press any button, including Allow in an owner's dialog, so only
+            // an app started for UI tests answers them.
+            if !crate::ui_test_hooks() {
+                return "{\"ok\":false,\"error\":\"UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\"}\n".into();
+            }
             return self.workspace_ui_test(request);
         }
         if line == "oauth-changed" {
@@ -4154,7 +4161,7 @@ impl Manager {
             },
             // A caller on the socket runs any command it names, so this is a command route like
             // `deskvm ssh`. DeskVM's own launches (Library, Dock, vault) call apps::launch directly.
-            "app" if Config::load(&name).is_ok_and(|c| !crate::integrations::effective(&c).ssh) => {
+            "app" if !Config::load(&name).is_ok_and(|c| crate::integrations::effective(&c).ssh) => {
                 format!("SSH access to {name} is off in its settings, so commands from outside DeskVM are refused. Ask the owner: deskvm policy {name} request ssh on --reason \"…\"\n")
             }
             "app" => apps::launch(&name, line.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim()),
@@ -4162,6 +4169,7 @@ impl Manager {
             "menu" => apps::dump_menu(self.mtm()),
             "quickmenu" => apps::dump_quick_menu(self.mtm()),
             "panel" if name.is_empty() => apps::show_status_panel(),
+            "panel" if !crate::ui_test_hooks() && name != "inspect" => "UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\n".into(),
             "panel" => apps::test_status_panel(&name, &parts.collect::<Vec<_>>().join(" ")),
             "appstats" => apps::stats_text(),
             "click" | "rclick" | "key" | "close" | "wresize" | "wpng" | "drag" => {

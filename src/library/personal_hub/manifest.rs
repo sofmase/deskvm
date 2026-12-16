@@ -5,8 +5,13 @@ use crate::sandbox::templates::manifest::{Manifest, Plan, Target};
 fn description(plan: &Plan) -> String {
     match &plan.target {
         Target::App(t) => format!(
-            "{}\n\nNetwork    Standard outbound\nAccess     Personal only\nStorage    Separate persistent disk\n\nThe new instance starts without your files or sign-ins.",
-            t.summary()
+            "{}\n\nNetwork    {}\nAccess     Personal only\nStorage    Separate persistent disk\n\nThe new instance starts without your files or sign-ins.",
+            t.summary(),
+            match t.integrations() {
+                Ok(s) if s.egress_limited && s.egress_allow.is_empty() => "Limited, nothing allowed".to_string(),
+                Ok(s) if s.egress_limited => format!("Limited to {}", s.get("egress_allow")),
+                _ => "Standard outbound".to_string(),
+            }
         ),
         Target::Project(p) => {
             let mut rows = vec![

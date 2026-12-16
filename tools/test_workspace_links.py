@@ -59,7 +59,7 @@ def scenario(lib):
         # Launch a new copy deliberately. It must deliver the URL to this existing library.
         log = lib.root / "url-launch.log"
         subprocess.run(["/usr/bin/open", "-n", "-a", lib.args.app,
-                        "--env", "DESKVM_ROOT=" + str(lib.root),
+                        "--env", "DESKVM_ROOT=" + str(lib.root), "--env", "DESKVM_UI_TEST=1",
                         "--stdout", log, "--stderr", log, url], check=True)
 
     lib.cli("activity").check_returncode()
@@ -142,7 +142,7 @@ def other_library(args, foreign_url):
         try:
             # A cold URL launch owns its own library. The URL carries no filesystem selector.
             subprocess.run(["/usr/bin/open", "-n", "-a", args.app,
-                            "--env", "DESKVM_ROOT=" + directory, "--stdout", log, "--stderr", log,
+                            "--env", "DESKVM_ROOT=" + directory, "--env", "DESKVM_UI_TEST=1", "--stdout", log, "--stderr", log,
                             foreign_url], check=True)
             until(lambda: lib.cli("workspace", "owner", data=dict(action="activity")).returncode == 0,
                   bool, seconds=15)

@@ -13,7 +13,7 @@ import time
 def check(binary, image):
     root = Path(tempfile.mkdtemp(dir="/private/tmp", prefix="dv-ui-"))
     (root / "home").mkdir()
-    env = dict(os.environ, HOME=str(root / "home"), DESKVM_ROOT=str(root))
+    env = dict(os.environ, HOME=str(root / "home"), DESKVM_ROOT=str(root), DESKVM_UI_TEST="1")
 
     def command(*args, ok=True):
         r = subprocess.run([binary, *args], cwd=root, capture_output=True, env=env, text=True, timeout=120)

@@ -137,6 +137,10 @@ pub(crate) fn valid_destination(entry: &str) -> bool {
         return true;
     }
     if let Some((addr, bits)) = entry.split_once('/') {
+        // deskvm-net (Go netip) takes plain decimal bits only: no sign, no leading zero.
+        if bits.is_empty() || !bits.bytes().all(|b| b.is_ascii_digit()) || bits.len() > 1 && bits.starts_with('0') {
+            return false;
+        }
         return match (addr.parse::<std::net::IpAddr>(), bits.parse::<u8>()) {
             (Ok(std::net::IpAddr::V4(_)), Ok(b)) => b <= 32,
             (Ok(std::net::IpAddr::V6(_)), Ok(b)) => b <= 128,
@@ -358,6 +362,19 @@ mod tests {
         Integrations::from_conf(|k| map.get(k).cloned(), personal)
     }
 
+    /// The same table is in net/egress_test.go (TestEgressEntriesMatchDeskVM): an entry
+    /// deskvm-net rejects would make every later reload fail.
+    #[test]
+    fn destinations_match_deskvm_net() {
+        for (entry, ok) in [
+            ("10.0.0.0/8", true), ("10.0.0.0/08", false), ("10.0.0.0/+8", false), ("10.0.0.0/024", false),
+            ("10.0.0.0/33", false), ("::1/128", true), ("2001:db8::/32", true), ("192.0.2.7", true),
+            ("*.example.com", true), ("api.example.com", true), ("_srv._tcp.example.com", true),
+        ] {
+            assert_eq!(valid_destination(entry), ok, "{entry}");
+        }
+    }
+
     #[test]
     fn defaults_keep_todays_behaviour() {
         let general = conf(&[], false).unwrap();
@@ -443,7 +460,15 @@ mod tests {
 
 /// The VM's settings now: the baseline and every owner-approved grant.
 pub(crate) fn effective(cfg: &crate::Config) -> Integrations {
-    with_grants(cfg.integrations.clone(), &load_grants(&cfg.dir))
+    let mut s = with_grants(cfg.integrations.clone(), &load_grants(&cfg.dir));
+    // The private vault shares neither clipboard nor files and uses no account, whatever a
+    // grant or a hand-edited file says.
+    if cfg.personal.as_ref().is_some_and(|t| t.is_vault()) {
+        s.clipboard = Flow::Off;
+        s.file_drag = Flow::Off;
+        s.oauth.clear();
+    }
+    s
 }
 
 /// The settings of the VM named `vm`; nothing is shared with a VM whose settings cannot be read.

@@ -1165,6 +1165,8 @@ pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
         restored.ssh_port = cfg.ssh_port;
         restored.shares = cfg.shares.clone();
         restored.autoforward = cfg.autoforward;
+        // What the VM may share is the owner's current choice, not the snapshot's.
+        restored.integrations = cfg.integrations.clone();
         let _ = restored.save();
     }
     Ok(())
