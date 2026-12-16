@@ -1,7 +1,7 @@
 //! Asking the owner for more (docs/INTEGRATION-POLICY.md). A request names one VM, one
 //! setting, one value and the requester's reason. The GUI keeps the requests, shows each as a
-//! Mac notification and in the status menu, and only the owner answers: from the
-//! notification or inside DeskVM. An allowed request becomes a grant on top of the VM's
+//! Mac notification (or DeskVM's own panel when notifications are unavailable) and in the
+//! status menu, and only the owner answers, inside DeskVM. An allowed request becomes a grant on top of the VM's
 //! baseline. No CLI, API or MCP route answers a request.
 //!
 //! A destination that limited egress refused is a request too, made by the VM: the GUI
@@ -110,6 +110,9 @@ fn log(cfg: &Config, r: &Request) {
 /// The value as the owner reads it.
 fn describe(key: &str, value: &str) -> String {
     match key {
+        // Say plainly when one Allow covers many destinations.
+        "egress_allow" if value.starts_with("*.") => format!("reach every name under {}", &value[2..]),
+        "egress_allow" if value.contains('/') => format!("reach every address in {value}"),
         "egress_allow" => format!("reach {value}"),
         "oauth" => format!("use the {value} account"),
         "clipboard" => format!("clipboard: {}", integrations::Flow::parse(value).map(|f| f.title()).unwrap_or(value)),
@@ -638,6 +641,13 @@ mod tests {
         assert_eq!(all.iter().filter(|r| r.state == "pending").count(), 11);
         let mut all: Vec<Request> = (0..MAX_PENDING).map(|i| req(i, &format!("v{i}"), "agent", "pending")).collect();
         assert!(admit(&mut all, req(5000, "z", "agent", "pending")).is_err());
+    }
+
+    #[test]
+    fn wide_destinations_read_plainly() {
+        assert_eq!(describe("egress_allow", "*.com"), "reach every name under com");
+        assert_eq!(describe("egress_allow", "10.0.0.0/8"), "reach every address in 10.0.0.0/8");
+        assert_eq!(describe("egress_allow", "api.github.com"), "reach api.github.com");
     }
 
     #[test]

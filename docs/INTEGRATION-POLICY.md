@@ -4,14 +4,14 @@ Status: plan, 2026-12-16. Items POL-01 to POL-03, KBD-01, DND-01, DND-02 and OAU
 
 ## The idea
 
-A VM touches the Mac in a few places: the clipboard, dragged files, the keyboard language, SSH, shared folders, forwarded ports, the network, and accounts used on the person's behalf. The owner decides each one, for each VM and in each workspace definition. One setting model serves the Library, the CLI, the API and MCP. An agent that needs more asks for one change and gives its reason. The owner gets a Mac notification and answers Allow or Deny. Nothing waits silently and nothing approves itself.
+A VM touches the Mac in a few places: the clipboard, dragged files, the keyboard language, SSH, shared folders, forwarded ports, the network, and accounts used on the person's behalf. The owner decides each one, for each VM and in each workspace definition. One setting model serves the Library, the CLI, the API and MCP. An agent that needs more asks for one change and gives its reason. DeskVM shows the owner the request (a Mac notification, or a small DeskVM panel in preview builds) and the owner answers Allow or Deny. Nothing waits silently and nothing approves itself.
 
 ## Settings
 
 | Setting | Values | Default (general VM) | Default (personal app) | Enforced where |
 | --- | --- | --- | --- | --- |
 | `clipboard` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side of the guest connection: text is not sent, or guest text is not applied |
-| `file_drag` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side: windows do not accept a drop, and guest drags do not leave the window |
+| `file_drag` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side: windows do not accept a drop, and guest drags do not leave the window. Takes effect when file drag ships (see Dragging files); the Library shows the control disabled until then |
 | `keyboard_language` | `on`, `off` | `on` | `on` | Mac side: the input source is not sent |
 | `ssh` | `on`, `off` | `on` | `on` | `deskvm ssh`, Terminal and `deskvm app` (the API's `app` command) refuse. Agent workspaces are not covered: their commands go through the workspace lease and its reviewed access rules. DeskVM's own management channel stays, because installs, stats and Apps mode setup use it. A same-user process that reads the VM's key file can still connect. This setting is not isolation from local software |
 | `egress` | `open`, `limited` | `open` | `open` | `deskvm-net`, the VM's network stack, for every guest connection and DNS name |
@@ -50,6 +50,7 @@ deskvm policy debian set clipboard to-vm # narrowing applies at once; widening n
 MCP has `vm_policy`, `request_policy_change` (VM, setting, value, reason) and `policy_request_status`. `request_policy_change` can wait up to 120 seconds for the answer, so an agent can continue in the same call. The reason is required, at most 500 characters, and shown to the owner as the agent wrote it, labelled as the agent's words.
 
 - **The owner answers in a Mac notification**: **Allow** (needs the Mac unlocked) or **Deny**, with the VM, the setting, the new value and the reason. macOS lets only a properly signed app post notifications, so an ad hoc signed build (today's previews) shows the same request in a small DeskVM panel at the top right instead: Allow, Deny or Later, without taking focus from the VM. The request also appears in the status menu under **Needs attention**, and an approved one in the Library under **Allowed on request**, with Revoke.
+- **Requests live in the running app.** Quitting DeskVM ends the pending ones (each VM's `policy-requests.log` keeps the record); `policy status` then answers "no such request" and the agent asks again. Allowed grants are saved and stay.
 - **A request that takes something away** (for example `ssh off`) needs no approval and applies at once.
 - **Only the owner approves.** There is no CLI, API or MCP route that approves or widens a setting. A request can ask only for one setting at a time, and a value outside the setting's range is rejected before it reaches the owner.
 - **A refused destination is a request too**, made by the VM itself, with the refusal as its reason. When an agent asks for a destination that the VM already tried, the two are one request.

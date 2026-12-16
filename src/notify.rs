@@ -118,7 +118,7 @@ pub(crate) fn setup(handler: fn(&str, Answer)) {
             if granted.as_bool() {
                 eprintln!("deskvm: notifications allowed");
             } else {
-                eprintln!("deskvm: notifications are off for DeskVM{why}; requests appear in the status menu only");
+                eprintln!("deskvm: notifications are off for DeskVM{why}; requests appear in DeskVM's request panel and the status menu");
             }
         });
         // UNAuthorizationOptionSound | UNAuthorizationOptionAlert.

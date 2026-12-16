@@ -2748,12 +2748,21 @@ impl Manager {
             }
             pop.selectItemAtIndex(flows.iter().position(|x| *x == value).unwrap_or(0) as isize);
             pop.setTag(tag);
-            pop.setEnabled(!personal);
+            // File drag is a setting already, so setups can state it, but this build does not
+            // drag files yet: no control that does nothing.
+            let built = tag != 1;
+            pop.setEnabled(!personal && built);
             unsafe {
                 pop.setTarget(Some(self));
                 pop.setAction(Some(sel!(integrationChanged:)));
             }
             f.view.addSubview(&pop);
+            if !built {
+                let t = label("Not in this build yet", 12.0, false, false, f.mtm);
+                t.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                t.setFrame(rect(Form::X + LABEL_W + 212.0, f.y + 1.0, 200.0, 16.0));
+                f.view.addSubview(&t);
+            }
             f.y += 32.0;
         }
         for (tag, title, text, on) in [
