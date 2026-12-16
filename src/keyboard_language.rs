@@ -145,8 +145,14 @@ const LANGUAGES: &[(&str, &str)] = &[
 
 /// The XKB layout for a macOS keyboard layout input source: its id first, then its language.
 pub(crate) fn xkb_for(source_id: &str, languages: &[String]) -> Option<Layout> {
-    let name = source_id.strip_prefix("com.apple.keylayout.")?;
-    if let Some((_, layout, variant)) = LAYOUTS.iter().find(|(n, ..)| *n == name) {
+    // Input methods (Kotoeri, Pinyin) are not layouts: the layout under them is read instead.
+    if source_id.starts_with("com.apple.inputmethod.") {
+        return None;
+    }
+    // Apple's own layouts by name; any other (a third-party bundle) by its language.
+    if let Some(name) = source_id.strip_prefix("com.apple.keylayout.")
+        && let Some((_, layout, variant)) = LAYOUTS.iter().find(|(n, ..)| *n == name)
+    {
         return Some(Layout::new(layout, variant));
     }
     let lang = languages.first()?.split(['-', '_']).next()?.to_ascii_lowercase();
@@ -162,32 +168,48 @@ fn split_list(value: &str) -> Vec<String> {
     value.split(',').map(|s| s.trim().to_string()).collect()
 }
 
+/// The keys DeskVM writes in `[Layout]`.
+const LAYOUT_KEYS: [&str; 4] = ["LayoutList", "VariantList", "DisplayNames", "Use"];
+
+/// A line's key without KConfig flags (`LayoutList[$i]=…` is `LayoutList`).
+fn key_of(line: &str) -> Option<&str> {
+    line.split_once('=').map(|(k, _)| k.split('[').next().unwrap_or("").trim())
+}
+
 /// `kxkbrc` with `want` in its `[Layout]` list (US English kept or added first, at most four
-/// layouts), the index KWin gives it and the number of layouts. Every other line, including
-/// `Options` and `ResetOldOptions`, is kept as it is. Running it again on its own output
-/// changes nothing.
-pub(crate) fn rewrite_kxkbrc(text: &str, want: &Layout) -> (String, usize, usize) {
+/// layouts), the index KWin gives it and the new list. Every other line, including `Options`
+/// and `ResetOldOptions`, is kept as it is; display names stay with their layouts. KConfig
+/// merges repeated `[Layout]` groups and keeps a key's last value, so the last group is edited
+/// and DeskVM's keys leave the others. Running it again on its own output changes nothing.
+pub(crate) fn rewrite_kxkbrc(text: &str, want: &Layout) -> (String, usize, Vec<Layout>) {
     let lines: Vec<&str> = text.lines().collect();
-    let start = lines.iter().position(|l| l.trim() == "[Layout]");
-    let end = start.map(|s| {
-        lines[s + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |i| s + 1 + i)
-    });
+    let groups: Vec<(usize, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim() == "[Layout]")
+        .map(|(s, _)| (s, lines[s + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |i| s + 1 + i)))
+        .collect();
     let value = |key: &str| -> Option<String> {
-        let (s, e) = (start?, end?);
-        lines[s + 1..e].iter().find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == key).then(|| v.trim().to_string())
-        })
+        groups
+            .iter()
+            .flat_map(|&(s, e)| lines[s + 1..e].iter())
+            .filter(|l| key_of(l) == Some(key))
+            .filter_map(|l| l.split_once('=').map(|(_, v)| v.trim().to_string()))
+            .last()
     };
     let layouts = value("LayoutList").map(|v| split_list(&v)).unwrap_or_default();
-    let mut variants = value("VariantList").map(|v| split_list(&v)).unwrap_or_default();
-    variants.resize(layouts.len(), String::new());
-    let mut list: Vec<Layout> = layouts
+    let variants = value("VariantList").map(|v| split_list(&v)).unwrap_or_default();
+    let names = value("DisplayNames").map(|v| split_list(&v));
+    let old: Vec<(Layout, String)> = layouts
         .iter()
-        .zip(&variants)
-        .filter(|(l, _)| !l.is_empty())
-        .map(|(l, v)| Layout::new(l, v))
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
+        .map(|(i, l)| {
+            let name = names.as_ref().and_then(|n| n.get(i)).cloned().unwrap_or_default();
+            (Layout::new(l, variants.get(i).map_or("", |v| v.as_str())), name)
+        })
         .collect();
+    let mut list: Vec<Layout> = old.iter().map(|(l, _)| l.clone()).collect();
     if !list.iter().any(|l| l.layout == "us") {
         list.insert(0, Layout::new("us", ""));
     }
@@ -195,44 +217,58 @@ pub(crate) fn rewrite_kxkbrc(text: &str, want: &Layout) -> (String, usize, usize
         list.push(want.clone());
     }
     while list.len() > MAX_LAYOUTS {
-        let drop = list.iter().position(|l| l.layout != "us" && l != want).unwrap_or(list.len() - 1);
+        // Drop another language first, then an extra US variant; never `want` or the first US.
+        let first_us = list.iter().position(|l| l.layout == "us");
+        let drop = list
+            .iter()
+            .position(|l| l.layout != "us" && l != want)
+            .or_else(|| (0..list.len()).find(|&i| &list[i] != want && Some(i) != first_us))
+            .unwrap_or(list.len() - 1);
         list.remove(drop);
     }
     let index = list.iter().position(|l| l == want).unwrap_or(0);
-    let count = list.len();
-    let layout_list = list.iter().map(|l| l.layout.as_str()).collect::<Vec<_>>().join(",");
-    let variant_list = list.iter().map(|l| l.variant.as_str()).collect::<Vec<_>>().join(",");
-    let mut set: Vec<(&str, String)> = vec![("LayoutList", layout_list), ("Use", "true".into()), ("VariantList", variant_list)];
-    // Display names are per layout; a list of another length would label the wrong ones.
-    if value("DisplayNames").is_some_and(|v| split_list(&v).len() != list.len()) {
-        set.push(("DisplayNames", ",".repeat(list.len() - 1)));
+    let join = |f: &dyn Fn(&Layout) -> String| list.iter().map(f).collect::<Vec<_>>().join(",");
+    let mut set: Vec<(&str, String)> = vec![("LayoutList", join(&|l| l.layout.clone())), ("Use", "true".into()), ("VariantList", join(&|l| l.variant.clone()))];
+    if names.is_some() {
+        set.push(("DisplayNames", join(&|l| old.iter().find(|(o, _)| o == l).map(|(_, n)| n.clone()).unwrap_or_default())));
     }
     let mut out: Vec<String> = Vec::new();
-    match (start, end) {
-        (Some(s), Some(e)) => {
-            out.extend(lines[..=s].iter().map(|l| l.to_string()));
-            for l in &lines[s + 1..e] {
-                let key = l.split_once('=').map(|(k, _)| k.trim());
-                match set.iter().position(|(k, _)| Some(*k) == key) {
-                    Some(i) => {
-                        let (k, v) = set.remove(i);
-                        out.push(format!("{k}={v}"));
+    match groups.last().copied() {
+        Some((ls, le)) => {
+            let mut header = 0;
+            for (i, l) in lines.iter().enumerate() {
+                let group = groups.iter().find(|&&(s, e)| i > s && i < e).copied();
+                let ours = key_of(l).is_some_and(|k| LAYOUT_KEYS.contains(&k));
+                match group {
+                    Some(g) if ours => {
+                        // In the last group the first of each key becomes the new value; repeats
+                        // and the keys in earlier groups go.
+                        if g == (ls, le)
+                            && let Some(at) = set.iter().position(|(k, _)| Some(*k) == key_of(l))
+                        {
+                            let (k, v) = set.remove(at);
+                            out.push(format!("{k}={v}"));
+                        }
                     }
-                    None => out.push(l.to_string()),
+                    _ => out.push(l.to_string()),
+                }
+                if i == ls {
+                    header = out.len() - 1;
+                }
+                if i + 1 == le {
+                    // New keys go after the group's last setting, before any blank lines.
+                    let mut at = out.len();
+                    while at > header + 1 && out[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    for (k, v) in set.drain(..) {
+                        out.insert(at, format!("{k}={v}"));
+                        at += 1;
+                    }
                 }
             }
-            // New keys go after the group's last setting, before any blank lines.
-            let mut at = out.len();
-            while at > s + 1 && out[at - 1].trim().is_empty() {
-                at -= 1;
-            }
-            for (k, v) in set {
-                out.insert(at, format!("{k}={v}"));
-                at += 1;
-            }
-            out.extend(lines[e..].iter().map(|l| l.to_string()));
         }
-        _ => {
+        None => {
             out.extend(lines.iter().map(|l| l.to_string()));
             if out.last().is_some_and(|l| !l.trim().is_empty()) {
                 out.push(String::new());
@@ -241,7 +277,7 @@ pub(crate) fn rewrite_kxkbrc(text: &str, want: &Layout) -> (String, usize, usize
             out.extend(set.into_iter().map(|(k, v)| format!("{k}={v}")));
         }
     }
-    (out.join("\n") + "\n", index, count)
+    (out.join("\n") + "\n", index, list)
 }
 
 // ------------------------------------------------------------------ the guest
@@ -265,41 +301,56 @@ cat ~/.config/kxkbrc 2>/dev/null
 }
 
 /// Write kxkbrc if it changed and have KWin reload it; wait for KWin's new layout list (its
-/// entries are `(layout, display name, long name)`) and select the layout. If KWin cannot load
-/// the new list, the previous file comes back.
-fn apply_script(text: &str, index: usize, count: usize, want: &Layout) -> String {
-    let l = &want.layout;
+/// entries are `(layout, display name, long name)`, matched layout by layout) and select the
+/// layout. One update at a time (a lock in ~/.config), finished within the Mac's 10-second
+/// wait. If KWin cannot load the new list, the previous file comes back, unless something
+/// else wrote the file meanwhile. A symlinked kxkbrc stays a symlink.
+fn apply_script(text: &str, index: usize, list: &[Layout]) -> String {
+    let count = list.len();
+    let pattern = format!("'a(sss) {count} '{}*", list.iter().map(|l| format!("'\"{}\" '", l.layout)).collect::<Vec<_>>().join("*"));
     format!(
         r#"{ENV}mkdir -p ~/.config
 cd ~/.config
+if command -v flock >/dev/null; then
+  exec 9>.deskvm-kxkbrc.lock
+  flock -w 2 9 || {{ echo "another keyboard update is running" >&2; exit 1; }}
+fi
+end=$((SECONDS + 5))
+new=$(mktemp .deskvm-kxkbrc.XXXXXX)
+before=
+trap 'rm -f "$new" ${{before:+"$before"}}' EXIT
+cat > "$new" <<'DESKVM_KXKBRC'
+{text}DESKVM_KXKBRC
 changed=0
-if ! cmp -s kxkbrc - <<'DESKVM_KXKBRC'
-{text}DESKVM_KXKBRC
-then
-  if [ -f kxkbrc ]; then cp kxkbrc kxkbrc.deskvm-before; else rm -f kxkbrc.deskvm-before; fi
-  cat > kxkbrc.deskvm <<'DESKVM_KXKBRC'
-{text}DESKVM_KXKBRC
-  mv kxkbrc.deskvm kxkbrc
-  busctl --user emit /Layouts org.kde.keyboard reloadConfig
+if ! cmp -s kxkbrc "$new"; then
+  if [ -e kxkbrc ]; then before=$(mktemp .deskvm-kxkbrc-before.XXXXXX); cat kxkbrc > "$before"; fi
+  cat "$new" > kxkbrc
   changed=1
 fi
-[ {count} -ge 2 ] || exit 0
-for i in $(seq 40); do
-  list=$(busctl --user --timeout=1 call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayoutsList 2>/dev/null)
-  case "$list" in "a(sss) {count} "*'"{l}" "'*) break ;; esac
-  sleep 0.05
-done
-case "$list" in
-  "a(sss) {count} "*'"{l}" "'*) ;;
-  *)
-    if [ $changed = 1 ]; then
-      if [ -f kxkbrc.deskvm-before ]; then mv kxkbrc.deskvm-before kxkbrc; else rm -f kxkbrc; fi
-      busctl --user emit /Layouts org.kde.keyboard reloadConfig
+if [ {count} -lt 2 ]; then
+  [ $changed = 0 ] || busctl --user emit /Layouts org.kde.keyboard reloadConfig
+  exit 0
+fi
+loaded() {{
+  case "$(busctl --user --timeout=1 call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayoutsList 2>/dev/null)" in
+    {pattern}) return 0 ;;
+  esac
+  return 1
+}}
+if ! loaded; then
+  busctl --user emit /Layouts org.kde.keyboard reloadConfig
+  until loaded; do
+    if [ $SECONDS -ge $end ]; then
+      if [ $changed = 1 ] && cmp -s kxkbrc "$new"; then
+        if [ -n "$before" ]; then cat "$before" > kxkbrc; else rm -f kxkbrc; fi
+        busctl --user emit /Layouts org.kde.keyboard reloadConfig
+      fi
+      echo "KWin did not load the new layout list" >&2
+      exit 1
     fi
-    echo "KWin did not load the new layout list ($list)" >&2
-    exit 1 ;;
-esac
-rm -f kxkbrc.deskvm-before
+    sleep 0.05
+  done
+fi
 busctl --user --timeout=2 call org.kde.keyboard /Layouts org.kde.KeyboardLayouts setLayout u {index} >/dev/null
 "#
     )
@@ -327,11 +378,11 @@ fn apply(cfg: &Config, want: &Layout) -> Result<Outcome, String> {
     if head.lines().any(|l| l == "novariant") {
         want.variant.clear();
     }
-    let (text, index, count) = rewrite_kxkbrc(file, &want);
+    let (text, index, list) = rewrite_kxkbrc(file, &want);
     if text.contains("DESKVM_KXKBRC") {
         return Err("kxkbrc contains the script's delimiter".into());
     }
-    crate::ops::ssh_run(cfg, &apply_script(&text, index, count, &want), Duration::from_secs(10))?;
+    crate::ops::ssh_run(cfg, &apply_script(&text, index, &list), Duration::from_secs(10))?;
     Ok(Outcome::Applied)
 }
 
@@ -341,44 +392,64 @@ fn apply(cfg: &Config, want: &Layout) -> Result<Outcome, String> {
 static WANTED: Mutex<Option<Layout>> = Mutex::new(None);
 /// What each VM was given last, and the KWin session it was given to.
 static APPLIED: Mutex<BTreeMap<String, (Layout, String)>> = Mutex::new(BTreeMap::new());
-/// A layout a VM could not take (no session yet, an error) and when to try it again, so the
-/// monitor does not retry every few seconds. Another layout is tried at once.
-static LATER: Mutex<BTreeMap<String, (Instant, Layout)>> = Mutex::new(BTreeMap::new());
-/// One guest update at a time: the monitor and the change worker can both call `sync`.
-static APPLYING: Mutex<()> = Mutex::new(());
+/// A layout a VM could not take (no session yet, an error), in which KWin session, when to
+/// try again and how many times it failed: each failure doubles the wait, up to ten minutes,
+/// so a guest without KWin is not asked every few seconds forever. Another layout or a new
+/// session is tried at once.
+static LATER: Mutex<BTreeMap<String, (Instant, Layout, String, u32)>> = Mutex::new(BTreeMap::new());
+/// VMs with an update running. Updates run on their own thread, one per VM at a time, so
+/// neither the monitor nor other VMs wait for a slow guest.
+static BUSY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static KICK: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+fn up_to_date(name: &str, want: &Layout, session: &str) -> bool {
+    APPLIED.lock().unwrap().get(name).is_some_and(|(l, s)| l == want && s == session)
+        || LATER.lock().unwrap().get(name).is_some_and(|(t, l, s, _)| l == want && s == session && Instant::now() < *t)
+}
 
 /// Bring `cfg`'s VM to the Mac's layout if its setting is on and it does not have it yet.
 /// `session` names the guest's desktop session (it changes when KWin restarts); the monitor
-/// calls this after each successful look at the guest.
+/// calls this after each successful look at the guest. Returns at once: the update runs on
+/// its own thread.
 pub(crate) fn sync(cfg: &Config, session: &str) {
     if !cfg.supports_apps() || !crate::integrations::effective(cfg).keyboard_language {
         forget(&cfg.name);
         return;
     }
     let Some(want) = WANTED.lock().unwrap().clone() else { return };
-    let _one = APPLYING.lock().unwrap();
-    if APPLIED.lock().unwrap().get(&cfg.name) == Some(&(want.clone(), session.to_string())) {
+    if up_to_date(&cfg.name, &want, session) || !BUSY.lock().unwrap().insert(cfg.name.clone()) {
         return;
     }
-    if LATER.lock().unwrap().get(&cfg.name).is_some_and(|(t, l)| *l == want && Instant::now() < *t) {
-        return;
-    }
-    match apply(cfg, &want) {
-        Ok(Outcome::Applied) => {
-            LATER.lock().unwrap().remove(&cfg.name);
-            APPLIED.lock().unwrap().insert(cfg.name.clone(), (want.clone(), session.to_string()));
-            crate::vm_log(cfg, &format!("Keyboard layout: {} (follows the Mac)", want.label()));
+    let (cfg, session) = (cfg.clone(), session.to_string());
+    std::thread::spawn(move || {
+        let mut want = want;
+        loop {
+            match apply(&cfg, &want) {
+                Ok(Outcome::Applied) => {
+                    LATER.lock().unwrap().remove(&cfg.name);
+                    APPLIED.lock().unwrap().insert(cfg.name.clone(), (want.clone(), session.clone()));
+                    crate::vm_log(&cfg, &format!("Keyboard layout: {} (follows the Mac)", want.label()));
+                }
+                Ok(Outcome::Skipped(why)) => later(&cfg, &want, &session, &why),
+                Err(e) => later(&cfg, &want, &session, &e),
+            }
+            // The Mac changed again meanwhile: follow it now rather than at the next round.
+            match WANTED.lock().unwrap().clone() {
+                Some(next) if next != want && !up_to_date(&cfg.name, &next, &session) => want = next,
+                _ => break,
+            }
         }
-        Ok(Outcome::Skipped(why)) => {
-            LATER.lock().unwrap().insert(cfg.name.clone(), (Instant::now() + Duration::from_secs(20), want.clone()));
-            note_once(cfg, &format!("Keyboard layout {} not set: {why}", want.label()));
-        }
-        Err(e) => {
-            LATER.lock().unwrap().insert(cfg.name.clone(), (Instant::now() + Duration::from_secs(20), want.clone()));
-            note_once(cfg, &format!("Keyboard layout {} not set: {e}", want.label()));
-        }
-    }
+        BUSY.lock().unwrap().remove(&cfg.name);
+    });
+}
+
+fn later(cfg: &Config, want: &Layout, session: &str, why: &str) {
+    let mut later = LATER.lock().unwrap();
+    let tries = later.get(&cfg.name).filter(|(_, l, s, _)| l == want && s == session).map_or(0, |x| x.3) + 1;
+    let wait = Duration::from_secs((20u64 << (tries - 1).min(5)).min(600));
+    later.insert(cfg.name.clone(), (Instant::now() + wait, want.clone(), session.to_string(), tries));
+    drop(later);
+    note_once(cfg, &format!("Keyboard layout {} not set: {why}", want.label()));
 }
 
 fn note_once(cfg: &Config, line: &str) {
@@ -476,10 +547,12 @@ pub(crate) fn start(mtm: objc2::MainThreadMarker) {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
+                // Only guests the monitor has looked at successfully (not installing, not
+                // settling, reachable); the monitor brings the others along when it can.
                 for name in crate::ops::watched() {
-                    let session = crate::ops::guest_info(&name).map(|i| i.session().to_string()).unwrap_or_default();
+                    let Some(info) = crate::ops::guest_info(&name) else { continue };
                     if let Ok(cfg) = Config::load(&name) {
-                        sync(&cfg, &session);
+                        sync(&cfg, info.session());
                     }
                 }
             }
@@ -515,8 +588,8 @@ mod tests {
     fn print_apply_script() {
         let text = std::fs::read_to_string(std::env::var("DESKVM_KXKBRC_IN").unwrap()).unwrap();
         let want = Layout::new(&std::env::var("DESKVM_LAYOUT").unwrap(), "");
-        let (new, index, count) = rewrite_kxkbrc(&text, &want);
-        print!("{}", apply_script(&new, index, count, &want));
+        let (new, index, list) = rewrite_kxkbrc(&text, &want);
+        print!("{}", apply_script(&new, index, &list));
     }
 
     #[test]
@@ -534,6 +607,8 @@ mod tests {
         assert_eq!(xkb_for("com.apple.keylayout.Unknown", &["xx".into()]), None);
         assert_eq!(xkb_for("com.apple.keylayout.Unknown", &[]), None);
         assert_eq!(xkb_for("com.apple.inputmethod.Kotoeri", &["ja".into()]), None);
+        // A third-party layout bundle: its language decides.
+        assert_eq!(xkb_for("org.unknown.keylayout.MyHebrew", &["he".into()]), Some(l("il", "")));
     }
 
     #[test]
@@ -593,13 +668,53 @@ mod tests {
         let (text, index, _) = rewrite_kxkbrc("[Layout]\nLayoutList=de\nVariantList=mac\nDisplayNames=DE\nOptions=x\n", &l("il", ""));
         assert!(text.contains("LayoutList=us,de,il\n"), "{text}");
         assert!(text.contains("VariantList=,mac,\n"));
-        assert!(text.contains("DisplayNames=,,\n"));
+        // Display names stay with their layouts.
+        assert!(text.contains("DisplayNames=,DE,\n"), "{text}");
         assert!(text.contains("Options=x\n"));
         assert_eq!(index, 2);
         // Already there: selected, not added again.
         let (text, index, _) = rewrite_kxkbrc("[Layout]\nLayoutList=us,il\nVariantList=,\n", &l("il", ""));
         assert!(text.contains("LayoutList=us,il\n"));
         assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn display_names_follow_their_layouts() {
+        let (text, ..) = rewrite_kxkbrc("[Layout]\nLayoutList=us,de,fr,es\nVariantList=,,,\nDisplayNames=US,DE,FR,ES\n", &l("il", ""));
+        assert!(text.contains("LayoutList=us,fr,es,il\n"), "{text}");
+        assert!(text.contains("DisplayNames=US,FR,ES,\n"), "{text}");
+    }
+
+    #[test]
+    fn four_us_variants_keep_the_wanted_layout() {
+        let (text, index, list) = rewrite_kxkbrc("[Layout]\nLayoutList=us,us,us,us\nVariantList=,intl,dvorak,colemak\n", &l("il", ""));
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[index], l("il", ""));
+        assert!(text.contains("LayoutList=us,us,us,il\n"), "{text}");
+        let (_, index, list) = rewrite_kxkbrc("[Layout]\nLayoutList=us,us,us,us\nVariantList=,intl,dvorak,colemak\n", &l("us", "colemak"));
+        assert_eq!(list[index], l("us", "colemak"));
+    }
+
+    #[test]
+    fn repeated_groups_and_flagged_keys_leave_one_value() {
+        let input = "[Layout]\nLayoutList=de\nOptions=x\n\n[Other]\nA=1\n\n[Layout]\nLayoutList[$i]=fr\nLayoutList=ru\nVariantList=,\n";
+        let (text, _, list) = rewrite_kxkbrc(input, &l("il", ""));
+        // KConfig keeps the last value: the last group is edited, the earlier loses our keys.
+        assert_eq!(list, vec![l("us", ""), l("ru", ""), l("il", "")]);
+        assert_eq!(text.matches("LayoutList").count(), 1, "{text}");
+        assert!(text.contains("Options=x\n") && text.contains("[Other]\nA=1\n"), "{text}");
+        assert!(text.ends_with("[Layout]\nLayoutList=us,ru,il\nVariantList=,,\nUse=true\n"), "{text}");
+        let (again, ..) = rewrite_kxkbrc(&text, &l("il", ""));
+        assert_eq!(again, text);
+    }
+
+    #[test]
+    fn the_guest_script_checks_every_layout_and_cannot_run_twice() {
+        let (text, index, list) = rewrite_kxkbrc(TEMPLATE, &l("il", ""));
+        let script = apply_script(&text, index, &list);
+        assert!(script.contains(r#"'a(sss) 2 ''"us" '*'"il" '*)"#), "{script}");
+        assert!(script.contains("flock -w 2 9") && script.contains("mktemp") && script.contains("cmp -s kxkbrc \"$new\""));
+        assert!(!script.contains("mv "), "a symlinked kxkbrc must stay a symlink");
     }
 
     #[test]
