@@ -1154,31 +1154,39 @@ pub(crate) fn restore_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
     take_snapshot(cfg, &format!("Before restoring, {}", when(now_secs())))?;
     // Saved memory belongs to the disk being replaced.
     let _ = std::fs::remove_file(crate::suspend_file(cfg));
-    let conf = cfg.dir.join("vm.conf");
-    let kept = cfg.dir.join("vm.conf.before-restore");
-    std::fs::copy(&conf, &kept).map_err(|e| e.to_string())?;
     for f in SNAPSHOT_FILES {
         let tmp = cfg.dir.join(format!("{f}.restore"));
         let _ = std::fs::remove_file(&tmp);
-        clone_file(&dir.join(f), &tmp)?;
+        if f == "vm.conf" {
+            // The snapshot's settings with this VM's own ssh port, folders, forwarding and
+            // integration settings, written in one step: what the VM may share is the owner's
+            // current choice, not the snapshot's.
+            let snap = std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())?;
+            let now = std::fs::read_to_string(cfg.dir.join(f)).map_err(|e| e.to_string())?;
+            std::fs::write(&tmp, merge_restored_conf(&snap, &now)).map_err(|e| e.to_string())?;
+        } else {
+            clone_file(&dir.join(f), &tmp)?;
+        }
         std::fs::rename(&tmp, cfg.dir.join(f)).map_err(|e| e.to_string())?;
     }
-    // Keep this VM's own identity fields that a snapshot's vm.conf might predate, and what the
-    // VM may share: the owner's current choice, not the snapshot's. If that fails, the VM keeps
-    // its current settings file rather than the snapshot's.
-    let keep = Config::load(&cfg.name).and_then(|mut restored| {
-        restored.ssh_port = cfg.ssh_port;
-        restored.shares = cfg.shares.clone();
-        restored.autoforward = cfg.autoforward;
-        restored.integrations = cfg.integrations.clone();
-        restored.save().map_err(|e| e.to_string())
-    });
-    if let Err(e) = keep {
-        std::fs::rename(&kept, &conf).map_err(|e| e.to_string())?;
-        return Err(format!("restored the disk, but kept the VM's current settings: {e}"));
+    Config::load(&cfg.name).map(|_| ())
+}
+
+/// A snapshot's vm.conf with the current file's lines for the settings that belong to the VM
+/// now, not to the moment of the snapshot.
+fn merge_restored_conf(snapshot: &str, current: &str) -> String {
+    let own = |line: &str| {
+        line.split_once('=').is_some_and(|(k, _)| {
+            let k = k.trim();
+            matches!(k, "ssh_port" | "shares" | "autoforward") || crate::integrations::KEYS.contains(&k)
+        })
+    };
+    let mut out = String::new();
+    for line in snapshot.lines().filter(|l| !own(l)).chain(current.lines().filter(|l| own(l))) {
+        out.push_str(line);
+        out.push('\n');
     }
-    let _ = std::fs::remove_file(&kept);
-    Ok(())
+    out
 }
 
 pub(crate) fn delete_snapshot(cfg: &Config, id: &str) -> Result<(), String> {
@@ -1482,4 +1490,15 @@ fn sparsify(path: &Path) -> Result<(), String> {
         punch(start, pos - pos % BLOCK as u64)?;
     }
     f.sync_all().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_restored_snapshot_keeps_the_vms_current_policy() {
+        let snap = "# deskvm\ncpus=2\nssh_port=2222\nshares=old|rw|/tmp/old\nclipboard=both\negress=open\negress_allow=\n";
+        let now = "# deskvm\ncpus=4\nssh_port=2231\nshares=\nautoforward=0\nclipboard=off\negress=limited\negress_allow=github.com\nssh=off\n";
+        let merged = super::merge_restored_conf(snap, now);
+        assert_eq!(merged, "# deskvm\ncpus=2\nssh_port=2231\nshares=\nautoforward=0\nclipboard=off\negress=limited\negress_allow=github.com\nssh=off\n");
+    }
 }

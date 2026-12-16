@@ -47,7 +47,7 @@ type egressBlock struct {
 	Count  int
 	First  time.Time
 	Last   time.Time
-	bumped time.Time // when a repeat last moved it to a new seq
+	woke   time.Time // when it last woke a waiting reader
 }
 
 // learnedAddr holds the allowed names an address was resolved from (CDNs share addresses),
@@ -114,10 +114,9 @@ func (p *egressPolicy) macAllowedLocked() bool {
 	return !p.limited || p.exact[egressHostName]
 }
 
-// isMac answers whether addr is the Mac. When the Mac's addresses cannot be read, every
-// address counts as the Mac: the check fails closed.
-func isMac(addr netip.Addr, macs []netip.Addr, err error) bool {
-	if addr.IsLoopback() || err != nil {
+// isMac answers whether addr is the Mac.
+func isMac(addr netip.Addr, macs []netip.Addr) bool {
+	if addr.IsLoopback() {
 		return true
 	}
 	for _, a := range macs {
@@ -366,7 +365,13 @@ func (p *egressPolicy) Addr(addr netip.Addr, port int, proto string) bool {
 	if !p.limited {
 		return true
 	}
-	if isMac(addr, macs, macErr) {
+	// The Mac's addresses could not be read: no address can be told apart from the Mac's, so
+	// only the Mac's loopback entry (if allowed) works until they can.
+	if macErr != nil && !addr.IsLoopback() {
+		p.recordLocked("address", addr.String(), port, proto, "")
+		return false
+	}
+	if isMac(addr, macs) {
 		if p.macAllowedLocked() {
 			return true
 		}
@@ -401,10 +406,12 @@ func (p *egressPolicy) recordLocked(kind, target string, port int, proto, name s
 		if name != "" {
 			b.Name = name
 		}
-		// A repeat reaches the app again with its new count, at most once a second.
-		if now.Sub(b.bumped) >= time.Second {
-			p.seq++
-			b.Seq, b.bumped = p.seq, now
+		// A repeat reaches the app again with its new count: at once at most once a second,
+		// otherwise with the reader's next poll.
+		p.seq++
+		b.Seq = p.seq
+		if now.Sub(b.woke) >= time.Second {
+			b.woke = now
 			close(p.wake)
 			p.wake = make(chan struct{})
 		}
@@ -420,7 +427,7 @@ func (p *egressPolicy) recordLocked(kind, target string, port int, proto, name s
 		delete(p.blocks, oldest)
 	}
 	p.seq++
-	p.blocks[key] = &egressBlock{Seq: p.seq, Kind: kind, Target: target, Port: port, Proto: proto, Name: name, Count: 1, First: now, Last: now, bumped: now}
+	p.blocks[key] = &egressBlock{Seq: p.seq, Kind: kind, Target: target, Port: port, Proto: proto, Name: name, Count: 1, First: now, Last: now, woke: now}
 	close(p.wake)
 	p.wake = make(chan struct{})
 }
@@ -446,7 +453,7 @@ func (p *egressPolicy) Since(seq uint64, wait time.Duration) ([]egressBlock, uin
 		select {
 		case <-wake:
 		case <-deadline:
-			return nil, latest, limited
+			wait = 0 // one last look, then return
 		}
 	}
 }

@@ -164,6 +164,12 @@ pub(crate) fn outside_deskvm(folder: &std::path::Path) -> Result<(), String> {
 fn outside(root: &std::path::Path, folder: &std::path::Path) -> Result<(), String> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let path = std::fs::canonicalize(folder).map_err(|_| format!("{} is not a folder", folder.display()))?;
+    // vm.conf keeps shares as `name|rw|path;…`, one setting per line.
+    for p in [folder, path.as_path()] {
+        if p.to_string_lossy().contains([';', '|', '\n', '\r']) {
+            return Err(format!("{} has a character DeskVM cannot store in a share (; | or a line break); rename it first.", p.display()));
+        }
+    }
     if path.starts_with(&root) || root.starts_with(&path) {
         return Err(format!("{} holds DeskVM's own files ({}); share a folder outside it.", path.display(), root.display()));
     }
@@ -234,6 +240,9 @@ mod tests {
         assert!(super::outside(&root, &base.join("home")).is_err());
         assert!(super::outside(&root, &other).is_ok());
         assert!(super::outside(&root, &base.join("missing")).is_err());
+        let odd = base.join("a;x|rw|vms");
+        std::fs::create_dir_all(&odd).unwrap();
+        assert!(super::outside(&root, &odd).is_err(), "a path that vm.conf would split");
         let _ = std::fs::remove_dir_all(&base);
     }
 

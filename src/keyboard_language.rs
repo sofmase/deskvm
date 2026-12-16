@@ -317,8 +317,11 @@ fn apply_script(text: &str, sum: &str, index: usize, list: &[Layout]) -> String 
 cd ~/.config
 exec 9>.deskvm-kxkbrc.lock
 flock -w 2 9 || {{ echo "another keyboard update is running" >&2; exit 1; }}
-[ "$(cat kxkbrc 2>/dev/null | sha256sum | cut -c1-64)" = "{sum}" ] || {{ echo "kxkbrc changed while DeskVM was reading it" >&2; exit 1; }}
-target=$(readlink -f kxkbrc) || target=$HOME/.config/kxkbrc
+if [ -L kxkbrc ]; then
+  target=$(readlink -f kxkbrc) || {{ echo "kxkbrc links into a folder that does not exist" >&2; exit 1; }}
+else
+  target=$PWD/kxkbrc
+fi
 dir=$(dirname "$target")
 end=$((SECONDS + 5))
 ours=$(mktemp "$dir/.deskvm-kxkbrc.XXXXXX") || exit 1
@@ -334,6 +337,7 @@ put() {{
 changed=0
 if ! cmp -s "$target" "$ours"; then
   if [ -e "$target" ]; then before=$(mktemp "$dir/.deskvm-kxkbrc-before.XXXXXX") && cp -p "$target" "$before" || exit 1; fi
+  [ "$(cat "$target" 2>/dev/null | sha256sum | cut -c1-64)" = "{sum}" ] || {{ echo "kxkbrc changed while DeskVM was reading it" >&2; exit 1; }}
   put "$ours" || exit 1
   changed=1
 fi
@@ -352,7 +356,7 @@ if [ $changed = 1 ] || ! loaded; then
   until loaded; do
     if [ $SECONDS -ge $end ]; then
       if [ $changed = 1 ] && cmp -s "$target" "$ours"; then
-        if [ -n "$before" ]; then put "$before"; else rm -f "$target"; fi
+        if [ -n "$before" ]; then mv -f "$before" "$target" && before=; else rm -f "$target"; fi
         busctl --user emit /Layouts org.kde.keyboard reloadConfig
       fi
       echo "KWin did not load the new layout list" >&2
@@ -730,6 +734,8 @@ mod tests {
         assert!(script.contains("flock -w 2 9") && script.contains(&format!("= \"{}\" ]", "0".repeat(64))));
         // Replaced in one step, through a symlink to its target.
         assert!(script.contains("readlink -f kxkbrc") && script.contains("mv -f \"$tmp\" \"$target\""));
+        // The saved file comes back by a rename, never a copy that could fail halfway.
+        assert!(script.contains("mv -f \"$before\" \"$target\""));
     }
 
     #[test]

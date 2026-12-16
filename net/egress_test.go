@@ -161,11 +161,11 @@ func TestEgressSinceWaitsForARefusal(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(50 * time.Millisecond)
-	p.Name("first.example.") // a repeat counts, but does not wake
+	p.Name("first.example.") // a repeat counts and comes with the next answer
 	p.Name("second.example.")
 	select {
 	case b := <-done:
-		if len(b) != 1 || b[0].Target != "second.example" {
+		if len(b) != 2 || b[0].Target != "first.example" || b[0].Count != 2 || b[1].Target != "second.example" {
 			t.Fatalf("woke with %+v", b)
 		}
 	case <-time.After(3 * time.Second):
@@ -177,7 +177,7 @@ func TestEgressSinceWaitsForARefusal(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	writeEgressText(&buf, true, seq, all)
-	if !strings.HasPrefix(buf.String(), "mode=limited\nseq=1\nblock\t1\tname\tfirst.example\t0\tdns\t\t2\t") {
+	if !strings.HasPrefix(buf.String(), "mode=limited\nseq=1\nblock\t2\tname\tfirst.example\t0\tdns\t\t2\t") {
 		t.Fatalf("text format:\n%s", buf.String())
 	}
 }
@@ -275,10 +275,23 @@ func TestEgressMacCheckFailsClosedAndMappedNetworks(t *testing.T) {
 	if p.Addr(netip.MustParseAddr("10.1.2.3"), 443, "tcp") {
 		t.Fatal("the Mac's new address needs host.deskvm.internal")
 	}
-	// Unreadable Mac addresses: nothing is reachable without the Mac's entry.
+	// Unreadable Mac addresses: nothing but loopback can be told apart from the Mac, so nothing
+	// else is reachable, even with the Mac's entry.
 	macs, macErr = nil, os.ErrPermission
 	if p.Addr(netip.MustParseAddr("10.9.9.9"), 443, "tcp") {
 		t.Fatal("the Mac check must fail closed")
+	}
+	if err := os.WriteFile(path, []byte("mode limited\nallow 10.0.0.0/8\nallow host.deskvm.internal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.load(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Addr(netip.MustParseAddr("8.8.8.8"), 443, "tcp") || p.Addr(netip.MustParseAddr("10.9.9.9"), 443, "tcp") {
+		t.Fatal("the Mac's entry must not open other addresses when the Mac's cannot be read")
+	}
+	if !p.Addr(netip.MustParseAddr("127.0.0.1"), 22, "tcp") {
+		t.Fatal("the Mac's loopback with its entry")
 	}
 }
 
@@ -297,14 +310,21 @@ func TestEgressRepeatedRefusalReachesTheApp(t *testing.T) {
 	}
 	p.Name("blocked.example.")
 	_, seq, _ := p.Since(0, 0)
-	p.Name("blocked.example.") // within a second: counted, not raised again
-	if got, _, _ := p.Since(seq, 0); len(got) != 0 {
-		t.Fatalf("a repeat within a second is raised: %+v", got)
+	wake := p.wake
+	p.Name("blocked.example.") // within a second: no wake-up, but the next poll gets it
+	if p.wake != wake {
+		t.Fatal("a repeat within a second must not wake the reader")
+	}
+	got, seq, _ := p.Since(seq, 10*time.Millisecond)
+	if len(got) != 1 || got[0].Count != 2 {
+		t.Fatalf("a repeat must reach the reader's next poll with its count: %+v", got)
 	}
 	now = now.Add(2 * time.Second)
 	p.Name("blocked.example.")
-	got, _, _ := p.Since(seq, 0)
-	if len(got) != 1 || got[0].Count != 3 {
+	if p.wake == wake {
+		t.Fatal("a later repeat wakes the reader")
+	}
+	if got, _, _ := p.Since(seq, 0); len(got) != 1 || got[0].Count != 3 {
 		t.Fatalf("a later repeat must reach the app with its count: %+v", got)
 	}
 }
