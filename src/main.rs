@@ -1501,6 +1501,21 @@ struct VmIvars {
     apps_mode: Cell<bool>,
 }
 
+/// Copy is offered only over the VM's screen in the Desktop window, not over its controls.
+fn desktop_drag_op(w: &VmWindow, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+    use objc2_app_kit::NSDraggingInfo as _;
+    let over = w.ivars().view.get().is_some_and(|v| {
+        let p = v.convertPoint_fromView(info.draggingLocation(), None);
+        let b = v.bounds().size;
+        p.x >= 0.0 && p.y >= 0.0 && p.x <= b.width && p.y <= b.height
+    });
+    if over && apps::drop_allowed(&w.ivars().cfg.name) {
+        objc2_app_kit::NSDragOperation::Copy
+    } else {
+        objc2_app_kit::NSDragOperation::None
+    }
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -1563,28 +1578,13 @@ define_class!(
 
         // Files from Finder dropped on the desktop window (the window forwards these to us).
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
-            if apps::drop_allowed(&self.ivars().cfg.name) {
-                objc2_app_kit::NSDragOperation::Copy
-            } else {
-                objc2_app_kit::NSDragOperation::None
-            }
+        fn dragging_entered(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            desktop_drag_op(self, info)
         }
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
-            use objc2_app_kit::NSDraggingInfo as _;
-            // Copy only over the VM's screen, not over the window's controls.
-            let over = self.ivars().view.get().is_some_and(|v| {
-                let p = v.convertPoint_fromView(info.draggingLocation(), None);
-                let b = v.bounds().size;
-                p.x >= 0.0 && p.y >= 0.0 && p.x <= b.width && p.y <= b.height
-            });
-            if over && apps::drop_allowed(&self.ivars().cfg.name) {
-                objc2_app_kit::NSDragOperation::Copy
-            } else {
-                objc2_app_kit::NSDragOperation::None
-            }
+            desktop_drag_op(self, info)
         }
 
         #[unsafe(method(performDragOperation:))]
@@ -1593,7 +1593,7 @@ define_class!(
             let name = &self.ivars().cfg.name;
             let files = apps::dragged_files(info);
             let Some(view) = self.ivars().view.get() else { return objc2::runtime::Bool::NO };
-            if files.is_empty() || !apps::drop_allowed(name) {
+            if files.is_empty() || files.len() > crate::filedrag::MAX_FILES || !apps::drop_allowed(name) {
                 return objc2::runtime::Bool::NO;
             }
             // The guest screen fills VZ's view (not flipped: y grows upwards).

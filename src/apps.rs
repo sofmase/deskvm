@@ -687,14 +687,16 @@ fn on_main(conn: u64, msg: Msg) {
                 // lets files out; the list is read after that. A repeat for a drag under way is
                 // ignored; any other answer is refused.
                 let active = serial != 0 && c.windows.values().any(|v| v.ivars().out.get() == serial);
-                let allowed = serial != 0 && !active && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm());
-                let view = c.windows.values().find(|v| allowed && v.ivars().probe.get() == serial && v.ivars().out.get() == 0).cloned();
+                // The answer to an open probe is consumed now, whatever comes of it.
+                let view = c.windows.values().find(|v| serial != 0 && !active && v.ivars().probe.get() == serial).cloned();
                 if let Some(v) = &view {
-                    v.ivars().probe.set(u32::MAX);
+                    v.ivars().probe.set(0);
                 }
-                let paths = if view.is_some() { crate::filedrag::parse_uri_list(&uris) } else { Vec::new() };
+                let allowed = view.as_ref().is_some_and(|v| v.ivars().out.get() == 0)
+                    && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm());
+                let paths = if allowed { crate::filedrag::parse_uri_list(&uris) } else { Vec::new() };
                 match view {
-                    Some(v) if !paths.is_empty() => drag_out = Some((v, serial, paths)),
+                    Some(v) if allowed && !paths.is_empty() => drag_out = Some((v, serial, paths)),
                     _ if serial != 0 && !active => {
                         let _ = c.tx.send(Out::new(DRAG_OUT_END).u32(serial).done());
                     }
@@ -723,7 +725,7 @@ fn on_main(conn: u64, msg: Msg) {
 fn next_serial() -> u32 {
     loop {
         let s = unsafe { libc::arc4random() };
-        if s != 0 && s != u32::MAX {
+        if s != 0 {
             return s;
         }
     }
@@ -1136,8 +1138,10 @@ pub(crate) struct AppIvars {
     drop_ok: Cell<bool>,
     /// The left button went down here and the VM may give files to the Mac.
     drag_out_ok: Cell<bool>,
-    /// The DRAG_PROBE sent for this press (0: none), and the drag event to start a Mac drag from.
+    /// The DRAG_PROBE waiting for the guest's answer (0: none), whether this press sent one
+    /// already, and the drag event to start a Mac drag from.
     probe: Cell<u32>,
+    probed: Cell<bool>,
     last_drag: RefCell<Option<Retained<NSEvent>>>,
     /// The Mac drag of guest files in progress (its probe serial; 0: none) and its promises.
     out: Cell<u32>,
@@ -1326,6 +1330,7 @@ define_class!(
             self.ivars().drag.set(0);
             self.ivars().left_down.set(!primary);
             self.ivars().probe.set(0);
+            self.ivars().probed.set(false);
             self.ivars().drag_out_ok.set(!primary && self.can_drag_out());
             self.button(e, if primary { 0x112 } else { 0x110 }, true);
         }
@@ -1333,6 +1338,7 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
             self.ivars().probe.set(0);
+            self.ivars().probed.set(false);
             self.ivars().last_drag.replace(None);
             let primary = self.ivars().primary_click.replace(false);
             self.ivars().left_down.set(false);
@@ -1359,7 +1365,7 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> objc2::runtime::Bool {
             let files = dragged_files(info);
-            if !drop_allowed(&self.ivars().vm) || files.is_empty() {
+            if !drop_allowed(&self.ivars().vm) || files.is_empty() || files.len() > crate::filedrag::MAX_FILES {
                 return objc2::runtime::Bool::NO;
             }
             let p = self.convertPoint_fromView(info.draggingLocation(), None);
@@ -1453,6 +1459,7 @@ impl AppView {
             drop_ok: Cell::new(false),
             drag_out_ok: Cell::new(false),
             probe: Cell::new(0),
+            probed: Cell::new(false),
             last_drag: RefCell::new(None),
             out: Cell::new(0),
             promises: RefCell::new(Vec::new()),
@@ -1766,11 +1773,13 @@ impl AppView {
             return;
         }
         self.ivars().last_drag.replace(Some(e.retain()));
-        if self.ivars().probe.get() != 0 || self.over_content(e) {
+        // One probe per press.
+        if self.ivars().probed.get() || self.over_content(e) {
             return;
         }
         let serial = next_serial();
         self.ivars().probe.set(serial);
+        self.ivars().probed.set(true);
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
         self.send(Out::new(DRAG_PROBE).u32(serial).u32(self.ivars().id).f64(p.x).f64(p.y));
     }

@@ -176,7 +176,7 @@ pub(crate) fn copy_from_guest(cfg: &Config, guest_path: &str, dest: &Path) -> Re
     let item = stage.0.join("item");
     let script = format!(
         r#"p={q}
-if [ -d "$p" ]; then printf D; exec tar -C "$p" -cf - .
+if [ -d "$p" ]; then printf D; exec tar --format=gnu --hard-dereference -C "$p" -cf - .
 elif [ -f "$p" ]; then printf F; exec cat -- "$p"
 else echo "no such file: $p" >&2; exit 3; fi"#,
         q = shell_quote(guest_path)
@@ -313,9 +313,17 @@ impl Budget {
         Budget { parent: parent.into(), entries: 0, since_check: u64::MAX }
     }
 
+    /// One more file or folder made; the disk is checked every 256 of them too.
     fn entry(&mut self) -> Result<(), String> {
         self.entries += 1;
-        if self.entries > MAX_ENTRIES { Err(format!("more than {MAX_ENTRIES} files")) } else { Ok(()) }
+        if self.entries > MAX_ENTRIES {
+            return Err(format!("more than {MAX_ENTRIES} files"));
+        }
+        if self.entries % 256 == 1 {
+            self.since_check = u64::MAX;
+            self.room(0)?;
+        }
+        Ok(())
     }
 
     fn room(&mut self, n: u64) -> Result<(), String> {
@@ -367,12 +375,8 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
     let mut zeros = 0;
     let mut h = [0u8; 512];
     loop {
-        match r.read_exact(&mut h) {
-            Ok(()) => (),
-            // GNU tar ends with two zero blocks; a stream that ends between entries is complete.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(why_read(e, "")),
-        }
+        // Only two zero blocks end the archive: anything shorter is a copy cut off.
+        r.read_exact(&mut h).map_err(|e| why_read(e, "the VM's tar ended early"))?;
         if h.iter().all(|&b| b == 0) {
             zeros += 1;
             if zeros == 2 {
@@ -389,6 +393,12 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
         let size = number(&h[124..136]).ok_or("the VM's tar has a bad size")?;
         let pad = size.div_ceil(512) * 512 - size;
         let kind = h[156];
+        // Layouts this reader would copy incompletely are refused, never published in part.
+        match kind {
+            b'1' => return Err("the VM's tar has a hard link (its tar must copy them as files)".into()),
+            b'S' | b'M' => return Err("the VM's tar uses a layout DeskVM does not read (sparse or multi-volume)".into()),
+            _ => (),
+        }
         if matches!(kind, b'L' | b'x') {
             if size > 64 << 10 {
                 return Err("the VM's tar has a name over 64 KB".into());
@@ -398,15 +408,21 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
             budget.copy(r, &mut std::io::sink(), pad)?;
             if kind == b'L' {
                 long = Some(data.split(|&b| b == 0).next().unwrap_or(&[]).to_vec());
-            } else if let Some(path) = pax_path(&data) {
-                long = Some(path);
+            } else {
+                if pax_has(&data, |k| k == b"size" || k.starts_with(b"GNU.sparse")) {
+                    return Err("the VM's tar uses a layout DeskVM does not read (pax size or sparse)".into());
+                }
+                if let Some(path) = pax_path(&data) {
+                    long = Some(path);
+                }
             }
             continue;
         }
         let name = long.take().unwrap_or_else(|| {
             let field = |f: &[u8]| f.split(|&b| b == 0).next().unwrap_or(&[]).to_vec();
             let (name, prefix) = (field(&h[..100]), field(&h[345..500]));
-            if &h[257..262] == b"ustar" && !prefix.is_empty() { [prefix, b"/".to_vec(), name].concat() } else { name }
+            // POSIX ustar only: in GNU headers these bytes are other fields.
+            if &h[257..263] == b"ustar\0" && !prefix.is_empty() { [prefix, b"/".to_vec(), name].concat() } else { name }
         });
         let skip = |r: &mut _, budget: &mut Budget| budget.copy(r, &mut std::io::sink(), size + pad);
         let Some(rel) = relative(&name)? else {
@@ -415,11 +431,11 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
         };
         match kind {
             b'0' | 0 | b'7' => {
+                if let Some(dir) = rel.parent() {
+                    make_dirs(root, dir, budget)?;
+                }
                 budget.entry()?;
                 let path = root.join(&rel);
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
                 use std::os::unix::fs::OpenOptionsExt;
                 let exec = octal(&h[100..108]).is_some_and(|m| m & 0o111 != 0);
                 let mut f = std::fs::OpenOptions::new()
@@ -432,8 +448,7 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
                 budget.copy(r, &mut std::io::sink(), pad)?;
             }
             b'5' => {
-                budget.entry()?;
-                std::fs::create_dir_all(root.join(&rel)).map_err(|e| e.to_string())?;
+                make_dirs(root, &rel, budget)?;
                 skip(r, budget)?;
             }
             _ => skip(r, budget)?,
@@ -472,6 +487,38 @@ fn number(f: &[u8]) -> Option<u64> {
     } else {
         octal(f)
     }
+}
+
+/// Make each missing folder of `rel` under `root`, one at a time and each counted: only folders
+/// this copy made are ever walked through.
+fn make_dirs(root: &Path, rel: &Path, budget: &mut Budget) -> Result<(), String> {
+    let mut path = root.to_path_buf();
+    for part in rel.components() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => (),
+            Ok(_) => return Err(format!("{} is a file and a folder in the VM's tar", rel.display())),
+            Err(_) => {
+                budget.entry()?;
+                std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", rel.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a pax header has a record whose key passes `key`.
+fn pax_has(data: &[u8], key: impl Fn(&[u8]) -> bool) -> bool {
+    let mut rest = data;
+    while let Some(sp) = rest.iter().position(|&b| b == b' ') {
+        let Some(len) = std::str::from_utf8(&rest[..sp]).ok().and_then(|s| s.parse::<usize>().ok()) else { return true };
+        let Some(rec) = rest.get(sp + 1..len) else { return true };
+        if key(rec.split(|&b| b == b'=').next().unwrap_or(&[])) {
+            return true;
+        }
+        rest = &rest[len..];
+    }
+    !rest.is_empty()
 }
 
 /// The `path` record of a pax header.
@@ -584,7 +631,6 @@ mod tests {
         tar.extend(entry("./sub/", b'5', "", 0o755, b""));
         tar.extend(entry("./sub/run", b'0', "", 0o4755, b"#!/bin/sh"));
         tar.extend(entry("./out", b'2', &o, 0o777, b""));
-        tar.extend(entry("./hard", b'1', &format!("{o}/keep"), 0o644, b""));
         tar.extend(entry("./pipe", b'6', "", 0o644, b""));
         tar.extend(entry("././@LongLink", b'L', "", 0o644, format!("./{}/deep.txt\0", "d".repeat(150)).as_bytes()));
         tar.extend(entry("./trunc", b'0', "", 0o644, b"long"));
@@ -598,6 +644,60 @@ mod tests {
         assert_eq!(std::fs::metadata(dest.join("sub/run")).unwrap().permissions().mode() & 0o7777, 0o755);
         assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"mine");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_tar_that_would_be_copied_in_part_is_refused() {
+        let root = scratch("partial");
+        let ok = entry("./a", b'0', "", 0o644, b"x");
+        let end = vec![0u8; 1024];
+        let pax = |rec: &str| entry("./pax", b'x', "", 0o644, format!("{} {rec}\n", rec.len() + 2 + (rec.len() + 2).to_string().len()).as_bytes());
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("no end", ok.clone()),
+            ("half a header", [ok.clone(), vec![1u8; 100]].concat()),
+            ("nothing", Vec::new()),
+            ("hard link", [entry("./h", b'1', "a", 0o644, b""), end.clone()].concat()),
+            ("sparse", [entry("./s", b'S', "", 0o644, b""), end.clone()].concat()),
+            ("pax size", [pax("size=5"), ok.clone(), end.clone()].concat()),
+            ("dangling long name", entry("././@LongLink", b'L', "", 0o644, b"./x\0")),
+        ];
+        for (what, tar) in cases {
+            let dest = root.join(what.replace(' ', "-"));
+            std::fs::create_dir(&dest).unwrap();
+            assert!(untar(&mut &tar[..], &dest, &mut Budget::new(&root)).is_err(), "{what}");
+        }
+        let dest = root.join("whole");
+        std::fs::create_dir(&dest).unwrap();
+        untar(&mut &[ok, end].concat()[..], &dest, &mut Budget::new(&root)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_folder_made_counts() {
+        let root = scratch("count");
+        let dest = root.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let mut tar = entry("./a/b/c/d/f", b'0', "", 0o644, b"x");
+        tar.extend(vec![0u8; 1024]);
+        let mut budget = Budget::new(&root);
+        untar(&mut &tar[..], &dest, &mut budget).unwrap();
+        assert_eq!(budget.entries, 5);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A tar made by GNU tar in a Debian guest the way DeskVM asks for it:
+    /// DESKVM_GNU_TAR=file.tar cargo test --release filedrag::tests::gnu -- --ignored
+    #[test]
+    #[ignore]
+    fn gnu_tar_from_a_guest() {
+        let tar = std::fs::read(std::env::var("DESKVM_GNU_TAR").expect("DESKVM_GNU_TAR")).unwrap();
+        let root = scratch("gnu");
+        let dest = root.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let mut budget = Budget::new(&root);
+        untar(&mut &tar[..], &dest, &mut budget).unwrap();
+        let out = Command::new("find").arg(&dest).args(["-type", "f", "-exec", "shasum", "{}", ";"]).output().unwrap();
+        println!("{} entries\n{}", budget.entries, String::from_utf8_lossy(&out.stdout));
     }
 
     #[test]
