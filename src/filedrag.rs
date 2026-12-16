@@ -379,6 +379,9 @@ fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), Stri
         r.read_exact(&mut h).map_err(|e| why_read(e, "the VM's tar ended early"))?;
         if h.iter().all(|&b| b == 0) {
             zeros += 1;
+            if long.is_some() {
+                return Err("the VM's tar names an entry it does not have".into());
+            }
             if zeros == 2 {
                 // Read what follows, so the sender ends normally.
                 return budget.copy(r, &mut std::io::sink(), u64::MAX);
@@ -513,7 +516,9 @@ fn pax_has(data: &[u8], key: impl Fn(&[u8]) -> bool) -> bool {
     while let Some(sp) = rest.iter().position(|&b| b == b' ') {
         let Some(len) = std::str::from_utf8(&rest[..sp]).ok().and_then(|s| s.parse::<usize>().ok()) else { return true };
         let Some(rec) = rest.get(sp + 1..len) else { return true };
-        if key(rec.split(|&b| b == b'=').next().unwrap_or(&[])) {
+        // Each record is "LEN KEY=VALUE\n"; anything else is not read.
+        let Some(eq) = rec.iter().position(|&b| b == b'=') else { return true };
+        if rec.last() != Some(&b'\n') || key(&rec[..eq]) {
             return true;
         }
         rest = &rest[len..];
@@ -660,6 +665,8 @@ mod tests {
             ("sparse", [entry("./s", b'S', "", 0o644, b""), end.clone()].concat()),
             ("pax size", [pax("size=5"), ok.clone(), end.clone()].concat()),
             ("dangling long name", entry("././@LongLink", b'L', "", 0o644, b"./x\0")),
+            ("long name before the end", [entry("././@LongLink", b'L', "", 0o644, b"./x\0"), end.clone()].concat()),
+            ("pax without =", [pax("nokey"), ok.clone(), end.clone()].concat()),
         ];
         for (what, tar) in cases {
             let dest = root.join(what.replace(' ', "-"));
