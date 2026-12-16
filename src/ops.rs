@@ -159,6 +159,14 @@ pub(crate) struct GuestInfo {
     pub(crate) craterline_runtime: bool,
 }
 
+impl GuestInfo {
+    /// Names the guest's desktop session (the bus name of its screen locker, which KWin
+    /// owns): it changes when KWin starts again. Empty when unknown.
+    pub(crate) fn session(&self) -> &str {
+        self.locker_owner.as_deref().unwrap_or("")
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Forward {
     Active,
@@ -183,6 +191,11 @@ pub(crate) fn forwards(name: &str) -> BTreeMap<u16, Forward> {
     FORWARDS.lock().unwrap().get(name).cloned().unwrap_or_default()
 }
 
+/// The VMs the monitor polls (the running ones).
+pub(crate) fn watched() -> Vec<String> {
+    WATCH.lock().unwrap().iter().cloned().collect()
+}
+
 /// Which VMs the monitor should poll (the running ones).
 pub(crate) fn set_watched(names: BTreeSet<String>, apps: BTreeSet<String>) {
     let mut w = WATCH.lock().unwrap();
@@ -192,6 +205,7 @@ pub(crate) fn set_watched(names: BTreeSet<String>, apps: BTreeSet<String>) {
         AUDIO_CHECKED.lock().unwrap().remove(gone);
         crate::audio::stop(gone);
         GAMES.lock().unwrap().remove(gone);
+        crate::keyboard_language::forget(gone);
         close_ssh(gone);
     }
     *w = names;
@@ -934,6 +948,8 @@ pub(crate) fn start_monitor() {
             let mut info = match ssh_run(&cfg, &script, Duration::from_secs(8)) {
                 Ok(text) => parse_stats(&text, &cfg.ip),
                 Err(e) => {
+                    // Gone (reboot, stop): its layout is set again when it answers.
+                    crate::keyboard_language::forget(&name);
                     let mut old = guest_info(&name).unwrap_or_default();
                     old.error = Some(e);
                     old
@@ -982,6 +998,7 @@ pub(crate) fn start_monitor() {
                         ensure_games(&cfg);
                     }
                     ensure_apps(&cfg, info.debian_base);
+                    crate::keyboard_language::sync(&cfg, info.session());
                 }
                 if !cfg.pending_hostname.is_empty() {
                     let h = cfg.pending_hostname.clone();

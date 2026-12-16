@@ -28,6 +28,7 @@ mod machine_tools;
 mod debian;
 mod firstboot;
 mod keyboard;
+mod keyboard_language;
 mod workspace_input;
 mod workspace_storage;
 mod login;
@@ -2608,6 +2609,7 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>, link: Option<Strin
     }
     add_menu(&app, mtm);
     notify::setup(policy::on_notification);
+    keyboard_language::start(mtm);
     let manager = Manager::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*manager)));
     MANAGER.with(|m| {
