@@ -1,0 +1,86 @@
+# Integration policy: what each VM may share, and asking for more
+
+Status: plan, 2026-12-16. Items POL-01 to POL-03, KBD-01, DND-01, DND-02 and OAUTH-01 on the [board](../WORK.md). Each section below says what is built and what is left.
+
+## The idea
+
+A VM touches the Mac in a few places: the clipboard, dragged files, the keyboard language, SSH, shared folders, forwarded ports, the network, and accounts used on the person's behalf. The owner decides each one, for each VM and in each workspace definition. One setting model serves the Library, the CLI, the API and MCP. An agent that needs more asks for one change and gives its reason. The owner gets a Mac notification and answers Allow or Deny. Nothing waits silently and nothing approves itself.
+
+## Settings
+
+| Setting | Values | Default (general VM) | Default (personal app) | Enforced where |
+| --- | --- | --- | --- | --- |
+| `clipboard` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side of the guest connection: text is not sent, or guest text is not applied |
+| `file_drag` | `both`, `to-vm`, `from-vm`, `off` | `both` | `off` | Mac side: windows do not accept a drop, and guest drags do not leave the window |
+| `keyboard_language` | `on`, `off` | `on` | `on` | Mac side: the input source is not sent |
+| `ssh` | `on`, `off` | `on` | `on` | `deskvm ssh`, Terminal and agent command routes refuse. DeskVM's own management channel stays, because installs, stats and Apps mode setup use it. A same-user process that reads the VM's key file can still connect. This setting is not isolation from local software |
+| `egress` | `open`, `limited` | `open` | `open` | `deskvm-net`, the VM's network stack, for every guest connection and DNS name |
+| `egress_allow` | names (`github.com`), wildcards (`*.github.com`), addresses and networks, `host.deskvm.internal` for the Mac | empty | empty | as above |
+| `egress_ask` | `on`, `off` | `on` | `on` | Notify the owner of new refused destinations |
+| `oauth` | provider names, such as `github` | none | none | `deskvm-net` adds the account's token to requests for that provider's API hosts. See [OAuth accounts](#oauth-accounts) |
+
+Shared folders (`shares`) and port forwarding (`autoforward`) keep their existing settings. They appear in the same list in the Library.
+
+General VMs store these keys in `vm.conf`. A workspace manifest carries the same names under `integrations` in its template, and an instance takes them when it is created. Values can narrow a setting, for example from `both` to `to-vm` or from `open` to `limited`, but cannot widen it. Widening is an owner decision, through the Library or an approved request.
+
+## Limited egress
+
+With `egress=limited` the VM reaches only what `egress_allow` lists.
+
+- **DNS.** A name outside the list gets NXDOMAIN at once. The reply carries an Extended DNS Error (code 15, Blocked) that says the VM's policy refused it, so `dig` and resolvers that show EDE explain the failure. Reverse lookups and `.local` names are refused without a record.
+- **Connections.** A TCP or UDP connection, or a ping, succeeds only to an address that an allowed name resolved to (for the answer's lifetime plus ten minutes) or to an allowed address or network. Anything else is refused immediately. A direct connection to an IP address therefore needs that address allowed. DNS servers outside the VM's own resolver are refused the same way.
+- **The Mac.** The guest reaches the Mac at its gateway's `.254` address. It is refused unless `host.deskvm.internal` is allowed.
+- **Visibility.** Every refusal is recorded with its name or address, port, protocol, count and times, up to 256 of them. The Library shows them under **Network → Refused**. When `egress_ask` is on, a new refused destination raises a Mac notification: "debian tried to reach api.example.com". **Allow** adds it to `egress_allow` and reloads the policy. The next attempt works. Nothing is held open while the owner decides, so a program fails fast and retries.
+- **Limits.** The policy works on names and addresses, not on TLS server names, so two sites sharing an address (a CDN) cannot be told apart after an allowed lookup. The private network (WARP, Tailscale, WireGuard) is still subject to the policy.
+
+`deskvm-net` reads the policy from `<vm>/egress` (`mode limited`, then one `allow` per line). It rereads it on `POST /egress/reload`, and `GET /egress.txt?after=SEQ&wait=SECONDS` returns refusals as they happen. DeskVM writes the file from `vm.conf`.
+
+## Asking for a change
+
+An agent, or any program working for the owner, asks with a reason:
+
+```sh
+deskvm policy request debian egress_allow api.example.com --reason "npm install needs the package registry"
+deskvm policy request debian clipboard both --reason "copy the build log to the Mac"
+deskvm policy status REQUEST_ID          # pending, allowed, denied or expired
+deskvm policy requests debian            # this VM's recent requests
+```
+
+MCP has `request_policy_change` (VM or workspace, setting, value, reason) and `policy_request_status`. `request_policy_change` can wait up to 120 seconds for the answer, so an agent can continue in the same call. The reason is required, at most 500 characters, and shown to the owner as the agent wrote it, labelled as the agent's words.
+
+- **The owner answers in a Mac notification**: **Allow** or **Deny**, with the VM, the setting, the new value and the reason. The same request appears in the status menu under **Needs attention** and in the Library. Clicking the notification opens the request there.
+- **Only the owner approves.** There is no CLI, API or MCP route that approves or widens a setting. A request can ask only for one setting at a time, and a value outside the setting's range is rejected before it reaches the owner.
+- **A refused destination is a request too**, made by the VM itself, with the refusal as its reason. When an agent asks for a destination that the VM already tried, the two are one request.
+- Requests expire after an hour without an answer. Every request and answer is kept in `<vm>/policy-requests.log` (who asked, what, why, when, and the answer).
+
+Agent workspaces keep their stricter model. Their network reads are one-use grants in the run's journal, and the same notification now announces them.
+
+## Keyboard language
+
+When the Mac's input source changes (for example ABC to Hebrew), the VM's keyboard layout follows within a second, in Apps mode and in Desktop mode. DeskVM maps the macOS input source to an XKB layout (ABC and U.S. to `us`, Hebrew to `il`, Russian to `ru`, and so on), adds it to the guest's layout list and switches KWin to it. It keeps the existing `Options` line in `kxkbrc`, which makes ⌘ act as Ctrl. It runs over the VM's SSH management channel, so it works on any VM from the template without a guest update. An input source with no XKB equivalent leaves the guest layout unchanged and is logged.
+
+## Dragging files
+
+- **Mac to VM.** Dropping files from Finder onto an Apps mode window or the Desktop mode window copies them into the guest (`~/Downloads/DeskVM/<time>/`). The guest helper then performs a real Wayland drop of those files at the pointer, so the target app receives them as if dragged inside Linux. If the app does not accept a drop, the files stay in the folder and the file manager opens it.
+- **VM to Mac.** Dragging a file out of a Linux window to the Mac: when the pointer leaves the window with a drag in progress, the guest helper takes the drag. It receives the file list and DeskVM starts a Mac drag with the same files, copied out of the guest as the drop happens.
+- Both directions need the new guest helper. DeskVM installs the updated helper over SSH on VMs that have an older one, so existing VMs get the feature without a new template. New templates include it.
+
+## OAuth accounts
+
+People attach OAuth accounts to DeskVM once: GitHub, GitLab, Google, Atlassian, Slack, or a generic OAuth 2.0 provider with its own authorization and token URLs. The token never enters a VM.
+
+- **Connecting.** The Library's **Accounts** page runs the provider's sign-in in the Mac's browser (authorization code with PKCE and a loopback redirect, or the device flow where a provider offers it). DeskVM keeps refresh and access tokens in the macOS Keychain and refreshes them before they expire.
+- **Using.** A workspace definition lists the providers it may use: `"oauth": ["github"]`. The guest gets a placeholder such as `GITHUB_TOKEN=deskvm-oauth-github-<id>` and trusts a DeskVM certificate authority for that VM only. When the guest connects to one of the provider's API hosts, `deskvm-net` terminates TLS with a certificate from that authority. It replaces the placeholder in the `Authorization` header with the current access token, then sends the request to the real host over verified TLS. Requests to other hosts are never decrypted. A request without the placeholder is passed on unchanged.
+- **Approval.** Adding a provider to a running VM is a policy request like any other: the agent gives its reason and the owner answers. Disconnecting an account in the Library ends its use at once.
+- **What the VM can still do.** It can make any request the account allows, to the provider's API hosts, for as long as the provider is allowed. Choose provider scopes accordingly. The VM never sees the token, so it cannot keep using it after the provider is removed.
+
+## Interfaces
+
+Every capability above has a row in `integrations/capabilities.json` with its Library control, CLI command, API or MCP operation and skill text, per [the interface checklist](INTERFACES.md). Approval is owner-only by design: each row names it as a handoff.
+
+## Verification plan
+
+- `net/egress_test.go`: names, wildcards, networks, learned addresses and expiry, the Mac address, reload, the refusal list and its bound.
+- Rust tests for the settings parser, narrowing, request validation and the request log.
+- A fresh VM from the Debian template in an isolated `DESKVM_ROOT`: limited egress refuses and records, Allow from the notification makes the next `curl` work, clipboard directions, `ssh=off`, language switching in both modes, a drop into Dolphin and a text editor, and a drag out to Finder.
+- What cannot be checked by a script: clicking the notification and dragging with a real mouse. These are checked by eye and recorded as such.

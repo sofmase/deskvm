@@ -126,6 +126,8 @@ habit of your own tooling.
 ### Working now
 _One line per agent: agent · branch · area · since · what is left. Remove it when merged._
 
+- Claude · integration-policy · per-VM integration settings (clipboard, file drag, keyboard language, SSH, limited egress, OAuth), policy requests with Mac notifications, `net/egress.go`, keyboard language sync, file drag both ways, OAuth accounts through deskvm-net · 2026-12-16 02:10 IST · Plan in docs/INTEGRATION-POLICY.md (POL-01..03, KBD-01, DND-01/02, OAUTH-01). Egress gate in deskvm-net written and unit-tested; everything else to build.
+
 
 - Codex · main · Phase 3 completion evidence and remaining journeys · 2026-12-11 · The bounded direct-boot experiment is archived separately. Root IPv4 host-canary, file/environment/share, listed vsock-port and scoped HTTPS checks now pass on the unchanged verified app, with a connected control VM and adversarially reviewed fixture. Prepared Offline also passes. The managed Firefox guest clipboard, owner export and stale-control checks passed in disposable VMs. The physical input walkthrough remains open. Retention passed locally. In-flight APFS recovery and restart verification passed on the packaged app. Local artifact only; see docs/PHASE-3-COMPLETION.md.
 
@@ -600,6 +602,10 @@ Run a second, isolated deskvm for experiments with `DESKVM_ROOT=~/some-dir deskv
 Status: `todo`, `in progress (date)`, `blocked (why)`, `done (date)`.
 
 ### Library and workspaces
+- `in progress (2026-12-16)` **Integration policy** ([plan](docs/INTEGRATION-POLICY.md)): per-VM and per-workspace settings for clipboard and file drag (per direction), keyboard language, SSH entry points, limited egress and OAuth providers; agent requests with a reason, answered by the owner in a Mac notification.
+- `todo (2026-12-16)` **Keyboard language sync**: the guest layout follows the Mac input source, over SSH, both modes.
+- `todo (2026-12-16)` **File drag both ways** between Mac and VM windows; helper update over SSH for existing Debian VMs.
+- `todo (2026-12-16)` **OAuth accounts** (owner request): attach accounts once, list allowed providers per workspace, deskvm-net adds the token for the provider's API hosts; the token never enters the VM.
 - `done locally (2026-12-12)` Portable DeskVM skill, CLI installation, and public project introduction. Verify the public install after the merge.
 - `done locally (2026-12-11)` Direct workspace switching and handoff-first detail in the main Library.
 - `done locally (2026-12-11)` Attributed task reports, freshness, owner review notices and native attention inbox.
