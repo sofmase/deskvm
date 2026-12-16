@@ -386,6 +386,13 @@ impl Router {
             }
             let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
             let kind = u16::from_le_bytes(header[4..6].try_into().unwrap());
+            // A file drag message over its limit is dropped by itself; ordinary input goes on.
+            if matches!(kind, DROP_FILES | DRAG_PROBE | DRAG_OUT_END) && size > if kind == DROP_FILES { 1 << 20 } else { 128 } {
+                if size > 16 << 20 || std::io::copy(&mut (&mut *input).take(size as u64 - 4), &mut std::io::sink()).is_err() {
+                    return;
+                }
+                continue;
+            }
             let max = if kind == DROP_FILES { 1 << 20 } else { 128 };
             if !(8..=max).contains(&size)
                 || !matches!(
@@ -445,6 +452,10 @@ impl Router {
                 if kind == DRAG_PROBE {
                     let mut live = LIVE.lock().unwrap();
                     live.probes.retain(|_, p| p.1 != pid);
+                    // A serial another process holds is not taken over (random serials).
+                    if live.probes.contains_key(&first) {
+                        continue;
+                    }
                     live.probes.insert(first, (conn, pid, false));
                 }
                 if kind == FOCUS || (kind == KEY && In(&msg[12..]).u32() == 47) {

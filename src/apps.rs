@@ -343,7 +343,8 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
             break;
         }
         // A file list is bounded before its body is read; a larger one ends the connection.
-        if (kind == DRAG_OUT && len > 1 << 20) || (kind == DROP_RESULT && len > 64) || (kind == HOST_CAPS && len > 64) {
+        // The guest helper sends at most 1 MiB of URI list (dnd.rs), plus its fields.
+        if (kind == DRAG_OUT && len > (1 << 20) + 64) || (kind == DROP_RESULT && len > 64) || (kind == HOST_CAPS && len > 64) {
             break;
         }
         body.resize(len - 4, 0);
@@ -682,14 +683,19 @@ fn on_main(conn: u64, msg: Msg) {
                 vm_log_name(&c.vm, &format!("file drop {serial}: {what}"));
             }
             Msg::DragOut { serial, uris } => {
-                // Only an answer to this window's open probe, with no Mac drag of it under way,
-                // and only while the policy lets files out; the list is read after that.
-                let allowed = serial != 0 && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm());
+                // Only an answer to this window's open probe, once, and only while the policy
+                // lets files out; the list is read after that. A repeat for a drag under way is
+                // ignored; any other answer is refused.
+                let active = serial != 0 && c.windows.values().any(|v| v.ivars().out.get() == serial);
+                let allowed = serial != 0 && !active && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm());
                 let view = c.windows.values().find(|v| allowed && v.ivars().probe.get() == serial && v.ivars().out.get() == 0).cloned();
+                if let Some(v) = &view {
+                    v.ivars().probe.set(u32::MAX);
+                }
                 let paths = if view.is_some() { crate::filedrag::parse_uri_list(&uris) } else { Vec::new() };
                 match view {
                     Some(v) if !paths.is_empty() => drag_out = Some((v, serial, paths)),
-                    _ if serial != 0 => {
+                    _ if serial != 0 && !active => {
                         let _ = c.tx.send(Out::new(DRAG_OUT_END).u32(serial).done());
                     }
                     _ => (),
@@ -717,7 +723,7 @@ fn on_main(conn: u64, msg: Msg) {
 fn next_serial() -> u32 {
     loop {
         let s = unsafe { libc::arc4random() };
-        if s != 0 {
+        if s != 0 && s != u32::MAX {
             return s;
         }
     }
@@ -756,6 +762,10 @@ pub(crate) fn dragged_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Pa
 pub(crate) fn drop_files(vm: &str, id: u32, x: f64, y: f64, files: Vec<PathBuf>) {
     if !drop_allowed(vm) {
         vm_log_name(vm, "file drop refused: dragging files into this VM is off, or its helper cannot take a drop");
+        return;
+    }
+    if files.len() > crate::filedrag::MAX_FILES {
+        vm_log_name(vm, &format!("file drop refused: more than {} items at once", crate::filedrag::MAX_FILES));
         return;
     }
     let tx = STATE.with(|s| {

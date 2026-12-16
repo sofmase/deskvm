@@ -1572,8 +1572,15 @@ define_class!(
         }
 
         #[unsafe(method(draggingUpdated:))]
-        fn dragging_updated(&self, _info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
-            if apps::drop_allowed(&self.ivars().cfg.name) {
+        fn dragging_updated(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            use objc2_app_kit::NSDraggingInfo as _;
+            // Copy only over the VM's screen, not over the window's controls.
+            let over = self.ivars().view.get().is_some_and(|v| {
+                let p = v.convertPoint_fromView(info.draggingLocation(), None);
+                let b = v.bounds().size;
+                p.x >= 0.0 && p.y >= 0.0 && p.x <= b.width && p.y <= b.height
+            });
+            if over && apps::drop_allowed(&self.ivars().cfg.name) {
                 objc2_app_kit::NSDragOperation::Copy
             } else {
                 objc2_app_kit::NSDragOperation::None

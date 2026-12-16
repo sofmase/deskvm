@@ -8,8 +8,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The most files one drag carries.
@@ -164,12 +162,18 @@ printf '%s\n' "$d""#,
 }
 
 /// Copy a guest file or folder to `dest` on the Mac (which must not exist yet). The guest names
-/// the path; it cannot choose where the copy goes. A folder comes as a tar that the Mac's bsdtar
-/// extracts with its safe defaults (no absolute paths, no "..", no writes through symlinks) and
-/// without owners, permissions or metadata; then everything but plain files and folders is
-/// removed from it. A copy that stops sending data for a minute is ended, and a failed copy
-/// leaves nothing behind.
+/// the path; it cannot choose where the copy goes or what kind of file it makes. A folder comes
+/// as a tar that DeskVM reads itself (`untar`): plain files and folders only, under the copy's
+/// own folder, within `Budget`. The copy is made in a private folder beside `dest` and moved to
+/// `dest` only when it is complete, so a failed copy leaves nothing behind. A VM that sends no
+/// data for a minute, or does not end the copy, is cut off.
 pub(crate) fn copy_from_guest(cfg: &Config, guest_path: &str, dest: &Path) -> Result<(), String> {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("no destination folder")?;
+    if dest.symlink_metadata().is_ok() {
+        return Err(format!("{} exists already", dest.display()));
+    }
+    let stage = Stage::new(parent)?;
+    let item = stage.0.join("item");
     let script = format!(
         r#"p={q}
 if [ -d "$p" ]; then printf D; exec tar -C "$p" -cf - .
@@ -185,144 +189,322 @@ else echo "no such file: $p" >&2; exit 3; fi"#,
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ssh: {e}"))?;
-    let mut out = ssh.stdout.take().ok_or("ssh: no output")?;
     let ssh_err = drain(ssh.stderr.take());
-    let (moved, done) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-    let stalled = Arc::new(AtomicBool::new(false));
-    {
-        let (moved, done, stalled, pid) = (moved.clone(), done.clone(), stalled.clone(), ssh.id() as i32);
-        std::thread::spawn(move || {
-            let (mut last, mut since) = (u64::MAX, std::time::Instant::now());
-            while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(500));
-                let now = moved.load(Ordering::Relaxed);
-                if now != last {
-                    (last, since) = (now, std::time::Instant::now());
-                } else if since.elapsed() >= STALL && !done.load(Ordering::Relaxed) {
-                    stalled.store(true, Ordering::Relaxed);
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
-                    return;
-                }
-            }
-        });
-    }
+    let mut out = Timed(ssh.stdout.take().ok_or("ssh: no output")?);
+    let mut budget = Budget::new(parent);
     let mut kind = [0u8; 1];
-    let mut created = false;
-    let result = if out.read_exact(&mut kind).is_err() {
-        Err("the VM sent nothing".to_string())
-    } else if kind[0] == b'F' {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(dest) {
-            Err(e) => Err(e.to_string()),
-            Ok(mut f) => {
-                created = true;
-                pump(&mut out, &mut f, &moved).and_then(|()| f.flush()).map_err(|e| e.to_string())
-            }
-        }
-    } else if kind[0] == b'D' {
-        match std::fs::create_dir(dest) {
-            Err(e) => Err(e.to_string()),
-            Ok(()) => {
-                created = true;
-                extract(&mut out, dest, &moved).and_then(|()| keep_plain(dest).map_err(|e| e.to_string()))
-            }
-        }
-    } else {
-        Err("the VM sent something unexpected".to_string())
+    let result = match out.read_exact(&mut kind) {
+        Err(e) => Err(why_read(e, "the VM sent nothing")),
+        Ok(()) if kind[0] == b'F' => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&item)
+            .map_err(|e| e.to_string())
+            .and_then(|mut f| budget.copy(&mut out, &mut f, u64::MAX).and_then(|()| f.flush().map_err(|e| e.to_string()))),
+        Ok(()) if kind[0] == b'D' => std::fs::create_dir(&item).map_err(|e| e.to_string()).and_then(|()| untar(&mut out, &item, &mut budget)),
+        Ok(()) => Err("the VM sent something unexpected".to_string()),
     };
-    done.store(true, Ordering::Relaxed);
-    if result.is_err() {
-        // Stop the sender before waiting: it may still be writing into a pipe nobody reads.
-        let _ = ssh.kill();
-    }
     drop(out);
-    let status = ssh.wait().map_err(|e| e.to_string());
+    // The child is ours and not reaped until finish() returns: killing it never hits another
+    // process. A sender that keeps running after its data ended is stopped after a grace time.
+    let (status, cut) = finish(&mut ssh, result.is_err());
     let why = ssh_err.join().unwrap_or_default().trim().to_string();
-    let result = match (result, status) {
-        (Err(e), _) => Err(if stalled.load(Ordering::Relaxed) {
-            "the VM stopped sending data".to_string()
-        } else if why.is_empty() {
-            e
-        } else {
-            why
-        }),
-        (Ok(()), Err(e)) => Err(e),
-        (Ok(()), Ok(st)) if !st.success() => Err(format!("copy from the VM: exit {st}")),
-        (Ok(()), Ok(_)) => Ok(()),
-    };
-    if result.is_err() && created {
-        let _ = if kind[0] == b'D' { std::fs::remove_dir_all(dest) } else { std::fs::remove_file(dest) };
-    }
-    result
-}
-
-/// Copy `from` into `to`, counting the bytes in `moved`.
-fn pump(from: &mut impl Read, to: &mut impl Write, moved: &AtomicU64) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 256 << 10];
-    loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        to.write_all(&buf[..n])?;
-        moved.fetch_add(n as u64, Ordering::Relaxed);
+    match result {
+        Err(e) => Err(if why.is_empty() || e.starts_with("the VM stopped") { e } else { why }),
+        Ok(()) if cut => Err("the VM did not end the copy".into()),
+        Ok(()) if !status.is_some_and(|s| s.success()) => Err(format!("copy from the VM: {}", if why.is_empty() { "failed".into() } else { why })),
+        Ok(()) => publish(&item, dest),
     }
 }
 
-/// Extract a tar from the VM into `dest` with the Mac's own bsdtar.
-fn extract(from: &mut impl Read, dest: &Path, moved: &AtomicU64) -> Result<(), String> {
-    let mut tar = Command::new("/usr/bin/tar")
-        .args(["-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata", "-C"])
-        .arg(dest)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("tar: {e}"))?;
-    let tar_err = drain(tar.stderr.take());
-    let mut stdin = tar.stdin.take().ok_or("tar: no input")?;
-    let fed = pump(from, &mut stdin, moved);
-    drop(stdin);
-    if fed.is_err() {
-        let _ = tar.kill();
-    }
-    let st = tar.wait().map_err(|e| e.to_string())?;
-    let why = tar_err.join().unwrap_or_default();
-    fed.map_err(|e| e.to_string())?;
-    if st.success() { Ok(()) } else { Err(format!("tar: {}", why.trim())) }
-}
+/// A private folder (mode 700) beside the destination, removed with what is left in it.
+struct Stage(PathBuf);
 
-/// Remove everything under `dir` that is not a plain file or folder (links, pipes, sockets,
-/// devices), and the set-id bits of what stays.
-fn keep_plain(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        let meta = std::fs::symlink_metadata(&path)?;
-        let mode = meta.permissions().mode();
-        if meta.is_dir() {
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode((mode & 0o755) | 0o700))?;
-            keep_plain(&path)?;
-        } else if meta.is_file() {
-            if mode & 0o7000 != 0 {
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o777))?;
-            }
-        } else {
-            std::fs::remove_file(&path)?;
+impl Stage {
+    fn new(parent: &Path) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let template = parent.join(".deskvm-drag-XXXXXXXX");
+        let mut buf = std::ffi::CString::new(template.as_os_str().as_bytes()).map_err(|e| e.to_string())?.into_bytes_with_nul();
+        let p = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
+        if p.is_null() {
+            return Err(format!("cannot write in {}: {}", parent.display(), std::io::Error::last_os_error()));
         }
+        buf.pop();
+        Ok(Stage(PathBuf::from(std::ffi::OsStr::from_bytes(&buf))))
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Move the finished copy to `dest`, which must still not exist.
+fn publish(item: &Path, dest: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (from, to) = (c(item)?, c(dest)?);
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(format!("{}: {}", dest.display(), std::io::Error::last_os_error()));
     }
     Ok(())
+}
+
+/// Wait for the copy's ssh: killed first when `kill`, and after a grace time when it does not
+/// end by itself. Returns its status and whether it had to be cut off.
+fn finish(child: &mut std::process::Child, kill: bool) -> (Option<std::process::ExitStatus>, bool) {
+    if kill {
+        let _ = child.kill();
+    }
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return (Some(st), false),
+            Ok(None) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                return (child.wait().ok(), !kill);
+            }
+        }
+    }
+}
+
+/// A child's output that gives up after STALL without data.
+struct Timed(std::process::ChildStdout);
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        let mut fds = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        loop {
+            match unsafe { libc::poll(&mut fds, 1, STALL.as_millis() as libc::c_int) } {
+                0 => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the VM stopped sending data")),
+                n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                n if n < 0 => return Err(std::io::Error::last_os_error()),
+                _ => return self.0.read(buf),
+            }
+        }
+    }
+}
+
+fn why_read(e: std::io::Error, eof: &str) -> String {
+    match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => eof.to_string(),
+        std::io::ErrorKind::TimedOut => "the VM stopped sending data".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+/// Limits of one copy out of the VM: entries, and the Mac disk's free space.
+struct Budget {
+    parent: PathBuf,
+    entries: u32,
+    since_check: u64,
+}
+
+/// The most files and folders one copy out of the VM makes.
+const MAX_ENTRIES: u32 = 100_000;
+/// A copy stops when the Mac disk would have less than this left.
+const KEEP_FREE: u64 = 2 << 30;
+
+impl Budget {
+    fn new(parent: &Path) -> Self {
+        Budget { parent: parent.into(), entries: 0, since_check: u64::MAX }
+    }
+
+    fn entry(&mut self) -> Result<(), String> {
+        self.entries += 1;
+        if self.entries > MAX_ENTRIES { Err(format!("more than {MAX_ENTRIES} files")) } else { Ok(()) }
+    }
+
+    fn room(&mut self, n: u64) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt;
+        self.since_check = self.since_check.saturating_add(n);
+        if self.since_check < 64 << 20 {
+            return Ok(());
+        }
+        self.since_check = 0;
+        let path = std::ffi::CString::new(self.parent.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(path.as_ptr(), &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        if (st.f_bavail as u64).saturating_mul(st.f_bsize as u64) < KEEP_FREE + (64 << 20) {
+            return Err("the Mac disk is almost full".into());
+        }
+        Ok(())
+    }
+
+    /// Copy up to `limit` bytes (all, for u64::MAX; exactly `limit` otherwise).
+    fn copy(&mut self, from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
+        let mut buf = vec![0u8; 256 << 10];
+        let mut left = limit;
+        while left > 0 {
+            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let n = match from.read(&mut buf[..want]) {
+                Ok(0) if limit == u64::MAX => return Ok(()),
+                Ok(0) => return Err("the VM's tar ended early".into()),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(why_read(e, "the VM's data ended early")),
+            };
+            self.room(n as u64)?;
+            to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            if limit != u64::MAX {
+                left -= n as u64;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read a tar from the VM into the folder `root`: plain files and folders, by relative paths
+/// without "..", never through anything but folders this copy made. Links, devices, pipes and
+/// metadata are skipped. GNU long names and pax paths are understood.
+fn untar(r: &mut impl Read, root: &Path, budget: &mut Budget) -> Result<(), String> {
+    let mut long: Option<Vec<u8>> = None;
+    let mut zeros = 0;
+    let mut h = [0u8; 512];
+    loop {
+        match r.read_exact(&mut h) {
+            Ok(()) => (),
+            // GNU tar ends with two zero blocks; a stream that ends between entries is complete.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) => return Err(why_read(e, "")),
+        }
+        if h.iter().all(|&b| b == 0) {
+            zeros += 1;
+            if zeros == 2 {
+                // Read what follows, so the sender ends normally.
+                return budget.copy(r, &mut std::io::sink(), u64::MAX);
+            }
+            continue;
+        }
+        zeros = 0;
+        let sum: u64 = h.iter().enumerate().map(|(i, &b)| if (148..156).contains(&i) { 32 } else { b as u64 }).sum();
+        if octal(&h[148..156]) != Some(sum) {
+            return Err("the VM sent something that is not a tar".into());
+        }
+        let size = number(&h[124..136]).ok_or("the VM's tar has a bad size")?;
+        let pad = size.div_ceil(512) * 512 - size;
+        let kind = h[156];
+        if matches!(kind, b'L' | b'x') {
+            if size > 64 << 10 {
+                return Err("the VM's tar has a name over 64 KB".into());
+            }
+            let mut data = Vec::new();
+            budget.copy(r, &mut data, size)?;
+            budget.copy(r, &mut std::io::sink(), pad)?;
+            if kind == b'L' {
+                long = Some(data.split(|&b| b == 0).next().unwrap_or(&[]).to_vec());
+            } else if let Some(path) = pax_path(&data) {
+                long = Some(path);
+            }
+            continue;
+        }
+        let name = long.take().unwrap_or_else(|| {
+            let field = |f: &[u8]| f.split(|&b| b == 0).next().unwrap_or(&[]).to_vec();
+            let (name, prefix) = (field(&h[..100]), field(&h[345..500]));
+            if &h[257..262] == b"ustar" && !prefix.is_empty() { [prefix, b"/".to_vec(), name].concat() } else { name }
+        });
+        let skip = |r: &mut _, budget: &mut Budget| budget.copy(r, &mut std::io::sink(), size + pad);
+        let Some(rel) = relative(&name)? else {
+            skip(r, budget)?;
+            continue;
+        };
+        match kind {
+            b'0' | 0 | b'7' => {
+                budget.entry()?;
+                let path = root.join(&rel);
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                use std::os::unix::fs::OpenOptionsExt;
+                let exec = octal(&h[100..108]).is_some_and(|m| m & 0o111 != 0);
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(if exec { 0o755 } else { 0o644 })
+                    .open(&path)
+                    .map_err(|e| format!("{}: {e}", rel.display()))?;
+                budget.copy(r, &mut f, size)?;
+                budget.copy(r, &mut std::io::sink(), pad)?;
+            }
+            b'5' => {
+                budget.entry()?;
+                std::fs::create_dir_all(root.join(&rel)).map_err(|e| e.to_string())?;
+                skip(r, budget)?;
+            }
+            _ => skip(r, budget)?,
+        }
+    }
+}
+
+/// A tar name as a path under the copy's folder; None for the folder itself; an error for an
+/// absolute path or "..".
+fn relative(name: &[u8]) -> Result<Option<PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    if name.first() == Some(&b'/') {
+        return Err("the VM's tar has an absolute path".into());
+    }
+    let mut out = PathBuf::new();
+    for part in name.split(|&b| b == b'/') {
+        match part {
+            b"" | b"." => (),
+            b".." => return Err("the VM's tar has a \"..\" path".into()),
+            p => out.push(std::ffi::OsStr::from_bytes(p)),
+        }
+    }
+    Ok((!out.as_os_str().is_empty()).then_some(out))
+}
+
+/// An octal tar field (spaces and NULs around it allowed).
+fn octal(f: &[u8]) -> Option<u64> {
+    let s = std::str::from_utf8(f).ok()?.trim_matches(|c| c == ' ' || c == '\0');
+    if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
+}
+
+/// A tar size field: octal, or GNU base-256 for large files.
+fn number(f: &[u8]) -> Option<u64> {
+    if f[0] & 0x80 != 0 {
+        f[1..].iter().try_fold(0u64, |n, &b| n.checked_mul(256)?.checked_add(b as u64)).filter(|_| f[0] == 0x80)
+    } else {
+        octal(f)
+    }
+}
+
+/// The `path` record of a pax header.
+fn pax_path(data: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = data;
+    while !rest.is_empty() {
+        let sp = rest.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&rest[..sp]).ok()?.parse().ok()?;
+        let rec = rest.get(sp + 1..len)?;
+        if let Some(v) = rec.strip_prefix(b"path=") {
+            return Some(v.strip_suffix(b"\n").unwrap_or(v).to_vec());
+        }
+        rest = rest.get(len..)?;
+    }
+    None
 }
 
 /// Read a child's stderr to the end on a thread of its own.
 fn drain(pipe: Option<std::process::ChildStderr>) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut text = String::new();
+        // At most 64 KB is kept; the rest is read and dropped so the child never blocks.
+        let mut kept = Vec::new();
         if let Some(mut p) = pipe {
-            let _ = p.read_to_string(&mut text);
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = p.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let room = (64usize << 10).saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
         }
-        text
+        String::from_utf8_lossy(&kept).into_owned()
     })
 }
 
@@ -380,45 +562,101 @@ mod tests {
         out
     }
 
-    #[test]
-    fn a_folder_from_the_vm_stays_inside_its_destination_and_plain() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("deskvm-drag-test-{}", std::process::id()));
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("deskvm-drag-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_folder_from_the_vm_keeps_plain_files_and_folders_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("hostile");
         let (dest, outside) = (root.join("dest"), root.join("outside"));
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("keep"), b"mine").unwrap();
         std::fs::create_dir(&dest).unwrap();
         let o = outside.display().to_string();
         let mut tar = Vec::new();
+        tar.extend(entry("./", b'5', "", 0o755, b""));
         tar.extend(entry("./ok.txt", b'0', "", 0o644, b"hello"));
         tar.extend(entry("./sub/", b'5', "", 0o755, b""));
         tar.extend(entry("./sub/run", b'0', "", 0o4755, b"#!/bin/sh"));
         tar.extend(entry("./out", b'2', &o, 0o777, b""));
-        tar.extend(entry("./out/keep", b'0', "", 0o644, b"evil"));
-        tar.extend(entry("./out/new", b'0', "", 0o644, b"evil"));
-        tar.extend(entry("../escape", b'0', "", 0o644, b"evil"));
-        tar.extend(entry(&format!("{o}/abs"), b'0', "", 0o644, b"evil"));
         tar.extend(entry("./hard", b'1', &format!("{o}/keep"), 0o644, b""));
         tar.extend(entry("./pipe", b'6', "", 0o644, b""));
+        tar.extend(entry("././@LongLink", b'L', "", 0o644, format!("./{}/deep.txt\0", "d".repeat(150)).as_bytes()));
+        tar.extend(entry("./trunc", b'0', "", 0o644, b"long"));
         tar.extend(vec![0u8; 1024]);
-        let moved = AtomicU64::new(0);
-        let _ = extract(&mut &tar[..], &dest, &moved);
-        keep_plain(&dest).unwrap();
-        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"mine");
-        let mut left: Vec<String> = std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
-        left.sort();
-        assert_eq!(left, ["keep"]);
-        assert!(!root.join("escape").exists());
+        untar(&mut &tar[..], &dest, &mut Budget::new(&root)).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        names.sort();
+        assert_eq!(names, ["d".repeat(150), "ok.txt".into(), "sub".into()]);
         assert_eq!(std::fs::read(dest.join("ok.txt")).unwrap(), b"hello");
-        assert_eq!(std::fs::metadata(dest.join("sub/run")).unwrap().permissions().mode() & 0o7000, 0);
-        for name in ["out", "pipe"] {
-            assert!(std::fs::symlink_metadata(dest.join(name)).is_err(), "{name} was kept");
+        assert_eq!(std::fs::read(dest.join("d".repeat(150)).join("deep.txt")).unwrap(), b"long");
+        assert_eq!(std::fs::metadata(dest.join("sub/run")).unwrap().permissions().mode() & 0o7777, 0o755);
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_tar_that_leaves_its_folder_is_refused() {
+        let root = scratch("escape");
+        for name in ["../escape", "/abs", "./a/../../b"] {
+            let dest = root.join("dest");
+            let _ = std::fs::remove_dir_all(&dest);
+            std::fs::create_dir(&dest).unwrap();
+            let mut tar = entry(name, b'0', "", 0o644, b"evil");
+            tar.extend(vec![0u8; 1024]);
+            assert!(untar(&mut &tar[..], &dest, &mut Budget::new(&root)).is_err(), "{name}");
+            let pax = format!("path={name}\n");
+            let mut tar = entry("./pax", b'x', "", 0o644, format!("{} {pax}", pax.len() + 3).as_bytes());
+            tar.extend(entry("./safe", b'0', "", 0o644, b"evil"));
+            tar.extend(vec![0u8; 1024]);
+            assert!(untar(&mut &tar[..], &dest, &mut Budget::new(&root)).is_err(), "pax {name}");
         }
-        if let Ok(m) = std::fs::symlink_metadata(dest.join("hard")) {
-            assert!(m.is_file());
-            assert_ne!(std::fs::read(dest.join("hard")).unwrap(), b"mine", "a hard link reached a Mac file");
-        }
+        assert!(!root.join("escape").exists() && !Path::new("/abs").exists() && !root.join("b").exists());
+        let dest = root.join("bad");
+        std::fs::create_dir(&dest).unwrap();
+        let mut tar = entry("./x", b'0', "", 0o644, b"x");
+        tar[148] = b'7';
+        assert!(untar(&mut &tar[..], &dest, &mut Budget::new(&root)).is_err(), "bad checksum");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_macs_own_tar_reads_back_the_same() {
+        let root = scratch("roundtrip");
+        let src = root.join("src");
+        let deep = src.join("a b").join("שלום").join("x".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("f.txt"), b"deep").unwrap();
+        std::fs::write(src.join("big.bin"), vec![7u8; 3 << 20]).unwrap();
+        std::fs::create_dir(src.join("empty")).unwrap();
+        let tar = Command::new("/usr/bin/tar").env("COPYFILE_DISABLE", "1").args(["-C"]).arg(&src).args(["-cf", "-", "."]).output().unwrap();
+        assert!(tar.status.success());
+        let dest = root.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        untar(&mut &tar.stdout[..], &dest, &mut Budget::new(&root)).unwrap();
+        assert_eq!(std::fs::read(dest.join("a b").join("שלום").join("x".repeat(120)).join("f.txt")).unwrap(), b"deep");
+        assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), vec![7u8; 3 << 20]);
+        assert!(dest.join("empty").is_dir());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_published_once_and_staging_goes_away() {
+        let root = scratch("publish");
+        let stage = Stage::new(&root).unwrap();
+        let staged = stage.0.clone();
+        std::fs::write(stage.0.join("item"), b"one").unwrap();
+        publish(&stage.0.join("item"), &root.join("out")).unwrap();
+        std::fs::write(stage.0.join("item"), b"two").unwrap();
+        assert!(publish(&stage.0.join("item"), &root.join("out")).is_err());
+        assert_eq!(std::fs::read(root.join("out")).unwrap(), b"one");
+        drop(stage);
+        assert!(!staged.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
