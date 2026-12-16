@@ -11,6 +11,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, define_class, msg_send};
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
@@ -29,6 +30,13 @@ pub(crate) enum Answer {
 
 static HANDLER: OnceLock<fn(&str, Answer)> = OnceLock::new();
 static READY: OnceLock<()> = OnceLock::new();
+/// macOS lets DeskVM post notifications (false until it says so).
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a notification reaches the owner. Without it, `request_panel` asks instead.
+pub(crate) fn allowed() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -103,9 +111,14 @@ pub(crate) fn setup(handler: fn(&str, Answer)) {
         let category: Retained<AnyObject> = msg_send![category_cls, categoryWithIdentifier: &*NSString::from_str(CATEGORY), actions: &*actions, intentIdentifiers: &*none, options: 0usize];
         let set = NSSet::from_retained_slice(&[category]);
         let _: () = msg_send![&*center, setNotificationCategories: &*set];
-        let asked = RcBlock::new(|granted: Bool, _err: *mut NSError| {
-            if !granted.as_bool() {
-                eprintln!("deskvm: notifications are off for DeskVM; requests appear in the status menu only");
+        let asked = RcBlock::new(|granted: Bool, err: *mut NSError| {
+            let why = err.as_ref().map(|e| format!(" ({})", e.localizedDescription())).unwrap_or_default();
+            ALLOWED.store(granted.as_bool(), Ordering::Relaxed);
+            crate::request_panel::refresh_soon();
+            if granted.as_bool() {
+                eprintln!("deskvm: notifications allowed");
+            } else {
+                eprintln!("deskvm: notifications are off for DeskVM{why}; requests appear in the status menu only");
             }
         });
         // UNAuthorizationOptionSound | UNAuthorizationOptionAlert.

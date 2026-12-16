@@ -119,14 +119,23 @@ fn describe(key: &str, value: &str) -> String {
     }
 }
 
+/// "debian wants to reach api.github.com"
+pub(crate) fn headline(r: &Request) -> String {
+    format!("{} wants to {}", r.vm, describe(&r.key, &r.value))
+}
+
+/// The reason with who gave it. A VM's own refusal note is DeskVM's text, not the guest's.
+pub(crate) fn reason_line(r: &Request) -> String {
+    match r.requester.as_str() {
+        "vm" => r.reason.clone(),
+        "agent" => format!("An agent says: “{}”", r.reason),
+        _ => format!("A program says: “{}”", r.reason),
+    }
+}
+
 fn announce(r: &Request) {
-    let who = match r.requester.as_str() {
-        "vm" => "The VM".to_string(),
-        "agent" => "An agent says".to_string(),
-        _ => "A program says".to_string(),
-    };
-    let body = if r.requester == "vm" { r.reason.clone() } else { format!("{who}: “{}”", r.reason) };
-    crate::notify::post(&r.id, &format!("{} wants to {}", r.vm, describe(&r.key, &r.value)), "Allow it for this VM?", &body, &r.vm);
+    crate::notify::post(&r.id, &headline(r), "Allow it for this VM?", &reason_line(r), &r.vm);
+    crate::request_panel::refresh_soon();
 }
 
 /// Ask for one change. Returns the request (pending, or already allowed when the VM has it).
@@ -147,6 +156,11 @@ pub(crate) fn request(vm: &str, key: &str, value: &str, requester: &str, reason:
     };
     let t = now();
     if next.within(&current) && !(key == "egress_ask" && next.egress_ask != current.egress_ask) {
+        // Nothing to ask: the VM has it already, or this takes something away, which needs no
+        // approval and applies now.
+        if next.conf() != current.conf() {
+            narrow(vm, key, &value)?;
+        }
         return Ok(Request { id: String::new(), vm: vm.into(), key: key.into(), value, reason, requester: requester.into(), created: t, state: "allowed".into(), decided: t });
     }
     let mut all = REQUESTS.lock().unwrap();
@@ -233,6 +247,7 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
     drop(all);
     log(&cfg, &r);
     crate::notify::remove(&r.id);
+    crate::request_panel::refresh_soon();
     if allow && r.key == "egress_allow" {
         REFUSED.lock().unwrap().entry(r.vm.clone()).or_default().retain(|f| f.target != r.value);
     }
@@ -410,7 +425,12 @@ pub(crate) fn poll() -> (usize, bool) {
     let pending = pending();
     let mut seen = ANNOUNCED.lock().unwrap();
     let fresh = pending.iter().any(|r| !seen.contains(&r.id));
-    *seen = pending.iter().map(|r| r.id.clone()).collect();
+    let now: BTreeSet<String> = pending.iter().map(|r| r.id.clone()).collect();
+    if now != *seen {
+        // Decided elsewhere or expired: the panel moves on.
+        crate::request_panel::refresh_soon();
+    }
+    *seen = now;
     (pending.len(), fresh)
 }
 

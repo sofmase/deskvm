@@ -4237,6 +4237,9 @@ impl Manager {
                 if let Some(v) = self.ivars().pane_view.get() {
                     shots.push((vms_root().join(".snap-pane.png"), Retained::into_super(v.clone())));
                 }
+                if let Some(v) = crate::request_panel::visible_view() {
+                    shots.push((vms_root().join(".snap-request.png"), v));
+                }
                 for (n, w) in self.ivars().running.borrow().iter() {
                     if let Some(v) = w.window().contentView() {
                         shots.push((vms_root().join(format!(".snap-vm-{n}.png")), v));

@@ -15,6 +15,7 @@ mod gpu;
 mod integrations;
 mod notify;
 mod policy;
+mod request_panel;
 mod virgl;
 mod personal;
 mod profile_guidance;
@@ -2469,7 +2470,12 @@ fn policy_cli(args: &[String]) -> i32 {
         ["status", id] => match ask(&format!("policy-status {id}")) {
             Some(r) if !r.starts_with("error:") => {
                 print!("{r}");
-                0
+                // The same codes as a request: 0 allowed, 3 denied or expired, 4 pending.
+                match r.split('\t').nth(1).map(str::trim) {
+                    Some("allowed") => 0,
+                    Some("pending") => 4,
+                    _ => 3,
+                }
             }
             Some(r) => {
                 eprint!("{r}");
@@ -3074,7 +3080,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces manifest|list|show ID|new NAME ID|storage [VM]|warm VM | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop | gpu NAME [on|off] (Mac GPU)\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
+                "usage: deskvm api COMMAND [ARG ...] | hardware NAME [CPUS MEMORY_GIB] | ports NAME [on|off] | logs NAME\n       capabilities [FEATURE] | agent help | mcp | activity | open-workspace URL\n       project preview|save|bundle-preview|bundle-save | workspace pair|call|owner|template|profile | sandbox run [--light] -- PROGRAM\n       mac-apps NAME | mac-options NAME | mac-save NAME ID [LABEL] | mac-idle NAME on|off\n       [gui] | workspaces manifest|list|show ID|new NAME ID|storage [VM]|warm VM | profile help | personal help | install-cli [--with-skill] | skill [show|install] | list | create NAME [--distro ubuntu|fedora|debian|omarchy] [--cpus N --memory GB --disk GB]\n       debian-image list|import FILE | quick-app firefox|chrome|terminal|dolphin|craterline | install-plasma NAME\n       start|stop|kill|status|ip NAME | ssh NAME [cmd…] | quit\n       grow NAME GB | snapshot NAME [label] | snapshots NAME | restore NAME ID | clone NAME NEW\n       share NAME FOLDER [--ro] | unshare NAME SHARE\n       policy NAME | policy NAME set KEY VALUE | policy NAME request KEY VALUE --reason TEXT [--wait S] | policy status ID\n       app NAME COMMAND… (guest app as its own Mac window) | apps NAME | mode NAME apps|desktop | gpu NAME [on|off] (Mac GPU)\n       certs | cert add FILE | cert remove NAME (CA certificates trusted in every VM)\n       export NAME FILE.deskvm | import FILE.deskvm [NAME]\n       login [on|off] (open deskvm at login) | autostart NAME on|off (start with deskvm)"
             );
             exit(2)
         }
