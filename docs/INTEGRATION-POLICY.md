@@ -40,20 +40,22 @@ With `egress=limited` the VM reaches only what `egress_allow` lists.
 An agent, or any program working for the owner, asks with a reason:
 
 ```sh
-deskvm policy request debian egress_allow api.example.com --reason "npm install needs the package registry"
-deskvm policy request debian clipboard both --reason "copy the build log to the Mac"
-deskvm policy status REQUEST_ID          # pending, allowed, denied or expired
-deskvm policy requests debian            # this VM's recent requests
+deskvm policy debian request egress_allow api.example.com --reason "npm install needs the package registry"
+deskvm policy debian request clipboard both --reason "copy the build log to the Mac" --wait 60
+deskvm policy status REQUEST_ID          # exit 0 allowed, 3 denied or expired, 4 pending
+deskvm policy debian                     # settings, grants, recent requests and refusals
+deskvm policy debian set clipboard to-vm # narrowing applies at once; widening needs a request
 ```
 
-MCP has `request_policy_change` (VM or workspace, setting, value, reason) and `policy_request_status`. `request_policy_change` can wait up to 120 seconds for the answer, so an agent can continue in the same call. The reason is required, at most 500 characters, and shown to the owner as the agent wrote it, labelled as the agent's words.
+MCP has `vm_policy`, `request_policy_change` (VM, setting, value, reason) and `policy_request_status`. `request_policy_change` can wait up to 120 seconds for the answer, so an agent can continue in the same call. The reason is required, at most 500 characters, and shown to the owner as the agent wrote it, labelled as the agent's words.
 
-- **The owner answers in a Mac notification**: **Allow** or **Deny**, with the VM, the setting, the new value and the reason. The same request appears in the status menu under **Needs attention** and in the Library. Clicking the notification opens the request there.
+- **The owner answers in a Mac notification**: **Allow** (needs the Mac unlocked) or **Deny**, with the VM, the setting, the new value and the reason. macOS lets only a properly signed app post notifications, so an ad hoc signed build (today's previews) shows the same request in a small DeskVM panel at the top right instead: Allow, Deny or Later, without taking focus from the VM. The request also appears in the status menu under **Needs attention**, and an approved one in the Library under **Allowed on request**, with Revoke.
+- **A request that takes something away** (for example `ssh off`) needs no approval and applies at once.
 - **Only the owner approves.** There is no CLI, API or MCP route that approves or widens a setting. A request can ask only for one setting at a time, and a value outside the setting's range is rejected before it reaches the owner.
 - **A refused destination is a request too**, made by the VM itself, with the refusal as its reason. When an agent asks for a destination that the VM already tried, the two are one request.
 - Requests expire after an hour without an answer. Every request and answer is kept in `<vm>/policy-requests.log` (who asked, what, why, when, and the answer).
 
-Agent workspaces keep their stricter model. Their network reads are one-use grants in the run's journal, and the same notification now announces them.
+Agent workspaces keep their stricter model: their network reads are one-use grants in the run's journal.
 
 ## Keyboard language
 
@@ -66,6 +68,7 @@ How it works (`src/keyboard_language.rs`): DeskVM reads the keyboard layout unde
 - **Mac to VM.** Dropping files from Finder onto an Apps mode window or the Desktop mode window copies them into the guest (`~/Downloads/DeskVM/<time>/`). The guest helper then performs a real Wayland drop of those files at the pointer, so the target app receives them as if dragged inside Linux. If the app does not accept a drop, the files stay in the folder and the file manager opens it.
 - **VM to Mac.** Dragging a file out of a Linux window to the Mac: when the pointer leaves the window with a drag in progress, the guest helper takes the drag. It receives the file list and DeskVM starts a Mac drag with the same files, copied out of the guest as the drop happens.
 - Both directions need the new guest helper. DeskVM installs the updated helper over SSH on VMs that have an older one, so existing VMs get the feature without a new template. New templates include it.
+- **Status:** built on branch `file-drag` (bd4d8a0) but not released. It moves the guest protocol to v4 and needs the Debian agent delivery of OPS-07; it waits for that and for a check on a VM.
 
 ## OAuth accounts
 
@@ -86,9 +89,14 @@ People attach OAuth accounts to DeskVM once: GitHub, GitLab, Google, Atlassian, 
 
 Every capability above has a row in `integrations/capabilities.json` with its Library control, CLI command, API or MCP operation and skill text, per [the interface checklist](INTERFACES.md). Approval is owner-only by design: each row names it as a handoff.
 
-## Verification plan
+## Verification
 
-- `net/egress_test.go`: names, wildcards, networks, learned addresses and expiry, the Mac address, reload, the refusal list and its bound.
-- Rust tests for the settings parser, narrowing, request validation and the request log.
-- A fresh VM from the Debian template in an isolated `DESKVM_ROOT`: limited egress refuses and records, Allow from the notification makes the next `curl` work, clipboard directions, `ssh=off`, language switching in both modes, a drop into Dolphin and a text editor, and a drag out to Finder.
-- What cannot be checked by a script: clicking the notification and dragging with a real mouse. These are checked by eye and recorded as such.
+Done:
+
+- `net/egress_test.go`: names, wildcards, networks, learned addresses and expiry, the Mac address, reload, the refusal list and its bound. `net/egress_e2e_test.go` runs the real `deskvm-net` with a userspace guest on its virtual network: a refused name gets NXDOMAIN with EDE 15, a connection to the Mac is refused until `host.deskvm.internal` is allowed and works after `POST /egress/reload`, a malformed file keeps the previous policy, open mode blocks nothing.
+- Rust tests for the settings parser, grants, narrowing, request validation, the keyboard mapping and `kxkbrc` rewrite, and OAuth providers, PKCE and refresh timing. Go tests for the OAuth proxy, including a guest connection through the virtual network.
+- The request flow in a DeskVM instance on a scratch root: narrowing applies, widening is refused with the request command, a request is pending with its reason in the log, a narrowing request applies, and the panel shows the oldest request with "1 of 2". macOS refused notifications to the ad hoc signed build, which is why the panel exists.
+- Keyboard language on a Debian VM's real KWin 6.3: the generated script made the list `us,il`, selected Hebrew, kept the `/etc/xdg/kxkbrc` Options, then the VM went back to US and its original files. The Mac side mapped ABC to `us` and Hebrew to `il` on input source changes.
+- OAuth on the Mac: Keychain write, read and delete, sign-in against a local fake provider (a wrong `state` refused), a refresh, and the proxy given accounts and then cleared.
+
+Not done (the disk had under 4 GB free, too little for a template VM): a fresh template VM with limited egress and a real `curl`, typing in both modes after a layout switch, OAuth delivery into a guest over SSH, and clicking Allow in a real notification (needs a signed build).

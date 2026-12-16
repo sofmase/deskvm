@@ -516,6 +516,11 @@ pub(crate) fn command(cmd: &str, rest: &str) -> String {
         "policy-request" => {
             let (vm, key, value, requester) = (next(), next(), next(), next());
             let reason = next();
+            // "vm" requests come only from DeskVM's own refusal watcher, in process: a caller
+            // on the socket cannot present its words as DeskVM's.
+            if !matches!(requester.as_str(), "agent" | "cli") {
+                return "error: the requester is agent or cli\n".into();
+            }
             ok_or(request(&vm, &key, &value, &requester, &reason).map(|r| format!("{}\t{}\n", if r.id.is_empty() { "-" } else { &r.id }, r.state)))
         }
         "policy-status" => {
@@ -532,6 +537,11 @@ pub(crate) fn command(cmd: &str, rest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_requests_cannot_claim_to_be_the_vm() {
+        assert!(command("policy-request", "debian egress_allow example.com vm The VM needs it").starts_with("error: the requester"));
+    }
 
     #[test]
     fn reasons_are_required_and_one_line() {

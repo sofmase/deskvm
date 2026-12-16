@@ -206,9 +206,22 @@ fn policy_tool(tool: &str, input: &Value) -> Result<Value> {
         }
     };
     let text = |key: &str| input[key].as_str().unwrap_or("").to_string();
+    // Both go into one control-socket line: a VM name, and a value with no space or control
+    // character, so neither can add fields or another command.
+    let vm = text("vm");
+    if tool != "policy_request_status" && !crate::valid_name(&vm) {
+        return Err("vm is a DeskVM VM name (letters, digits, '.', '_' and '-').".into());
+    }
+    let value = text("value");
+    if tool == "request_policy_change" && (value.is_empty() || value.len() > 300 || value.chars().any(|c| c.is_whitespace() || c.is_control())) {
+        return Err("value is one setting value or destination, without spaces.".into());
+    }
+    let request_id = text("request_id");
+    if tool == "policy_request_status" && (request_id.is_empty() || !request_id.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return Err("request_id is the id request_policy_change returned.".into());
+    }
     match tool {
         "vm_policy" => {
-            let vm = text("vm");
             let reply = ask(&format!("policy {vm}"))?;
             let mut settings = serde_json::Map::new();
             let (mut grants, mut requests, mut refused) = (vec![], vec![], vec![]);
@@ -228,7 +241,7 @@ fn policy_tool(tool: &str, input: &Value) -> Result<Value> {
             Ok(json!({"vm":vm,"settings":settings,"grants":grants,"requests":requests,"refused":refused}))
         }
         "request_policy_change" => {
-            let (vm, key, value) = (text("vm"), text("setting"), text("value"));
+            let key = text("setting");
             let reason = crate::policy::clean_reason(&text("reason"))?;
             let reply = ask(&format!("policy-request {vm} {key} {value} agent {reason}"))?;
             let (id, mut state) = reply.trim().split_once('\t').map(|(a, b)| (a.to_string(), b.to_string())).ok_or("DeskVM gave no request id.")?;

@@ -34,9 +34,10 @@ fn property(key: &str) -> Value {
         }
         "ttl_seconds" => json!({"type":"integer","minimum":10,"maximum":3600}),
         "timeout" => json!({"type":"integer","minimum":1,"maximum":600}),
-        "vm" => json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"}),
+        // No "pattern": this validator reads a pattern as a 32-hex ID. policy_tool checks both.
+        "vm" => json!({"type":"string","minLength":1,"maxLength":63}),
         "setting" => json!({"type":"string","enum":crate::integrations::KEYS}),
-        "value" => json!({"type":"string","minLength":1,"maxLength":300,"pattern":"^[^\\s]+$"}),
+        "value" => json!({"type":"string","minLength":1,"maxLength":300}),
         "reason" => json!({"type":"string","minLength":10,"maxLength":crate::policy::MAX_REASON}),
         "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":120}),
         "summary" | "content_base64" => json!({"type":"string"}),
