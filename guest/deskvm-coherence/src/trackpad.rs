@@ -22,9 +22,9 @@
 //! fake input.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The device name; the libinput quirk (deskvm-trackpad.quirks) matches it.
@@ -55,14 +55,30 @@ const SPREAD: f64 = 10.0 * RES as f64;
 /// already scrolls.
 const PRIME_MM: f64 = 1.6;
 /// After the fingers lift on the Mac (or momentum ends), keep them down this long: momentum
-/// usually begins within a frame or two, and apps see a stop with no speed left.
-const SETTLE: Duration = Duration::from_millis(100);
+/// usually begins within a frame or two, and apps see a stop with no speed left. Touching the
+/// trackpad to move the pointer cuts the Mac's momentum mid-glide; an app that measures the
+/// speed of the last frames before the lift would then fling the page on by itself. Chromium
+/// starts no fling once the lift comes more than 200 ms after the last motion
+/// (`kFlingStartTimeoutMs`); Firefox and GTK look at a shorter window.
+const SETTLE: Duration = Duration::from_millis(250);
+/// How long after a lift the held pointer move (or a waiting click) goes out.
+const MOVE_AFTER_LIFT: Duration = Duration::from_millis(50);
+/// How long a new gesture waits for the main thread to place the pointer (KWin may take up to
+/// its 300 ms ack limit to restack).
+const PLACE_WITHIN: Duration = Duration::from_millis(350);
+/// Before ending a gesture for a new one in another window, the fingers rest this long, past
+/// Chromium's 200 ms fling cutoff.
+const QUIET: Duration = Duration::from_millis(210);
+/// Frames, and their spacing, over which motion that queued during such a wait plays out.
+const CATCH_UP_FRAMES: u32 = 4;
+const FRAME: Duration = Duration::from_millis(8);
 /// Lift if nothing arrives for this long (the end of a gesture went to another window).
 const IDLE: Duration = Duration::from_millis(1000);
 
 pub enum Cmd {
     /// One Mac scroll event: deltas in points, positive = content moves up (wl_pointer axis sign).
-    Scroll { dx: f64, dy: f64, phase: u32, momentum: u32 },
+    /// `elsewhere`: a new gesture that goes to another window than the one under way.
+    Scroll { dx: f64, dy: f64, phase: u32, momentum: u32, elsewhere: bool },
     /// Lift now (Apps mode off, host gone).
     Lift,
 }
@@ -106,20 +122,79 @@ const OPEN_FOR: Duration = Duration::from_secs(60);
 pub struct Trackpad {
     tx: Sender<Cmd>,
     ready: Arc<AtomicBool>,
+    hold: Arc<Mutex<Hold>>,
+    /// Counts the pointer moves the main thread sent to KWin (`placed`).
+    placed: Arc<AtomicU64>,
+}
+
+/// While the fingers are down the guest pointer stays where the gesture began, as a laptop's
+/// pointer does during a two-finger scroll; the main thread moves it (restacking windows as
+/// for any move) once they lifted.
+/// Apps that judge the speed at the lift by the time since their last pointer event (Chromium)
+/// would otherwise see the Mac's moving mouse as fresh scroll frames and fling the page on.
+#[derive(Default)]
+struct Hold {
+    down: bool,
+    /// The lift is being written; moves are still held until it is done.
+    lifting: bool,
+    /// A pointer move was held.
+    pointer: bool,
+    /// A click waits for the lift.
+    click: bool,
+}
+
+/// Starts a new gesture on the Mac (fingers touch or start to move).
+pub fn new_gesture(phase: u32) -> bool {
+    phase & (PHASE_BEGAN | PHASE_MAY_BEGIN) != 0
 }
 
 impl Trackpad {
     /// Starts the thread that creates the device and has KWin set it up; `ready` turns true
     /// when that is done. None only if the thread cannot start.
-    pub fn start(verbose: bool) -> Option<Trackpad> {
+    /// `lifted` runs after every lift: the main thread then makes the held pointer move and
+    /// lets a waiting click go.
+    pub fn start(verbose: bool, lifted: impl Fn() + Send + 'static) -> Option<Trackpad> {
         let (tx, rx) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
-        let r = ready.clone();
+        let hold = Arc::new(Mutex::new(Hold::default()));
+        let placed = Arc::new(AtomicU64::new(0));
+        let (r, h, p) = (ready.clone(), hold.clone(), placed.clone());
         std::thread::Builder::new()
             .name("trackpad".into())
-            .spawn(move || run(rx, r, verbose))
+            .spawn(move || run(rx, r, h, p, Box::new(lifted), verbose))
             .ok()?;
-        Some(Trackpad { tx, ready })
+        Some(Trackpad { tx, ready, hold, placed })
+    }
+
+    /// The main thread sent a pointer move to KWin.
+    pub fn placed(&self) {
+        self.placed.fetch_add(1, Ordering::Release);
+    }
+
+    /// A scroll now continues the gesture the fingers are in (same window, same gain): they
+    /// are down and not lifting, and it is not a new gesture after the pointer moved.
+    pub fn continuing(&self, new: bool) -> bool {
+        let h = self.hold.lock().unwrap();
+        h.down && !h.lifting && !(new && h.pointer)
+    }
+
+    /// Holds a pointer move until the lift while the fingers are down; false: move it now.
+    /// `moved`: it goes somewhere else (the Mac also sends its position with every scroll).
+    pub fn hold_pointer(&self, moved: bool) -> bool {
+        let mut h = self.hold.lock().unwrap();
+        h.pointer |= h.down && moved;
+        h.down
+    }
+
+    /// A click (press or release) while the fingers are down lifts them first: true means
+    /// wait for `lifted` before sending it.
+    pub fn lift_for_input(&self) -> bool {
+        let mut h = self.hold.lock().unwrap();
+        if h.down && !h.lifting && !h.click {
+            h.click = true;
+            let _ = self.tx.send(Cmd::Lift);
+        }
+        h.down
     }
 
     /// KWin has the device with the settings this module needs; send scrolls here.
@@ -132,11 +207,17 @@ impl Trackpad {
     }
 }
 
-fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, verbose: bool) {
+/// Tells the main thread the fingers lifted.
+type Lifted = Box<dyn Fn() + Send>;
+
+fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, hold: Arc<Mutex<Hold>>, placed: Arc<AtomicU64>, lifted: Lifted, verbose: bool) {
     let until = Instant::now() + OPEN_FOR;
     let mut pad = loop {
         match Pad::create() {
-            Ok(p) => break p,
+            Ok(mut p) => {
+                p.hold = Some((hold, placed, lifted));
+                break p;
+            }
             Err(e) if Instant::now() > until => {
                 eprintln!("deskvm-coherence: no virtual trackpad ({e}); trackpad scrolling uses wheel events");
                 return;
@@ -162,7 +243,37 @@ fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, verbose: bool) {
             (true, None) => (pad.last + IDLE).saturating_duration_since(Instant::now()),
         };
         match rx.recv_timeout(wait) {
-            Ok(Cmd::Scroll { dx, dy, phase, momentum }) => pad.scroll(dx, dy, phase, momentum),
+            Ok(Cmd::Scroll { dx, dy, phase, momentum, elsewhere }) => {
+                if pad.scroll(dx, dy, phase, momentum, elsewhere) {
+                    // It waited to start a new gesture: what came meanwhile plays out over a few
+                    // frames, not in one burst libinput and the app would take for a jump.
+                    let (mut sum, mut last, mut lift) = ((0.0, 0.0), None, false);
+                    while let Ok(c) = rx.try_recv() {
+                        match c {
+                            Cmd::Scroll { dx, dy, phase, momentum, .. } => {
+                                sum = (sum.0 + dx, sum.1 + dy);
+                                last = Some((phase, momentum));
+                            }
+                            Cmd::Lift => {
+                                lift = true;
+                                break;
+                            }
+                        }
+                    }
+                    if sum != (0.0, 0.0) {
+                        for _ in 0..CATCH_UP_FRAMES {
+                            std::thread::sleep(FRAME);
+                            pad.scroll(sum.0 / CATCH_UP_FRAMES as f64, sum.1 / CATCH_UP_FRAMES as f64, PHASE_CHANGED, 0, false);
+                        }
+                    }
+                    if let Some((phase, momentum)) = last {
+                        pad.scroll(0.0, 0.0, phase, momentum, false);
+                    }
+                    if lift {
+                        pad.lift();
+                    }
+                }
+            }
             Ok(Cmd::Lift) => pad.lift(),
             Err(RecvTimeoutError::Timeout) => {
                 if pad.down {
@@ -235,6 +346,12 @@ fn configure(node: &str, verbose: bool) -> bool {
 struct Pad {
     fd: OwnedFd,
     down: bool,
+    /// Shared with Trackpad (hold, placed moves), and the lift notice.
+    hold: Option<(Arc<Mutex<Hold>>, Arc<AtomicU64>, Lifted)>,
+    /// The fingers touched again on the Mac while these were down (a new gesture may follow).
+    touched: bool,
+    /// When the fingers last moved.
+    moved_at: Instant,
     /// Finger offset from where the gesture started, in device units.
     pos: (f64, f64),
     /// Device coordinates last written, to skip frames that do not move.
@@ -287,7 +404,7 @@ impl Pad {
         if unsafe { libc::ioctl(f, UI_DEV_CREATE as _) } < 0 {
             return Err(format!("UI_DEV_CREATE: {}", std::io::Error::last_os_error()));
         }
-        Ok(Pad { fd, down: false, pos: (0.0, 0.0), written: (i32::MIN, i32::MIN), tracking: 0, lift_at: None, last: Instant::now() })
+        Ok(Pad { fd, down: false, hold: None, touched: false, moved_at: Instant::now(), pos: (0.0, 0.0), written: (i32::MIN, i32::MIN), tracking: 0, lift_at: None, last: Instant::now() })
     }
 
     /// `eventN` of this device, from its sysfs directory.
@@ -313,14 +430,43 @@ impl Pad {
         None
     }
 
-    fn scroll(&mut self, dx: f64, dy: f64, phase: u32, momentum: u32) {
-        let now = Instant::now();
+    /// True when it first waited to end the previous gesture (see run).
+    fn scroll(&mut self, dx: f64, dy: f64, phase: u32, momentum: u32, elsewhere: bool) -> bool {
+        let mut waited = false;
         let moving = dx != 0.0 || dy != 0.0;
+        if self.down && new_gesture(phase) {
+            self.touched = true;
+        }
+        if self.down && self.touched && moving && momentum == 0 && self.hold.as_ref().is_some_and(|(h, ..)| h.lock().unwrap().pointer) {
+            // The fingers touched again and move, after the pointer moved: a new gesture that
+            // belongs where the pointer is now (two fingers that only rest keep the old one,
+            // and it ends as usual). End the old one, and land only after the main thread put
+            // the pointer (and the window under it) in place. In the same window a fling the
+            // app starts at this lift stops at the new gesture's first scroll (Chromium cancels
+            // it then); another window gets no such scroll, so there the old one first rests
+            // past Chromium's 200 ms fling cutoff.
+            let before = self.hold.as_ref().map_or(0, |(_, p, _)| p.load(Ordering::Acquire));
+            if elsewhere {
+                if let Some(d) = (self.moved_at + QUIET).checked_duration_since(Instant::now()) {
+                    std::thread::sleep(d);
+                }
+                self.lift();
+            } else {
+                self.lift_now();
+            }
+            let until = Instant::now() + PLACE_WITHIN;
+            while self.hold.as_ref().is_some_and(|(_, p, _)| p.load(Ordering::Acquire) == before) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            waited = true;
+        }
+        let now = Instant::now();
         if moving {
             if !self.down {
                 self.land(dx, dy);
             } else if self.pos.0.abs() > TRAVEL || self.pos.1.abs() > TRAVEL {
-                self.lift();
+                // Out of pad: a new touch for the same gesture (the pointer stays held).
+                self.lift_touches();
                 self.land(dx, dy);
             }
             let k = RES as f64 / UNITS_PER_MM;
@@ -329,7 +475,7 @@ impl Pad {
             self.frame();
         }
         if !self.down {
-            return;
+            return waited;
         }
         self.last = now;
         let ends = phase & (PHASE_ENDED | PHASE_CANCELLED) != 0 || momentum & (PHASE_ENDED | PHASE_CANCELLED) != 0;
@@ -340,11 +486,13 @@ impl Pad {
         } else if moving || touching {
             self.lift_at = None;
         }
+        waited
     }
 
     /// Two fingers land at the centre and move PRIME_MM towards the first delta in two frames;
     /// libinput posts nothing for them (see PRIME_MM).
     fn land(&mut self, dx: f64, dy: f64) {
+        self.touched = false;
         // Two ids per landing, both within the declared 0..=65535.
         self.tracking = (self.tracking + 2) % 65534;
         self.pos = (0.0, 0.0);
@@ -361,6 +509,9 @@ impl Pad {
         ev.push((EV_ABS, ABS_Y, CENTER as i32));
         self.write(&mut ev);
         self.down = true;
+        if let Some((h, ..)) = &self.hold {
+            h.lock().unwrap().down = true;
+        }
         self.written = (0, 0);
         let len = dx.hypot(dy);
         for p in [PRIME_MM / 2.0, PRIME_MM] {
@@ -377,6 +528,7 @@ impl Pad {
             return;
         }
         self.written = at;
+        self.moved_at = Instant::now();
         let y = CENTER as i32 + at.1;
         let mut ev = Vec::with_capacity(8);
         for (slot, x) in [(0, CENTER - SPREAD), (1, CENTER + SPREAD)] {
@@ -389,12 +541,47 @@ impl Pad {
         self.write(&mut ev);
     }
 
+    /// Ends the gesture: lifts the fingers, then lets the held pointer move and a waiting
+    /// click go.
     fn lift(&mut self) {
+        self.lift_with(true);
+    }
+
+    /// The same for a new gesture that follows at once: no wait for the lift to land.
+    fn lift_now(&mut self) {
+        self.lift_with(false);
+    }
+
+    fn lift_with(&mut self, settle: bool) {
         self.lift_at = None;
         if !self.down {
             return;
         }
+        if let Some((h, ..)) = &self.hold {
+            h.lock().unwrap().lifting = true;
+        }
+        self.lift_touches();
+        if let Some((h, _, lifted)) = &self.hold {
+            // The lift (uinput, through libinput) and the pointer move or click (fake input,
+            // over Wayland) reach KWin by different paths: let the lift land first, or the app
+            // sees a pointer event just before it. Moves keep being held meanwhile.
+            let wait = settle && {
+                let h = h.lock().unwrap();
+                h.pointer || h.click
+            };
+            if wait {
+                std::thread::sleep(MOVE_AFTER_LIFT);
+            }
+            *h.lock().unwrap() = Hold::default();
+            lifted();
+        }
+    }
+
+    /// Both touches up.
+    fn lift_touches(&mut self) {
+        self.lift_at = None;
         self.down = false;
+        self.touched = false;
         let mut ev = vec![
             (EV_ABS, ABS_MT_SLOT, 0),
             (EV_ABS, ABS_MT_TRACKING_ID, -1),

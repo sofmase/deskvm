@@ -215,8 +215,29 @@ finger-source `wl_pointer` scrolling in pixels with `axis_stop`, the same as a L
   scrolls 576 pixels in both, and a 300-point swipe 300 in Firefox. KDE's Scrolling speed for
   the device (System Settings → Touchpad, default 1) applies on top.
 - The Mac's momentum events keep the fingers moving, so a flick glides along the Mac's curve.
-- The fingers lift 100 ms after the gesture or glide ends (any new touch or motion first cancels
-  the lift), so apps see a stop with no speed left and add no fling of their own.
+- The fingers lift 250 ms after the gesture or glide ends (a new scroll touch or motion first
+  cancels the lift), so apps see a stop with no speed left and add no fling of their own. This matters
+  when a touch to move the pointer cuts the Mac's momentum mid-glide: Chromium flings on from
+  the last frames' speed unless the lift comes more than 200 ms after them. With 100 ms, a
+  300-point swipe that ended at speed scrolled Chrome 969 px.
+- While the fingers are down (a gesture and its glide) the guest pointer stays where the gesture
+  began and windows are not restacked, unless a button is down (a drag). Chromium times the
+  pause before a lift from its last pointer event of any kind (`last_pointer_frame_time_`), so
+  a moving Mac mouse made every lift look fast and Chrome flung on 300 to 600 px after a glide
+  was stopped. After the lift (and 50 ms more when a move or click waited, so the lift lands
+  first: uinput and fake input take different paths into KWin) the helper moves the pointer to
+  the Mac's latest position the usual way, restacking included. A click lifts the fingers at
+  once and waits for that lift (Chromium stops a fling at the press).
+  Only a move of 2 points or more counts: the Mac sends its position with every scroll event.
+  When the fingers touch again after such a move and start to move (a mouse moves without
+  stopping the glide), that is a new gesture where the pointer is now; two fingers that only
+  rest keep the old gesture. The old one ends first: at once in the same Mac window (a fling
+  the app starts then stops at the new gesture's first scroll: Chromium cancels it), and in
+  another window once its last motion is 210 ms old (that app gets no scroll to cancel it).
+  The new gesture starts once the pointer is placed, plays what queued meanwhile over four
+  frames, and takes its gain from the Mac window under the Mac pointer. A first version
+  counted every position report as a move and waited 210 ms before each such gesture: the
+  owner felt back-to-back flicks stall and jump.
 - Wheel events and scrolls with no phases keep fake input, and so does everything until KWin
   has the device and took those settings (the helper retries `/dev/uinput` for a minute after
   it starts, for udev to grant it).

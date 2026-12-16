@@ -56,6 +56,8 @@ pub enum Ev {
     /// The cursor image from a stream's metadata (pixels BGRA premultiplied; w = 0: hidden).
     Cursor { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
     Fatal(String),
+    /// The virtual trackpad's fingers lifted (a held pointer move and a waiting click may go).
+    TrackpadUp,
 }
 
 /// A KWin window as the script reports it (logical coordinates = Mac points).
@@ -297,6 +299,12 @@ struct Held {
     prepared: bool,
 }
 
+/// `App::waiting` for the trackpad lift, not a KWin command.
+const TRACKPAD_WAIT: u64 = u64::MAX;
+/// A pointer move during a trackpad gesture counts from this far (points): the Mac sends its
+/// position with every scroll event.
+const MOVE_MIN: f64 = 2.0;
+
 struct App {
     workspace: Option<workspace::Workspace>,
     kwin: kwin::Kwin,
@@ -305,6 +313,16 @@ struct App {
     trackpad: Option<trackpad::Trackpad>,
     /// Each client process's touchpad scroll gain (trackpad::engine_gain).
     gains: HashMap<u32, f64>,
+    /// The gain of the window the current trackpad gesture scrolls.
+    gesture_gain: f64,
+    /// A pointer move was held for the trackpad lift (redo it then, with restacking).
+    pointer_held: bool,
+    /// Where the guest pointer was last sent (None: unknown, a drop or drag moved it).
+    guest_pointer: Option<(f64, f64)>,
+    /// The Mac window of the latest trackpad gesture, and whether it differs from the one
+    /// before (the new gesture then goes to another window).
+    gesture_window: Option<u32>,
+    gesture_elsewhere: bool,
     pw: pw::Pw,
     shot: shot::Shot,
     /// Window screenshots at the display's scale work (Plasma 5.27; see shot.rs).
@@ -400,11 +418,19 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let pad_tx = tx.clone();
     let mut app = App {
         workspace: managed.then(workspace::Workspace::default),
         kwin,
         wl,
-        trackpad: trackpad::Trackpad::start(verbose),
+        trackpad: trackpad::Trackpad::start(verbose, move || {
+            let _ = pad_tx.send(Ev::TrackpadUp);
+        }),
+        pointer_held: false,
+        guest_pointer: None,
+        gesture_window: None,
+        gesture_elsewhere: false,
+        gesture_gain: 1.0,
         gains: HashMap::new(),
         pw,
         shot: shot::start(tx.clone()),
@@ -520,6 +546,7 @@ impl App {
             Ev::WorkspaceSynced(barrier) => self.workspace_synced(barrier),
             Ev::Kwin(json) => self.on_kwin(&json),
             Ev::KwinPolled => self.last_poll = Instant::now(),
+            Ev::TrackpadUp => self.trackpad_up(),
             Ev::StreamNode { id, node } => {
                 if let Some(w) = self.wins.get(&id) {
                     if w.announced {
@@ -992,6 +1019,13 @@ impl App {
                 let c = w.info.client;
                 let (gx, gy) = (c[0] as f64 + x, c[1] as f64 + y);
                 self.pointer = Some((id, gx, gy));
+                // Held while a trackpad gesture is under way (no restacking either), unless a
+                // button is down (a drag).
+                let moved = self.guest_pointer.is_none_or(|(x, y)| (x - gx).abs() >= MOVE_MIN || (y - gy).abs() >= MOVE_MIN);
+                if self.buttons_down.is_empty() && self.trackpad.as_ref().is_some_and(|t| t.hold_pointer(moved)) {
+                    self.pointer_held |= moved;
+                    return;
+                }
                 if !prepared && self.buttons_down.is_empty() {
                     if let Some(seq) = self.ensure_top(id, gx, gy, false) {
                         self.wait(seq, m);
@@ -999,8 +1033,19 @@ impl App {
                     }
                 }
                 self.wl.send(wl::Cmd::Motion { x: gx, y: gy });
+                self.guest_pointer = Some((gx, gy));
+                if let Some(t) = &self.trackpad {
+                    t.placed();
+                }
             }
             HostMsg::Button { id, button, pressed } => {
+                // A click while the trackpad's fingers are down lifts them first and waits
+                // (trackpad_up); the held pointer move goes before it.
+                if self.trackpad.as_ref().is_some_and(|t| t.lift_for_input()) {
+                    self.waiting = Some((TRACKPAD_WAIT, Instant::now()));
+                    self.held.push_front(Held { msg: m, prepared });
+                    return;
+                }
                 if pressed {
                     if !self.buttons_down.insert(button) {
                         return;
@@ -1021,6 +1066,7 @@ impl App {
                 self.wl.send(wl::Cmd::Button { button, pressed });
             }
             HostMsg::DropFiles { serial, id, x, y, uris } => {
+                self.guest_pointer = None;
                 let Some((gx, gy)) = self.global(id, x, y) else {
                     if self.connected() {
                         self.send(proto::drop_result(serial, proto::DROP_FAILED), None);
@@ -1040,6 +1086,7 @@ impl App {
                 self.wl.send(wl::Cmd::Drop { serial, x: gx, y: gy, uris, screen: self.screen() });
             }
             HostMsg::DragProbe { serial, id, x, y } => {
+                self.guest_pointer = None;
                 if let Some((gx, gy)) = self.global(id, x, y) {
                     let (sw, sh) = self.screen();
                     let (gx, gy) = if sw > 0 && sh > 0 { (gx.clamp(0.0, sw as f64 - 1.0), gy.clamp(0.0, sh as f64 - 1.0)) } else { (gx, gy) };
@@ -1052,12 +1099,23 @@ impl App {
                 // fingers move less for apps that multiply touchpad scrolling, so every app
                 // scrolls as far as the Mac would.
                 if let Some(t) = self.trackpad.as_ref().filter(|t| precise && (phase | momentum) != 0 && t.ready()) {
-                    // KWin scrolls the window under the guest pointer. Xwayland clients take
-                    // scrolling as X11 steps, which the engines scale their own way: gain 1.
-                    let target = self.pointer.and_then(|(_, x, y)| self.top_at(x, y)).or_else(|| self.wins.get(&id));
-                    let pid = target.filter(|w| w.info.x11 == 0).map_or(0, |w| w.info.pid);
-                    let gain = *self.gains.entry(pid).or_insert_with(|| trackpad::engine_gain(pid));
-                    t.send(trackpad::Cmd::Scroll { dx: dx / gain, dy: dy / gain, phase, momentum });
+                    // KWin scrolls the window under the guest pointer, which stays put while
+                    // the fingers are down. A new gesture goes to the Mac window under the Mac
+                    // pointer (placing the guest pointer brings it to the top there). Xwayland
+                    // clients take scrolling as X11 steps, which the engines scale their own
+                    // way: gain 1.
+                    let gain = if t.continuing(trackpad::new_gesture(phase)) {
+                        self.gesture_gain
+                    } else {
+                        let window = self.pointer.map_or(id, |(pid, ..)| pid);
+                        let target = self.wins.get(&window).or_else(|| self.wins.get(&id));
+                        let pid = target.filter(|w| w.info.x11 == 0).map_or(0, |w| w.info.pid);
+                        self.gesture_elsewhere = self.gesture_window.is_some_and(|w| w != window);
+                        self.gesture_window = Some(window);
+                        *self.gains.entry(pid).or_insert_with(|| trackpad::engine_gain(pid))
+                    };
+                    self.gesture_gain = gain;
+                    t.send(trackpad::Cmd::Scroll { dx: dx / gain, dy: dy / gain, phase, momentum, elsewhere: self.gesture_elsewhere });
                     return;
                 }
                 if dy != 0.0 {
@@ -1119,10 +1177,36 @@ impl App {
         }
     }
 
+    /// The trackpad's fingers lifted: redo a held pointer move (it may restack windows), then
+    /// let a click that waited for the lift go.
+    fn trackpad_up(&mut self) {
+        let waited = matches!(self.waiting, Some((TRACKPAD_WAIT, _)));
+        if waited {
+            self.waiting = None;
+        }
+        if std::mem::take(&mut self.pointer_held) {
+            if let Some((id, gx, gy)) = self.pointer {
+                if let Some(c) = self.wins.get(&id).map(|w| w.info.client) {
+                    let m = HostMsg::PointerMove { id, x: gx - c[0] as f64, y: gy - c[1] as f64 };
+                    if self.waiting.is_none() {
+                        self.held.push_front(Held { msg: m, prepared: false });
+                    } else if !self.held.iter().any(|h| matches!(h.msg, HostMsg::PointerMove { .. })) {
+                        // Behind another wait; a newer move already queued supersedes this one.
+                        self.held.push_back(Held { msg: m, prepared: false });
+                    }
+                }
+            }
+        }
+        if waited || self.waiting.is_none() {
+            self.drain_held();
+        }
+    }
+
     fn release_all(&mut self) {
         if let Some(t) = &self.trackpad {
             t.send(trackpad::Cmd::Lift);
         }
+        self.pointer_held = false;
         for code in std::mem::take(&mut self.keys_down) {
             let code = *self.key_map.get(&code).unwrap_or(&code);
             self.wl.send(wl::Cmd::Key { code, pressed: false });
@@ -1595,6 +1679,7 @@ impl App {
             if let Some(t) = &self.trackpad {
                 t.send(trackpad::Cmd::Lift);
             }
+            self.pointer_held = false;
             self.apps = false;
             let ids: Vec<u32> = self.wins.values().filter(|w| w.announced).map(|w| w.id).collect();
             for id in ids {

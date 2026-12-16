@@ -9,7 +9,7 @@ mod trackpad;
 use std::io::BufRead;
 
 fn main() {
-    let Some(pad) = trackpad::Trackpad::start(true) else { std::process::exit(1) };
+    let Some(pad) = trackpad::Trackpad::start(true, || {}) else { std::process::exit(1) };
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !pad.ready() {
         if std::time::Instant::now() > until {
@@ -24,7 +24,7 @@ fn main() {
         let f: Vec<&str> = line.split_whitespace().collect();
         match f.as_slice() {
             ["s", us] => std::thread::sleep(std::time::Duration::from_micros(us.parse().unwrap())),
-            [dx, dy, phase, momentum] if !dx.starts_with('#') => pad.send(trackpad::Cmd::Scroll {
+            [dx, dy, phase, momentum] if !dx.starts_with('#') => pad.send(trackpad::Cmd::Scroll { elsewhere: false,
                 dx: dx.parse().unwrap(),
                 dy: dy.parse().unwrap(),
                 phase: phase.parse().unwrap(),
