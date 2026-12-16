@@ -980,6 +980,7 @@ pub(crate) fn start_monitor() {
                 if cfg.network == "user" {
                     sync_forwards(&cfg, &info.ports);
                     refresh_net(&cfg);
+                    crate::oauth::ensure(&cfg, info.install.is_none() && !crate::firstboot::settling(&name));
                 }
                 if cfg.supports_apps() && !SETTINGS_OK.lock().unwrap().contains(&name) && ensure_guest_settings(&cfg).is_ok() {
                     SETTINGS_OK.lock().unwrap().insert(name.clone());

@@ -520,6 +520,90 @@ define_class!(
             self.build_pane();
         }
 
+        #[unsafe(method(oauthSetup:))]
+        fn oauth_setup_action(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            if let Some(p) = crate::oauth::providers().get(i) {
+                self.oauth_setup(p);
+            }
+        }
+
+        #[unsafe(method(oauthAdd:))]
+        fn oauth_add_action(&self, _sender: Option<&AnyObject>) {
+            let fields = [
+                ("Name", String::new(), false),
+                ("Authorize URL", String::new(), false),
+                ("Token URL", String::new(), false),
+                ("API hosts", String::new(), false),
+                ("Client ID", String::new(), false),
+            ];
+            let info = format!("An OAuth 2.0 provider of your own. Name: lower-case letters, digits and dashes. API hosts: the names its API answers on (api.example.com, *.example.com). Redirect URI to register: {}", crate::oauth::redirect_uri());
+            let Some(v) = self.fields_dialog("Add an OAuth provider", &info, &fields) else { return };
+            let pairs = [("authorize-url", &v[1]), ("token-url", &v[2]), ("hosts", &v[3]), ("client-id", &v[4])]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>();
+            if let Err(e) = crate::oauth::add(&v[0], &pairs) {
+                self.alert("Could not add the provider", &e);
+            }
+            crate::oauth::changed();
+            self.build_pane();
+        }
+
+        #[unsafe(method(oauthConnect:))]
+        fn oauth_connect_action(&self, sender: Option<&AnyObject>) {
+            let Some(i) = tag_of(sender) else { return };
+            let Some(p) = crate::oauth::providers().into_iter().nth(i) else { return };
+            if crate::oauth::connected(&p.id).is_some() {
+                let alert = NSAlert::new(self.mtm());
+                alert.setMessageText(&ns(&format!("Disconnect {}?", p.title)));
+                alert.setInformativeText(&ns("Its token leaves the Keychain and VMs stop getting it at once. You can connect it again later."));
+                alert.addButtonWithTitle(&ns("Disconnect"));
+                alert.addButtonWithTitle(&ns("Cancel"));
+                if alert.runModal() == 1000 {
+                    if let Err(e) = crate::oauth::disconnect(&p.id) {
+                        self.alert("Could not disconnect", &e);
+                    }
+                    crate::oauth::changed();
+                    self.build_pane();
+                }
+                return;
+            }
+            let (id, title) = (p.id.clone(), p.title.clone());
+            std::thread::spawn(move || {
+                let say = |m: &str| {
+                    let m = m.to_string();
+                    DispatchQueue::main().exec_async(move || MANAGER.with(|slot| if let Some(lib) = slot.get() { lib.oauth_progress(&m) }));
+                };
+                let result = crate::oauth::connect(&id, false, true, &say);
+                DispatchQueue::main().exec_async(move || MANAGER.with(|slot| if let Some(lib) = slot.get() { lib.oauth_done(&title, result) }));
+            });
+        }
+
+        #[unsafe(method(editVmOAuth:))]
+        fn edit_vm_oauth(&self, _sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            let ids = crate::oauth::providers().iter().map(|p| format!("{} ({})", p.id, crate::oauth::status_line(p).0)).collect::<Vec<_>>().join(", ");
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&ns(&format!("Accounts {} may use", cfg.name)));
+            alert.setInformativeText(&ns(&format!("Separate them with commas. Accounts: {ids}. The VM gets a placeholder; its requests to the provider's API carry the real token.")));
+            let field = NSTextField::initWithFrame(NSTextField::alloc(self.mtm()), rect(0.0, 0.0, 420.0, 24.0));
+            field.setStringValue(&ns(&cfg.integrations.get("oauth")));
+            alert.setAccessoryView(Some(&field));
+            alert.addButtonWithTitle(&ns("Save"));
+            alert.addButtonWithTitle(&ns("Cancel"));
+            if alert.runModal() == 1000 {
+                let list = field.stringValue().to_string().replace(' ', "");
+                let unknown = list.split(',').filter(|s| !s.is_empty() && crate::oauth::provider(s).is_none()).collect::<Vec<_>>();
+                if !unknown.is_empty() {
+                    self.alert("Unknown account", &format!("No OAuth account named {}.", unknown.join(", ")));
+                } else if let Err(e) = crate::policy::owner_set(&cfg.name, "oauth", &list) {
+                    self.alert("Could not save the accounts", &e);
+                }
+            }
+            self.build_pane();
+        }
+
         #[unsafe(method(revokeGrant:))]
         fn revoke_grant(&self, sender: Option<&AnyObject>) {
             let Some(cfg) = self.sel_cfg() else { return };
@@ -2166,6 +2250,123 @@ impl Manager {
         }
         let _ = p;
         self.pane_certs(f);
+        self.pane_oauth(f);
+    }
+
+    /// OAuth accounts connected once on this Mac; each VM's Accounts setting picks which it may use.
+    fn pane_oauth(&self, f: &mut Form) {
+        f.section("OAuth accounts (all VMs)");
+        for (i, p) in crate::oauth::providers().iter().enumerate() {
+            let (state, detail) = crate::oauth::status_line(p);
+            let t = label(&p.title, 12.0, true, false, f.mtm);
+            t.setFrame(rect(Form::X, f.y + 2.0, 150.0, 16.0));
+            f.view.addSubview(&t);
+            let d = label(&if detail.is_empty() { state.clone() } else { format!("{state} · {detail}") }, 12.0, false, true, f.mtm);
+            d.setFrame(rect(Form::X + 150.0, f.y + 2.0, (f.width - 2.0 * Form::X - 150.0 - 200.0).max(80.0), 16.0));
+            d.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            f.view.addSubview(&d);
+            let setup = make_button("Set up…", sel!(oauthSetup:), self, f.mtm);
+            setup.setTag(i as isize);
+            setup.setFrame(rect(f.width - Form::X - 196.0, f.y - 4.0, 92.0, 26.0));
+            setup.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&setup);
+            let has_token = crate::oauth::connected(&p.id).is_some();
+            let b = make_button(if has_token { "Disconnect" } else { "Connect" }, sel!(oauthConnect:), self, f.mtm);
+            b.setTag(i as isize);
+            b.setEnabled(has_token || state == "not connected");
+            b.setFrame(rect(f.width - Form::X - 100.0, f.y - 4.0, 100.0, 26.0));
+            b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            f.view.addSubview(&b);
+            f.y += 30.0;
+        }
+        f.buttons(Form::X, &[("Add provider…", sel!(oauthAdd:), 0)]);
+        f.note(&format!(
+            "Register an OAuth app with the provider (redirect URI {}) and enter its client ID under Set up…. \
+             Tokens stay in this Mac's Keychain: a VM gets a placeholder, and DeskVM puts the token into the VM's \
+             requests to the provider's API hosts. Each VM's Sharing → Accounts chooses what it may use.",
+            crate::oauth::redirect_uri()
+        ));
+    }
+
+    /// A dialog of labelled fields; the values in order, or None when cancelled.
+    fn fields_dialog(&self, title: &str, info: &str, fields: &[(&str, String, bool)]) -> Option<Vec<String>> {
+        let mtm = self.mtm();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&ns(title));
+        alert.setInformativeText(&ns(info));
+        let h = fields.len() as f64 * 30.0;
+        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 440.0, h));
+        let mut inputs = Vec::new();
+        for (i, (name, value, secure)) in fields.iter().enumerate() {
+            let y = h - (i as f64 + 1.0) * 30.0 + 4.0;
+            let l = label(name, 12.0, false, true, mtm);
+            l.setFrame(rect(0.0, y + 3.0, 120.0, 16.0));
+            view.addSubview(&l);
+            let field: Retained<NSTextField> = if *secure {
+                Retained::into_super(objc2_app_kit::NSSecureTextField::new(mtm))
+            } else {
+                NSTextField::new(mtm)
+            };
+            field.setFrame(rect(124.0, y, 316.0, 22.0));
+            field.setStringValue(&ns(value));
+            view.addSubview(&field);
+            inputs.push(field);
+        }
+        alert.setAccessoryView(Some(&view));
+        alert.addButtonWithTitle(&ns("Save"));
+        alert.addButtonWithTitle(&ns("Cancel"));
+        if alert.runModal() != 1000 {
+            return None;
+        }
+        Some(inputs.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect())
+    }
+
+    fn oauth_setup(&self, p: &crate::oauth::Provider) {
+        let secret_note = if crate::oauth::has_secret(&p.id) { "Client secret: stored in the Keychain; leave it empty to keep it, type a single dash to remove it." } else { "Client secret: only if the provider needs one for this app." };
+        let mut fields = vec![("Client ID", p.client_id.clone(), false), ("Client secret", String::new(), true), ("Scopes", p.scopes.clone(), false)];
+        if !p.preset {
+            fields.extend([
+                ("Authorize URL", p.authorize_url.clone(), false),
+                ("Token URL", p.token_url.clone(), false),
+                ("Device URL", p.device_url.clone(), false),
+                ("API hosts", p.api_hosts.join(", "), false),
+                ("Variables", p.env.join(", "), false),
+            ]);
+        }
+        let info = format!("Your OAuth app's redirect URI: {}\n{secret_note}", crate::oauth::redirect_uri());
+        let Some(v) = self.fields_dialog(&format!("Set up {}", p.title), &info, &fields) else { return };
+        let mut result = crate::oauth::set_field(&p.id, "client-id", &v[0]).and_then(|_| crate::oauth::set_field(&p.id, "scopes", &v[2]));
+        if result.is_ok() && !v[1].is_empty() {
+            result = crate::oauth::set_secret(&p.id, if v[1] == "-" { "" } else { &v[1] });
+        }
+        if result.is_ok() && !p.preset {
+            for (key, value) in [("authorize-url", &v[3]), ("token-url", &v[4]), ("device-url", &v[5]), ("hosts", &v[6]), ("env", &v[7])] {
+                result = crate::oauth::set_field(&p.id, key, value);
+                if result.is_err() {
+                    break;
+                }
+            }
+        }
+        if let Err(e) = result {
+            self.alert(&format!("Could not set up {}", p.title), &e);
+        }
+        crate::oauth::changed();
+        self.build_pane();
+    }
+
+    fn oauth_progress(&self, message: &str) {
+        // The code flow needs nothing more than the browser; the device flow needs its code read.
+        if message.starts_with("Enter the code") {
+            self.alert("Connect the account", message);
+        }
+    }
+
+    fn oauth_done(&self, title: &str, result: Result<(), String>) {
+        crate::oauth::changed();
+        self.build_pane();
+        if let Err(e) = result {
+            self.alert(&format!("Could not connect {title}"), &e);
+        }
     }
 
     /// CA certificates trusted by every VM (system store and Firefox).
@@ -2583,8 +2784,9 @@ impl Manager {
             f.view.addSubview(&b);
             f.y += 28.0;
         }
-        if !eff.oauth.is_empty() {
-            f.text("Accounts", &eff.oauth.iter().cloned().collect::<Vec<_>>().join(", "));
+        f.text("Accounts", &if eff.oauth.is_empty() { "None".to_string() } else { eff.oauth.iter().cloned().collect::<Vec<_>>().join(", ") });
+        if !personal {
+            f.buttons(Form::X + LABEL_W, &[("Choose accounts…", sel!(editVmOAuth:), 0)]);
         }
         f.note(if personal {
             "This workspace takes these settings from its setup (Details → Edit setup…). Requests you allow are listed below."
@@ -3810,6 +4012,11 @@ impl Manager {
         if let Some(reply) = apps::mac_apps::control(self, line) { return reply; }
         if let Some(request) = line.strip_prefix("workspace-ui ") {
             return self.workspace_ui_test(request);
+        }
+        if line == "oauth-changed" {
+            crate::oauth::changed();
+            self.build_pane();
+            return "ok\n".into();
         }
         if let Some((cmd, rest)) = line.split_once(' ')
             && matches!(cmd, "policy" | "policy-set" | "policy-request" | "policy-status")

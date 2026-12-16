@@ -28,6 +28,11 @@ const (
 // WireGuard client).
 var Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
+// Intercept, when set, may take over a guest connection once its outbound connection is open
+// (deskvm serves OAuth accounts on port 443 this way). It returns false to leave the connection
+// to the plain relay below; when it returns true it owns and closes both connections.
+var Intercept func(guest net.Conn, outbound net.Conn, port uint16) bool
+
 func dialOut(network, address string, timeout time.Duration) (net.Conn, error) {
 	if Dial != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -46,6 +51,7 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
 	}
 	return tcp.NewForwarder(s, 0, maxInFlight, func(r *tcp.ForwarderRequest) {
 		localAddress := r.ID().LocalAddress
+		localPort := r.ID().LocalPort // r is released by Complete
 
 		if (!ec2MetadataAccess) && linkLocal().Contains(localAddress) {
 			r.Complete(true)
@@ -57,7 +63,7 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
 			localAddress = replaced
 		}
 		natLock.Unlock()
-		outbound, err := dialOut("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(r.ID().LocalPort)), connectTimeout)
+		outbound, err := dialOut("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(localPort)), connectTimeout)
 		if err != nil {
 			log.Tracef("net.DialTimeout() = %v", err)
 			r.Complete(true)
@@ -77,12 +83,16 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
 			return
 		}
 
+		guest := gonet.NewTCPConn(&wq, ep)
+		if Intercept != nil && Intercept(guest, outbound, localPort) {
+			return
+		}
 		remote := tcpproxy.DialProxy{
 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 				return outbound, nil
 			},
 		}
-		remote.HandleConn(gonet.NewTCPConn(&wq, ep))
+		remote.HandleConn(guest)
 	})
 }
 

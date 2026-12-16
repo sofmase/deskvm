@@ -14,6 +14,7 @@ mod apps;
 mod gpu;
 mod integrations;
 mod notify;
+mod oauth;
 mod policy;
 mod request_panel;
 mod virgl;
@@ -1309,7 +1310,9 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
             .arg("-wg-config")
             .arg(wireguard_conf_file(cfg))
             .arg("-egress")
-            .arg(integrations::egress_path(&cfg.dir));
+            .arg(integrations::egress_path(&cfg.dir))
+            .arg("-oauth-ca")
+            .arg(oauth::ca_prefix(cfg));
         if !cfg.overlay_url.is_empty() {
             cmd.arg("-control-url").arg(&cfg.overlay_url);
         }
@@ -2738,6 +2741,7 @@ fn main() {
             }
         }
         "policy" => exit(policy_cli(&args[1..])),
+        "oauth" => exit(oauth::cli(&args[1..])),
         "hardware" | "ports" | "logs" => {
             if args.len()<2 || !valid_name(&args[1]) || args.iter().any(|s| s.chars().any(char::is_whitespace)) {
                 eprintln!("Use hardware NAME [CPUS MEMORY_GIB], ports NAME [on|off] or logs NAME.");

@@ -71,6 +71,7 @@ type options struct {
 	wgConfig, logFile         string
 	pidFile                   string
 	egressFile                string
+	oauthCA                   string
 }
 
 const defaultGuestIP = "192.168.127.2"
@@ -100,6 +101,7 @@ func main() {
 	flag.StringVar(&o.logFile, "log-file", "", "log here instead of stderr")
 	flag.StringVar(&o.pidFile, "pid-file", "", "write the process id here")
 	flag.StringVar(&o.egressFile, "egress", "", "egress policy file (mode open|limited, allow NAME|*.NAME|CIDR); reread on POST /egress/reload")
+	flag.StringVar(&o.oauthCA, "oauth-ca", "", "path prefix of the VM's OAuth proxy CA (PREFIX.crt, PREFIX.key; created on first use)")
 	startPaused := flag.Bool("paused", false, "start with the private network turned off")
 	flag.Parse()
 	paused.Store(*startPaused)
@@ -235,6 +237,8 @@ func run(o options) error {
 			return warp.exchangeDNS(query), true
 		}
 	}
+	oauth := newOAuthProxy(o.oauthCA)
+	forwarder.Intercept = oauth.intercept
 	forwarder.AllowDirectICMP = func(addr netip.Addr) bool {
 		if !egress.Addr(addr, 0, "icmp") {
 			return false
@@ -266,7 +270,7 @@ func run(o options) error {
 		if err != nil {
 			return err
 		}
-		go func() { _ = http.Serve(ln, apiMux(o, ov, egress)) }()
+		go func() { _ = http.Serve(ln, apiMux(o, ov, egress, oauth)) }()
 	}
 
 	ln, err := listenUnix(o.listenQemu)
@@ -327,7 +331,7 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 type guestDialer func(ctx context.Context, port uint16) (net.Conn, error)
 
 // apiMux serves GET /status, /status.txt and POST /pause.
-func apiMux(o options, ov Overlay, egress *egressPolicy) http.Handler {
+func apiMux(o options, ov Overlay, egress *egressPolicy, oauth *oauthProxy) http.Handler {
 	mux := http.NewServeMux()
 	// GET /egress.txt?after=SEQ&wait=SECONDS: the policy mode and the refusals recorded after
 	// SEQ, waiting up to SECONDS (at most 55) for one. See writeEgressText for the format.
@@ -340,6 +344,28 @@ func apiMux(o options, ov Overlay, egress *egressPolicy) http.Handler {
 		writeEgressText(w, limited, latest, blocks)
 	})
 	// POST /egress/reload rereads the policy file; it answers "ok" or the error.
+	// POST /oauth replaces the OAuth providers served (JSON oauthState; tokens stay in memory).
+	// GET /oauth.txt lists them without tokens.
+	mux.HandleFunc("/oauth", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var st oauthState
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&st); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := oauth.Set(st); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		log.Printf("oauth: serving %q (version %s)", st.providersText(), st.Version)
+		fmt.Fprintln(w, "ok")
+	})
+	mux.HandleFunc("/oauth.txt", func(w http.ResponseWriter, _ *http.Request) {
+		oauth.writeText(w)
+	})
 	mux.HandleFunc("/egress/reload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)

@@ -150,6 +150,8 @@ fn valid_api(args: &[String]) -> bool {
     let a: Vec<_> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
         ["policy", _] | ["policy", "status", _] | ["policy", _, "set", _, _] => true,
+        // OAuth accounts: status only. Connecting, secrets and removal stay with the owner.
+        ["oauth"] | ["oauth", "list"] | ["oauth", "show", _] => true,
         ["policy", _, "request", _, _, rest @ ..] => rest.len() <= 6,
         ["capabilities", ..]
         | ["agent", "tools"]

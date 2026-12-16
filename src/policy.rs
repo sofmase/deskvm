@@ -154,6 +154,9 @@ pub(crate) fn request(vm: &str, key: &str, value: &str, requester: &str, reason:
         "egress_allow" | "oauth" => value.trim().trim_end_matches('.').to_ascii_lowercase(),
         _ => value.to_string(),
     };
+    if key == "oauth" && crate::oauth::provider(&value).is_none() {
+        return Err(format!("No OAuth account named {value}. The `account` lines of `deskvm policy {vm}` list them."));
+    }
     let t = now();
     if next.within(&current) && !(key == "egress_ask" && next.egress_ask != current.egress_ask) {
         // Nothing to ask: the VM has it already, or this takes something away, which needs no
@@ -240,6 +243,9 @@ pub(crate) fn decide(id: &str, allow: bool) -> Result<Request, String> {
         if r.key.starts_with("egress") {
             integrations::apply_egress(&cfg)?;
         }
+        if r.key == "oauth" {
+            crate::oauth::changed_vm(&r.vm);
+        }
     }
     r.state = if allow { "allowed" } else { "denied" }.into();
     r.decided = t;
@@ -267,6 +273,9 @@ pub(crate) fn revoke(vm: &str, key: &str, value: &str) -> Result<(), String> {
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
     }
+    if key == "oauth" {
+        crate::oauth::changed_vm(vm);
+    }
     Ok(())
 }
 
@@ -288,6 +297,9 @@ pub(crate) fn narrow(vm: &str, key: &str, value: &str) -> Result<(), String> {
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
     }
+    if key == "oauth" {
+        crate::oauth::changed_vm(vm);
+    }
     Ok(())
 }
 
@@ -304,6 +316,9 @@ pub(crate) fn owner_set(vm: &str, key: &str, value: &str) -> Result<(), String> 
     cfg.save().map_err(|e| e.to_string())?;
     if key.starts_with("egress") {
         integrations::apply_egress(&cfg)?;
+    }
+    if key == "oauth" {
+        crate::oauth::changed_vm(vm);
     }
     Ok(())
 }
@@ -410,6 +425,7 @@ pub(crate) fn describe_vm(vm: &str) -> Result<String, String> {
     for f in refused(vm) {
         out.push_str(&format!("refused\t{}\t{}\t{}\t{}\t{}\n", f.target, f.proto, f.port, f.count, f.name));
     }
+    out.push_str(&crate::oauth::account_lines());
     Ok(out)
 }
 
