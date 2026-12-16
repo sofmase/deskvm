@@ -2750,21 +2750,12 @@ impl Manager {
             }
             pop.selectItemAtIndex(flows.iter().position(|x| *x == value).unwrap_or(0) as isize);
             pop.setTag(tag);
-            // File drag is a setting already, so setups can state it, but this build does not
-            // drag files yet: no control that does nothing.
-            let built = tag != 1;
-            pop.setEnabled(!personal && built);
+            pop.setEnabled(!personal);
             unsafe {
                 pop.setTarget(Some(self));
                 pop.setAction(Some(sel!(integrationChanged:)));
             }
             f.view.addSubview(&pop);
-            if !built {
-                let t = label("Not in this build yet", 12.0, false, false, f.mtm);
-                t.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                t.setFrame(rect(Form::X + LABEL_W + 212.0, f.y + 1.0, 200.0, 16.0));
-                f.view.addSubview(&t);
-            }
             f.y += 32.0;
         }
         for (tag, title, text, on) in [
@@ -4510,7 +4501,20 @@ impl Manager {
                 }
                 out
             }
-            "popup" | "type" if !crate::ui_test_hooks() => "UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\n".into(),
+            "popup" | "type" | "drop-files" if !crate::ui_test_hooks() => "UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\n".into(),
+            "drop-files" => {
+                // Test hook: drop Mac files on Apps mode window ID (0: the desktop) at X,Y, like
+                // a drop from Finder (window points, or screen fractions for 0).
+                let id: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let x: f64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0.5);
+                let y: f64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0.5);
+                let files: Vec<PathBuf> = parts.map(PathBuf::from).collect();
+                if files.is_empty() || !crate::apps::drop_allowed(&name) {
+                    return format!("no drop: {} (file drag off, or the VM's helper cannot)\n", if files.is_empty() { "no files" } else { "not allowed" });
+                }
+                crate::apps::drop_files(&name, id, x, y, files);
+                "ok\n".into()
+            }
             "popup" => {
                 // Test hook: choose item N of a pane popup and send its action, like a click.
                 let key = name.clone();

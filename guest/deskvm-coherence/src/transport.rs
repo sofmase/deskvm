@@ -34,10 +34,11 @@ pub enum Event {
     FrameWritten { gen: u64, id: u32 },
 }
 
-pub fn spawn(target: Target, events: LoopSender) {
+/// `caps`: the Hello capability word (proto::CAN_*).
+pub fn spawn(target: Target, events: LoopSender, caps: u32) {
     std::thread::Builder::new()
         .name("host-conn".into())
-        .spawn(move || conn_loop(target, events))
+        .spawn(move || conn_loop(target, events, caps))
         .expect("spawn connection thread");
 }
 
@@ -77,7 +78,7 @@ fn shutdown(fd: RawFd) {
     }
 }
 
-fn conn_loop(target: Target, events: LoopSender) {
+fn conn_loop(target: Target, events: LoopSender, caps: u32) {
     let mut gen = 0u64;
     let mut last_err = String::new();
     loop {
@@ -105,7 +106,7 @@ fn conn_loop(target: Target, events: LoopSender) {
                 continue;
             }
         };
-        if let Err(e) = wfile.write_all(&proto::hello()) {
+        if let Err(e) = wfile.write_all(&proto::hello(caps)) {
             eprintln!("deskvm-coherence: send Hello: {e}");
             std::thread::sleep(Duration::from_secs(2));
             continue;

@@ -234,6 +234,23 @@ session too), until the next login, the first two events of each gesture and the
 flicks' frames are dropped. Without `/dev/uinput` the helper
 logs it and keeps fake input.
 
+## Wire protocol v4 (file drag)
+
+v3 (with the title bar and trackpad messages above) plus: HostHello and Hello `version=4`. The guest's Hello adds `u32 caps` after the version:
+bit 0 a file drop can be made, bit 1 a guest drag can be taken out. A v3 host ignores the extra
+field; a v4 host reads 0 from an older guest and offers no file drag. Coordinates are a window's
+content-local points, or for window id 0 fractions of the guest screen (the Desktop window).
+- Host → guest 114 DropFiles: `u32 serial, u32 id, f64 x, f64 y, str uris`. The host has copied
+  the files into a new `~/Downloads/DeskVM/<time>` folder; `uris` is their text/uri-list. The
+  guest raises the window if needed and drops the list at the point (docs/INTEGRATION-POLICY.md).
+- Guest → host 18 DropResult: `u32 serial, u32 status` (0 an app took the files, 1 nobody did and
+  the folder was opened, 2 failed).
+- Host → guest 115 DragProbe: `u32 serial, u32 id, f64 x, f64 y`. The pointer left the window with
+  the left button held: take the guest drag under the pointer if it carries files.
+- Guest → host 19 DragOut: `u32 serial, str uris`. The probe found a drag of files.
+- Host → guest 116 DragOutEnd: `u32 serial`. The host's drag ended, or it declined: refuse the
+  guest drag. The host then sends the button release.
+
 ## Stages and tester checks
 
 Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):

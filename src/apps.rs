@@ -6,6 +6,11 @@
 
 use super::*;
 use objc2_app_kit::{NSCursor, NSImage, NSMenuDelegate, NSTrackingArea, NSTrackingAreaOptions, NSWindowButton, NSWindowOrderingMode, NSWindowTitleVisibility};
+use objc2_app_kit::{
+    NSDragOperation, NSDraggingContext, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSFilePromiseProvider, NSFilePromiseProviderDelegate,
+};
+use objc2_foundation::NSOperationQueue;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFDictionary, CFString};
@@ -21,8 +26,13 @@ mod status_panel;
 pub(crate) mod mac_apps;
 
 pub(crate) const PORT: u32 = 7100;
-/// 3: the host shows windows from the guest's GPU buffers (GPU_FRAME, GPU_DONE).
-const VERSION: u32 = 3;
+/// 3: the host shows windows from the guest's GPU buffers (GPU_FRAME, GPU_DONE). 4: file drag
+/// (DROP_FILES, DRAG_PROBE, DRAG_OUT_END; DROP_RESULT, DRAG_OUT) and the guest's capabilities in
+/// its HELLO.
+const VERSION: u32 = 4;
+/// Guest HELLO capabilities (version 4).
+const CAN_DROP: u32 = 1;
+const CAN_DRAG_OUT: u32 = 2;
 
 // Host → guest
 const HOST_HELLO: u16 = 100;
@@ -38,6 +48,9 @@ const POINTER_LEAVE: u16 = 109;
 const SET_MODE: u16 = 110;
 const CLIPBOARD_TO_GUEST: u16 = 111;
 const GPU_DONE: u16 = 113;
+const DROP_FILES: u16 = 114;
+const DRAG_PROBE: u16 = 115;
+const DRAG_OUT_END: u16 = 116;
 
 // Guest → host
 const HELLO: u16 = 1;
@@ -58,6 +71,8 @@ const WINDOW_DRAG: u16 = 16;
 const WINDOW_ZOOM: u16 = 17;
 /// WindowNew/WindowDecor flags: the app draws its own title bar, so the Mac window hides its own.
 const OWN_TITLEBAR: u32 = 1;
+const DROP_RESULT: u16 = 18;
+const DRAG_OUT: u16 = 19;
 
 // ------------------------------------------------------------------ codec
 
@@ -123,7 +138,12 @@ impl In<'_> {
 // ------------------------------------------------------------------ messages to the main thread
 
 enum Msg {
-    Hello(u32),
+    /// The guest's protocol version and capabilities (CAN_*).
+    Hello(u32, u32),
+    /// A file drop finished: 0 an app took the files, 1 the guest opened their folder, 2 failed.
+    DropResult { serial: u32, status: u32 },
+    /// A guest drag carrying files left a window: its text/uri-list.
+    DragOut { serial: u32, uris: String },
     /// `parent` 0 = top level; else x, y are points from the parent's content top-left.
     /// kind: 0 normal, 1 dialog, 2 popup/menu/tooltip.
     /// flags: OWN_TITLEBAR.
@@ -335,8 +355,10 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
         let msg = match kind {
             HELLO => {
                 version = r.u32();
-                Msg::Hello(version)
+                Msg::Hello(version, r.u32())
             }
+            DROP_RESULT => Msg::DropResult { serial: r.u32(), status: r.u32() },
+            DRAG_OUT => Msg::DragOut { serial: r.u32(), uris: r.str() },
             WINDOW_NEW => {
                 let id = r.u32();
                 let (w, h) = (r.i32(), r.i32());
@@ -493,6 +515,8 @@ struct Conn {
     version: u32,
     /// Guest pixels per point (what our Hello told the guest).
     scale: u32,
+    /// What the guest helper can do (CAN_* from its Hello).
+    caps: u32,
 }
 
 #[derive(Default)]
@@ -510,6 +534,7 @@ thread_local! {
 
 fn on_main(conn: u64, msg: Msg) {
     let mut became_ready = None;
+    let mut drag_out: Option<(Retained<AppView>, u32, Vec<String>)> = None;
     let mtm = MainThreadMarker::new().expect("main thread");
     // Windows are closed after the borrow ends: closing calls back into the window delegate.
     let mut closing: Vec<Retained<AppView>> = Vec::new();
@@ -529,9 +554,12 @@ fn on_main(conn: u64, msg: Msg) {
         }
         let Some(c) = s.conns.get_mut(&conn) else { return };
         match msg {
-            Msg::Hello(version) => {
+            Msg::Hello(version, caps) => {
                 if version >= 2 && c.version < 2 { became_ready=Some(c.vm.clone()); }
                 c.version = version;
+                // File drag needs a helper that says it can (protocol 4); DeskVM installs the
+                // agent bundled with it on each start (ops::ensure_apps), so a VM gets it then.
+                c.caps = if version >= 4 { caps } else { 0 };
                 refresh_installed(&c.vm);
                 if version >= 2 {
                     let on = vm_apps_mode(&c.vm);
@@ -634,13 +662,144 @@ fn on_main(conn: u64, msg: Msg) {
                     set_cursor(shape);
                 }
             }
+            Msg::DropResult { serial, status } => {
+                let what = match status { 0 => "an app took the files", 1 => "no app took them; the guest opened their folder", _ => "the drop failed" };
+                vm_log_name(&c.vm, &format!("file drop {serial}: {what}"));
+            }
+            Msg::DragOut { serial, uris } => {
+                let paths = crate::filedrag::parse_uri_list(&uris);
+                match c.windows.values().find(|v| v.ivars().probe.get() == serial) {
+                    Some(v) if !paths.is_empty() && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm()) => {
+                        drag_out = Some((v.clone(), serial, paths));
+                    }
+                    _ => {
+                        let _ = c.tx.send(Out::new(DRAG_OUT_END).u32(serial).done());
+                    }
+                }
+            }
             Msg::Gone => unreachable!(),
         }
     });
+    if let Some((view, serial, paths)) = drag_out {
+        view.drag_out(serial, paths);
+    }
     closing.into_iter().for_each(dispose);
     // Never call back into STATE under its mutable borrow.
     if let Some(vm)=became_ready {
         MANAGER.with(|slot| if let Some(m)=slot.get() { mac_apps::ready(m,&vm); });
+    }
+}
+
+// ------------------------------------------------------------------ file drag
+
+/// A new file drag serial (drops and probes share the sequence).
+fn next_serial() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The VM's guest helper capabilities (CAN_*); 0 when it is not connected.
+fn conn_caps(vm: &str) -> u32 {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(vm).and_then(|id| s.conns.get(id)).map(|c| c.caps).unwrap_or(0)
+    })
+}
+
+/// Files dragged from the Mac may be dropped into the VM now.
+pub(crate) fn drop_allowed(vm: &str) -> bool {
+    !mac_apps::is_presenter()
+        && conn_caps(vm) & CAN_DROP != 0
+        && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.to_vm())
+}
+
+/// The files and folders of a drag (Finder's file reference URLs resolved to paths).
+pub(crate) fn dragged_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
+    let pb = info.draggingPasteboard();
+    let Some(items) = pb.pasteboardItems() else { return Vec::new() };
+    let ft = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+    items
+        .iter()
+        .filter_map(|it| {
+            let s = it.stringForType(ft)?;
+            let url = NSURL::URLWithString(&s)?.filePathURL()?;
+            Some(PathBuf::from(url.path()?.to_string()))
+        })
+        .collect()
+}
+
+/// Copy `files` into the VM and drop them at a point: window `id`'s content-local points, or
+/// for id 0 fractions of the guest screen (Desktop mode). The copy runs on its own thread.
+pub(crate) fn drop_files(vm: &str, id: u32, x: f64, y: f64, files: Vec<PathBuf>) {
+    let tx = STATE.with(|s| {
+        let s = s.borrow();
+        s.by_vm.get(vm).and_then(|c| s.conns.get(c)).map(|c| c.tx.clone())
+    });
+    let (Some(tx), Ok(cfg)) = (tx, Config::load(vm)) else { return };
+    let serial = next_serial();
+    vm_log(&cfg, &format!("file drop {serial}: copying {} item(s) into the VM", files.len()));
+    std::thread::spawn(move || match crate::filedrag::copy_into_guest(&cfg, &files) {
+        Ok((dir, uris)) => {
+            vm_log(&cfg, &format!("file drop {serial}: copied to {dir}"));
+            let _ = tx.send(Out::new(DROP_FILES).u32(serial).u32(id).f64(x).f64(y).str(&uris).done());
+        }
+        Err(e) => vm_log(&cfg, &format!("file drop {serial}: not copied: {e}")),
+    });
+}
+
+pub(crate) struct PromiseIvars {
+    vm: String,
+    /// The guest path this promise copies.
+    path: String,
+}
+
+define_class!(
+    /// One guest file or folder dragged to the Mac: it is copied out of the VM when (and where)
+    /// it is dropped.
+    #[unsafe(super(NSObject))]
+    #[name = "DeskVMFilePromise"]
+    #[ivars = PromiseIvars]
+    pub(crate) struct FilePromise;
+
+    unsafe impl NSObjectProtocol for FilePromise {}
+
+    unsafe impl NSFilePromiseProviderDelegate for FilePromise {
+        #[unsafe(method(filePromiseProvider:fileNameForType:))]
+        fn file_name(&self, _p: &NSFilePromiseProvider, _t: &NSString) -> *mut NSString {
+            Retained::autorelease_return(ns(&crate::filedrag::mac_name(&self.ivars().path).unwrap_or_else(|| "file".into())))
+        }
+
+        #[unsafe(method(filePromiseProvider:writePromiseToURL:completionHandler:))]
+        fn write(&self, _p: &NSFilePromiseProvider, url: &NSURL, done: &block2::Block<dyn Fn(*mut NSError)>) {
+            let (vm, path) = (&self.ivars().vm, &self.ivars().path);
+            let r = (|| {
+                let dest = PathBuf::from(url.path().ok_or("no destination")?.to_string());
+                let cfg = Config::load(vm)?;
+                crate::filedrag::copy_from_guest(&cfg, path, &dest)
+            })();
+            match r {
+                Ok(()) => done.call((std::ptr::null_mut(),)),
+                Err(e) => {
+                    vm_log_name(vm, &format!("file drag to the Mac: {path}: {e}"));
+                    // NSFileWriteUnknownError
+                    let err = unsafe { NSError::errorWithDomain_code_userInfo(objc2_foundation::NSCocoaErrorDomain, 512, None) };
+                    done.call((Retained::as_ptr(&err) as *mut NSError,));
+                }
+            }
+        }
+
+        /// Copies run off the main thread (they wait for SSH).
+        #[unsafe(method(operationQueueForFilePromiseProvider:))]
+        fn queue(&self, _p: &NSFilePromiseProvider) -> *mut NSOperationQueue {
+            Retained::autorelease_return(NSOperationQueue::new())
+        }
+    }
+);
+
+impl FilePromise {
+    fn new(vm: &str, path: &str) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(PromiseIvars { vm: vm.to_string(), path: path.to_string() });
+        unsafe { msg_send![super(this), init] }
     }
 }
 
@@ -843,7 +1002,7 @@ fn accept(vm: String, socket: Retained<VZVirtioSocketConnection>) -> bool {
                 old.extend(c.windows.into_values());
             }
         }
-        s.conns.insert(id, Conn { vm, tx, _socket: Some(socket), windows: BTreeMap::new(), version: 1, scale });
+        s.conns.insert(id, Conn { vm, tx, _socket: Some(socket), windows: BTreeMap::new(), version: 1, scale, caps: 0 });
         id
     });
     old.into_iter().for_each(dispose);
@@ -922,6 +1081,16 @@ pub(crate) struct AppIvars {
     left_down: Cell<bool>,
     /// The title bar is being shown or hidden (the content size passes through other values).
     restyling: Cell<bool>,
+    /// File drag. The drop being dragged over us is allowed (decided when it entered).
+    drop_ok: Cell<bool>,
+    /// The left button went down here and the VM may give files to the Mac.
+    drag_out_ok: Cell<bool>,
+    /// The DRAG_PROBE sent for this press (0: none), and the drag event to start a Mac drag from.
+    probe: Cell<u32>,
+    last_drag: RefCell<Option<Retained<NSEvent>>>,
+    /// The Mac drag of guest files in progress (its probe serial; 0: none) and its promises.
+    out: Cell<u32>,
+    promises: RefCell<Vec<Retained<FilePromise>>>,
 }
 
 const DRAG_WANTED: u8 = 1;
@@ -971,6 +1140,18 @@ define_class!(
         fn did_resign_key(&self, _n: &NSNotification) {
             self.release_all();
             self.send(Out::new(FOCUS).u32(self.ivars().id).u32(0));
+        }
+    }
+
+    unsafe impl NSDraggingSource for AppView {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn source_mask(&self, _s: &NSDraggingSession, _c: NSDraggingContext) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn source_ended(&self, _s: &NSDraggingSession, _at: NSPoint, _op: NSDragOperation) {
+            self.drag_out_ended();
         }
     }
 
@@ -1059,7 +1240,10 @@ define_class!(
                     self.button(e, 0x110, false);
                 }
                 DRAGGING => {}
-                _ => self.pointer(e),
+                _ => {
+                    self.pointer(e);
+                    self.probe_drag_out(e);
+                }
             }
         }
 
@@ -1090,17 +1274,46 @@ define_class!(
             self.ivars().primary_click.set(primary);
             self.ivars().drag.set(0);
             self.ivars().left_down.set(!primary);
+            self.ivars().probe.set(0);
+            self.ivars().drag_out_ok.set(!primary && self.can_drag_out());
             self.button(e, if primary { 0x112 } else { 0x110 }, true);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
+            self.ivars().probe.set(0);
+            self.ivars().last_drag.replace(None);
             let primary = self.ivars().primary_click.replace(false);
             self.ivars().left_down.set(false);
             if self.ivars().drag.replace(0) == DRAGGING {
                 return; // the guest had its button back when the Mac took the drag
             }
             self.button(e, if primary { 0x112 } else { 0x110 }, false);
+        }
+
+        // ---- files dropped from the Mac (NSDraggingDestination) ----
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            let ok = drop_allowed(&self.ivars().vm);
+            self.ivars().drop_ok.set(ok);
+            if ok { NSDragOperation::Copy } else { NSDragOperation::None }
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.ivars().drop_ok.get() { NSDragOperation::Copy } else { NSDragOperation::None }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> objc2::runtime::Bool {
+            let files = dragged_files(info);
+            if !self.ivars().drop_ok.get() || files.is_empty() {
+                return objc2::runtime::Bool::NO;
+            }
+            let p = self.convertPoint_fromView(info.draggingLocation(), None);
+            drop_files(&self.ivars().vm, self.ivars().id, p.x, p.y, files);
+            objc2::runtime::Bool::YES
         }
 
         #[unsafe(method(rightMouseDown:))]
@@ -1186,6 +1399,12 @@ impl AppView {
             drag: Cell::new(0),
             left_down: Cell::new(false),
             restyling: Cell::new(false),
+            drop_ok: Cell::new(false),
+            drag_out_ok: Cell::new(false),
+            probe: Cell::new(0),
+            last_drag: RefCell::new(None),
+            out: Cell::new(0),
+            promises: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -1277,6 +1496,10 @@ impl AppView {
             )
         };
         self.addTrackingArea(&area);
+        // Files from Finder. A Mac app's own process (personal apps) does not take them.
+        if !mac_apps::is_presenter() {
+            self.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { objc2_app_kit::NSPasteboardTypeFileURL }]));
+        }
         let _ = self.ivars().window.set(window.clone());
         self.ivars().size.set(asked);
         if parent.is_some() {
@@ -1480,6 +1703,80 @@ impl AppView {
     fn button(&self, e: &NSEvent, code: u32, pressed: bool) {
         self.pointer(e);
         self.send(Out::new(BUTTON).u32(self.ivars().id).u32(code).u32(pressed as u32));
+    }
+
+    /// The VM may hand files to the Mac from this window.
+    fn can_drag_out(&self) -> bool {
+        let vm = &self.ivars().vm;
+        !mac_apps::is_presenter()
+            && conn_caps(vm) & CAN_DRAG_OUT != 0
+            && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.from_vm())
+    }
+
+    /// The pointer left the window with the button held: a guest drag of files may be under way.
+    fn probe_drag_out(&self, e: &NSEvent) {
+        if !self.ivars().drag_out_ok.get() || self.ivars().out.get() != 0 {
+            return;
+        }
+        self.ivars().last_drag.replace(Some(e.retain()));
+        if self.ivars().probe.get() != 0 || self.over_content(e) {
+            return;
+        }
+        let serial = next_serial();
+        self.ivars().probe.set(serial);
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        self.send(Out::new(DRAG_PROBE).u32(serial).u32(self.ivars().id).f64(p.x).f64(p.y));
+    }
+
+    /// The guest took a drag of files for us: start the Mac drag with file promises.
+    fn drag_out(&self, serial: u32, paths: Vec<String>) {
+        let ivars = self.ivars();
+        let event = ivars.last_drag.borrow().clone();
+        // The button is up already (or the drag never came from here): let the guest drag go.
+        let (Some(event), true) = (event, NSEvent::pressedMouseButtons() & 1 != 0) else {
+            self.send(Out::new(DRAG_OUT_END).u32(serial));
+            return;
+        };
+        let at = self.convertPoint_fromView(event.locationInWindow(), None);
+        let icon = NSImage::imageNamed(&ns("NSMultipleDocuments"));
+        let mut items = Vec::new();
+        let mut promises = Vec::new();
+        for (i, path) in paths.into_iter().enumerate().take(256) {
+            let promise = FilePromise::new(&ivars.vm, &path);
+            let provider = NSFilePromiseProvider::initWithFileType_delegate(
+                NSFilePromiseProvider::alloc(),
+                &ns("public.data"),
+                ProtocolObject::from_ref(&*promise),
+            );
+            let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*provider));
+            let off = 4.0 * i.min(8) as f64;
+            let frame = NSRect::new(NSPoint::new(at.x - 16.0 + off, at.y - 16.0 + off), NSSize::new(32.0, 32.0));
+            unsafe { item.setDraggingFrame_contents(frame, icon.as_deref().map(|i| &**i as &AnyObject)) };
+            items.push(item);
+            promises.push(promise);
+        }
+        // Kept for the window's life: a provider holds its delegate weakly, and a drop may still
+        // be copying when the next drag starts.
+        ivars.promises.borrow_mut().extend(promises);
+        ivars.out.set(serial);
+        let items = NSArray::from_retained_slice(&items);
+        let session = self.beginDraggingSessionWithItems_event_source(&items, &event, ProtocolObject::from_ref(self));
+        session.setAnimatesToStartingPositionsOnCancelOrFail(false);
+        vm_log_name(&ivars.vm, &format!("app window {}: dragging {} files to the Mac", ivars.id, items.count()));
+    }
+
+    /// The Mac drag of guest files ended (dropped or not): cancel the guest's drag and release
+    /// the button the guest still holds (the Mac drag took the mouse-up).
+    fn drag_out_ended(&self) {
+        let serial = self.ivars().out.replace(0);
+        if serial == 0 {
+            return;
+        }
+        self.ivars().probe.set(0);
+        self.ivars().last_drag.replace(None);
+        self.send(Out::new(DRAG_OUT_END).u32(serial));
+        let code = if self.ivars().primary_click.replace(false) { 0x112 } else { 0x110 };
+        self.send(Out::new(BUTTON).u32(self.ivars().id).u32(code).u32(0));
     }
 
     fn send_key(&self, code: u32, pressed: bool) {

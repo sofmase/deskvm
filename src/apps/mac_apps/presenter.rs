@@ -208,6 +208,7 @@ fn present(vm: String, scale: u32, name: &str) {
                 windows: BTreeMap::new(),
                 version: VERSION,
                 scale,
+                caps: 0,
             },
         );
     });

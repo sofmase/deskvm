@@ -49,6 +49,10 @@ pub enum Ev {
     HiresOff(u32),
     RefreshStream(u32),
     GuestClipboard(String),
+    /// A file drop from the host finished (proto::DROP_*).
+    DropDone { serial: u32, status: u32 },
+    /// A guest drag carrying files was taken for the host: its text/uri-list.
+    DragOut { serial: u32, uris: String },
     /// The cursor image from a stream's metadata (pixels BGRA premultiplied; w = 0: hidden).
     Cursor { w: u32, h: u32, hot: (i32, i32), bgra: Vec<u8> },
     Fatal(String),
@@ -328,6 +332,8 @@ struct App {
     /// Last pointer target window and global position.
     pointer: Option<(u32, f64, f64)>,
     last_clip: Option<String>,
+    /// File drops in progress: their folder in the guest (opened if no app takes the files).
+    drops: HashMap<u32, String>,
     /// Hash of the cursor image last sent (streams repeat it on every buffer).
     last_cursor: u64,
     inhibit: Option<u32>,
@@ -373,8 +379,8 @@ fn main() {
         }
     };
     eprintln!(
-        "deskvm-coherence: screencast={} fake_input={} clipboard={}",
-        caps.screencast, caps.fake_input, caps.data_control
+        "deskvm-coherence: screencast={} fake_input={} clipboard={} file_drag={}",
+        caps.screencast, caps.fake_input, caps.data_control, caps.file_drag
     );
     if !caps.screencast || !caps.fake_input {
         eprintln!(
@@ -423,6 +429,7 @@ fn main() {
         held: VecDeque::new(),
         pointer: None,
         last_clip: None,
+        drops: HashMap::new(),
         last_cursor: 0,
         inhibit: None,
         last_poll: Instant::now(),
@@ -434,7 +441,8 @@ fn main() {
     }
     let kw = app.kwin.clone();
     let _ = ctrlc_unload(kw);
-    transport::spawn(target, tx);
+    let hello_caps = if caps.file_drag { proto::CAN_DROP | proto::CAN_DRAG_OUT } else { 0 };
+    transport::spawn(target, tx, hello_caps);
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(ev) => app.on_event(ev),
@@ -661,6 +669,25 @@ impl App {
                     self.send(proto::clipboard(&text), None);
                 }
             }
+            Ev::DropDone { serial, status } => {
+                eprintln!("deskvm-coherence: drop {serial}: status {status}");
+                let dir = self.drops.remove(&serial);
+                if let (proto::DROP_FOLDER, Some(dir)) = (status, dir) {
+                    // Nobody took the files: show where they are.
+                    launch(&format!("xdg-open {}", shell_quote(&dir)));
+                }
+                if self.connected() {
+                    self.send(proto::drop_result(serial, status), None);
+                }
+            }
+            Ev::DragOut { serial, uris } => {
+                if self.connected() {
+                    eprintln!("deskvm-coherence: drag out {serial}: {} files", uris.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count());
+                    self.send(proto::drag_out(serial, &uris), None);
+                } else {
+                    self.wl.send(wl::Cmd::CatchEnd { serial });
+                }
+            }
             Ev::Fatal(e) => {
                 eprintln!("deskvm-coherence: {e}; exiting (systemd restarts us)");
                 self.kwin.unload_script();
@@ -864,7 +891,13 @@ impl App {
                 }
             }
             HostMsg::Launch { command } => launch(&command),
-            m @ (HostMsg::Key { .. } | HostMsg::PointerMove { .. } | HostMsg::Button { .. } | HostMsg::Scroll { .. }) => {
+            HostMsg::DragOutEnd { serial } => self.wl.send(wl::Cmd::CatchEnd { serial }),
+            m @ (HostMsg::Key { .. }
+            | HostMsg::PointerMove { .. }
+            | HostMsg::Button { .. }
+            | HostMsg::Scroll { .. }
+            | HostMsg::DropFiles { .. }
+            | HostMsg::DragProbe { .. }) => {
                 if self.waiting.is_some() {
                     self.held.push_back(Held { msg: m, prepared: false });
                 } else {
@@ -987,6 +1020,32 @@ impl App {
                 }
                 self.wl.send(wl::Cmd::Button { button, pressed });
             }
+            HostMsg::DropFiles { serial, id, x, y, uris } => {
+                let Some((gx, gy)) = self.global(id, x, y) else {
+                    if self.connected() {
+                        self.send(proto::drop_result(serial, proto::DROP_FAILED), None);
+                    }
+                    return;
+                };
+                // The window the files were dropped on must be the one under the point.
+                if !prepared && id != 0 {
+                    if let Some(seq) = self.ensure_top(id, gx, gy, true) {
+                        self.wait(seq, HostMsg::DropFiles { serial, id, x, y, uris });
+                        return;
+                    }
+                }
+                if let Some(dir) = uris.lines().find_map(|l| l.trim().strip_prefix("file://")).and_then(|p| p.rsplit_once('/')) {
+                    self.drops.insert(serial, uri_unescape(dir.0));
+                }
+                self.wl.send(wl::Cmd::Drop { serial, x: gx, y: gy, uris, screen: self.screen() });
+            }
+            HostMsg::DragProbe { serial, id, x, y } => {
+                if let Some((gx, gy)) = self.global(id, x, y) {
+                    let (sw, sh) = self.screen();
+                    let (gx, gy) = if sw > 0 && sh > 0 { (gx.clamp(0.0, sw as f64 - 1.0), gy.clamp(0.0, sh as f64 - 1.0)) } else { (gx, gy) };
+                    self.wl.send(wl::Cmd::Catch { serial, x: gx, y: gy });
+                }
+            }
             HostMsg::Scroll { id, dx, dy, phase, momentum, precise } => {
                 // A trackpad gesture (it has phases) goes to the virtual touchpad, so apps get
                 // finger scrolling; wheels and older hosts keep fake-input axis events. The
@@ -1030,6 +1089,22 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The screen's size in logical units (from KWin), or (0, 0) before any window is known.
+    fn screen(&self) -> (i32, i32) {
+        self.wins.values().map(|w| (w.info.screen[0], w.info.screen[1])).max().unwrap_or((0, 0))
+    }
+
+    /// A host point in global logical coordinates: window `id`'s content-local point, or for
+    /// id 0 a fraction of the screen.
+    fn global(&self, id: u32, x: f64, y: f64) -> Option<(f64, f64)> {
+        if id == 0 {
+            let (w, h) = self.screen();
+            return (w > 0 && h > 0).then(|| (x.clamp(0.0, 1.0) * w as f64, y.clamp(0.0, 1.0) * h as f64));
+        }
+        let c = self.wins.get(&id)?.info.client;
+        Some((c[0] as f64 + x, c[1] as f64 + y))
     }
 
     fn wait(&mut self, seq: u64, m: HostMsg) {
@@ -1259,7 +1334,8 @@ impl App {
 
     fn mirrored(&self, i: &Info) -> bool {
         // Tiny windows are helpers (wl-clipboard's 1x1 focus window), not something to show.
-        if i.shell || i.client[2] < 4 || i.client[3] < 4 {
+        // Our own file drag overlays are never shown either.
+        if i.shell || i.client[2] < 4 || i.client[3] < 4 || i.pid == std::process::id() {
             return false;
         }
         if i.popup {
@@ -1552,6 +1628,31 @@ impl App {
     }
 }
 
+/// One shell word.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A file URI's path with its %XX escapes decoded (bytes that are not UTF-8 stay escaped).
+fn uri_unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
 /// Unlock this user's graphical (Wayland) login sessions, as `loginctl unlock-session` does.
 fn unlock_session() {
     let uid = unsafe { libc::getuid() };
@@ -1591,5 +1692,20 @@ fn launch(command: &str) {
             });
         }
         Err(e) => eprintln!("deskvm-coherence: launch {command:?}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_paths_unescape_and_quote() {
+        assert_eq!(uri_unescape("/home/u/Downloads/DeskVM/20261216-031500"), "/home/u/Downloads/DeskVM/20261216-031500");
+        assert_eq!(uri_unescape("/home/u/a%20b/%D7%A9%D7%9C%D7%95%D7%9D"), "/home/u/a b/שלום");
+        // A lone or broken escape stays as it was.
+        assert_eq!(uri_unescape("/x/100%"), "/x/100%");
+        assert_eq!(uri_unescape("/x/%zz"), "/x/%zz");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }

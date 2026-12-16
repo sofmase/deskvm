@@ -12,6 +12,7 @@
 
 mod apps;
 mod gpu;
+mod filedrag;
 mod integrations;
 mod notify;
 mod oauth;
@@ -1559,6 +1560,44 @@ define_class!(
                 self.fit_display();
             }
         }
+
+        // Files from Finder dropped on the desktop window (the window forwards these to us).
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            if apps::drop_allowed(&self.ivars().cfg.name) {
+                objc2_app_kit::NSDragOperation::Copy
+            } else {
+                objc2_app_kit::NSDragOperation::None
+            }
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            if apps::drop_allowed(&self.ivars().cfg.name) {
+                objc2_app_kit::NSDragOperation::Copy
+            } else {
+                objc2_app_kit::NSDragOperation::None
+            }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2::runtime::Bool {
+            use objc2_app_kit::NSDraggingInfo as _;
+            let name = &self.ivars().cfg.name;
+            let files = apps::dragged_files(info);
+            let Some(view) = self.ivars().view.get() else { return objc2::runtime::Bool::NO };
+            if files.is_empty() || !apps::drop_allowed(name) {
+                return objc2::runtime::Bool::NO;
+            }
+            // The guest screen fills VZ's view (not flipped: y grows upwards).
+            let p = view.convertPoint_fromView(info.draggingLocation(), None);
+            let b = view.bounds().size;
+            if b.width <= 0.0 || b.height <= 0.0 {
+                return objc2::runtime::Bool::NO;
+            }
+            apps::drop_files(name, 0, p.x / b.width, 1.0 - p.y / b.height, files);
+            objc2::runtime::Bool::YES
+        }
     }
 
     unsafe impl VZVirtualMachineDelegate for VmWindow {
@@ -1740,6 +1779,8 @@ impl VmWindow {
         window.setTitle(&ns(&cfg.name));
         window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        // Files dropped from Finder go into the VM (apps::drop_allowed decides per drag).
+        window.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { objc2_app_kit::NSPasteboardTypeFileURL }]));
 
         let content = NSView::initWithFrame(
             NSView::alloc(mtm),

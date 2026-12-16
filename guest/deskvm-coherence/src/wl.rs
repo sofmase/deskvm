@@ -30,6 +30,8 @@ mod ext_dc {
 
 use crate::Ev;
 
+mod dnd;
+
 #[allow(non_upper_case_globals, non_camel_case_types, clippy::all, dead_code, unused_imports)]
 pub mod screencast {
     use wayland_client;
@@ -68,6 +70,11 @@ pub enum Cmd {
     Axis { axis: u32, value: f64 },
     Key { code: u32, pressed: bool },
     SetClipboard(String),
+    /// Drop the files of a text/uri-list at a global point; `screen` is the screen's size.
+    Drop { serial: u32, x: f64, y: f64, uris: String, screen: (i32, i32) },
+    /// Take the guest drag under the pointer (global point), if it carries files.
+    Catch { serial: u32, x: f64, y: f64 },
+    CatchEnd { serial: u32 },
 }
 
 /// Handle to the Wayland thread: commands plus an eventfd that wakes its poll loop.
@@ -93,6 +100,8 @@ pub struct Caps {
     pub screencast: bool,
     pub fake_input: bool,
     pub data_control: &'static str,
+    /// File drag both ways (layer shell, data device, shm and fake input are all there).
+    pub file_drag: bool,
 }
 
 pub fn start(ev: Sender<Ev>, clipboard: bool) -> Result<(Wl, Caps), String> {
@@ -112,6 +121,16 @@ pub fn start(ev: Sender<Ev>, clipboard: bool) -> Result<(Wl, Caps), String> {
     if let Some(f) = &fake {
         f.authenticate("deskvm-coherence".into(), "Mac keyboard and mouse for deskvm Apps mode".into());
     }
+    // File drag: a regular data device plus a transparent overlay to press on (dnd.rs).
+    let dnd = (|| {
+        let compositor = globals.bind(&qh, 1..=4, ()).ok()?;
+        let shm = globals.bind(&qh, 1..=1, ()).ok()?;
+        let layers = globals.bind(&qh, 1..=4, ()).ok()?;
+        let manager: wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).ok()?;
+        let device = manager.get_data_device(seat.as_ref()?, &qh, ());
+        Some(dnd::Globals { compositor, shm, layers, manager, device })
+    })()
+    .filter(|_| fake.is_some() && clipboard);
     let clip = match (ext, wlr, &seat) {
         (Some(m), _, Some(s)) => Some(Clip::Ext { dev: m.get_data_device(s, &qh, ()), mgr: m, src: None }),
         (_, Some(m), Some(s)) => Some(Clip::Wlr { dev: m.get_data_device(s, &qh, ()), mgr: m, src: None }),
@@ -125,6 +144,7 @@ pub fn start(ev: Sender<Ev>, clipboard: bool) -> Result<(Wl, Caps), String> {
             Some(Clip::Wlr { .. }) => "zwlr_data_control_v1",
             None => "none",
         },
+        file_drag: dnd.is_some(),
     };
     let (tx, rx) = mpsc::channel();
     let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
@@ -141,6 +161,9 @@ pub fn start(ev: Sender<Ev>, clipboard: bool) -> Result<(Wl, Caps), String> {
         streams: HashMap::new(),
         clip_text: Arc::new(String::new()),
         last_axis: 0,
+        dnd,
+        pointer: None,
+        op: None,
     };
     let wake2 = wake.clone();
     std::thread::Builder::new()
@@ -172,7 +195,8 @@ fn run(
             libc::pollfd { fd: wfd, events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 },
         ];
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        // A file drag in progress has deadlines.
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, if st.dnd_active() { 20 } else { -1 }) };
         if r < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
@@ -196,6 +220,7 @@ fn run(
                 libc::read(wake, b.as_mut_ptr() as *mut libc::c_void, 8);
             }
         }
+        st.dnd_tick();
         while let Ok(c) = rx.try_recv() {
             if let Cmd::Barrier(barrier) = c {
                 queue.roundtrip(st).map_err(|e|e.to_string())?;
@@ -216,6 +241,11 @@ struct State {
     streams: HashMap<u32, ZkdeScreencastStreamUnstableV1>,
     clip_text: Arc<String>,
     last_axis: u32,
+    /// File drag (None: the compositor lacks something it needs, or this is a workspace).
+    dnd: Option<dnd::Globals>,
+    pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
+    /// The file drop or drag catch in progress.
+    op: Option<dnd::Op>,
 }
 
 /// Text MIME types, best first.
@@ -273,6 +303,9 @@ impl State {
                     f.keyboard_key(code, if pressed { 1 } else { 0 });
                 }
             }
+            Cmd::Drop { serial, x, y, uris, screen } => self.drop_files(serial, x, y, uris, screen, qh),
+            Cmd::Catch { serial, x, y } => self.catch_drag(serial, x, y, qh),
+            Cmd::CatchEnd { serial } => self.end_catch(serial),
             Cmd::SetClipboard(text) => {
                 self.clip_text = Arc::new(text);
                 match &mut self.clip {
@@ -307,7 +340,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
 impl Dispatch<WlSeat, ()> for State {
-    fn event(_: &mut Self, _: &WlSeat, _: wayland_client::protocol::wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(st: &mut Self, seat: &WlSeat, e: wayland_client::protocol::wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        use wayland_client::protocol::wl_seat::{Capability, Event};
+        // File drag presses on its own overlay and needs the press's serial from our pointer.
+        if let Event::Capabilities { capabilities: wayland_client::WEnum::Value(c) } = e {
+            if st.dnd.is_some() && st.pointer.is_none() && c.contains(Capability::Pointer) {
+                st.pointer = Some(seat.get_pointer(qh, ()));
+            }
+        }
+    }
 }
 impl Dispatch<ZkdeScreencastUnstableV1, ()> for State {
     fn event(_: &mut Self, _: &ZkdeScreencastUnstableV1, _: screencast::zkde_screencast_unstable_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
