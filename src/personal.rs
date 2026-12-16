@@ -98,12 +98,20 @@ impl Template {
         }
     }
     /// The app's settings: the personal defaults with the manifest's `integrations` on top.
+    /// Accounts are the exception: a manifest lists them (`listed_oauth`) and each becomes a
+    /// request the owner answers, because whoever writes a manifest can pin it.
     pub(crate) fn integrations(&self) -> Result<crate::integrations::Integrations, String> {
         let base = crate::integrations::Integrations::defaults(true);
-        match &self.integrations {
-            Some(spec) => spec.apply(base),
-            None => Ok(base),
-        }
+        let mut s = match &self.integrations {
+            Some(spec) => spec.apply(base)?,
+            None => base,
+        };
+        s.oauth.clear();
+        Ok(s)
+    }
+    /// The accounts the manifest asks for.
+    pub(crate) fn listed_oauth(&self) -> Vec<String> {
+        self.integrations.as_ref().map(|s| s.oauth.clone()).unwrap_or_default()
     }
     pub(crate) fn terminal(label: &str, binding: Option<(&str, &str)>) -> Self {
         Template {
@@ -220,7 +228,7 @@ impl Template {
         if let Some(spec) = &self.integrations {
             spec.validate()?;
             let s = self.integrations()?;
-            if self.is_vault() && (s.clipboard != crate::integrations::Flow::Off || s.file_drag != crate::integrations::Flow::Off || !s.oauth.is_empty()) {
+            if self.is_vault() && (s.clipboard != crate::integrations::Flow::Off || s.file_drag != crate::integrations::Flow::Off || !spec.oauth.is_empty()) {
                 return Err("The private vault keeps its clipboard, files and accounts to itself.".into());
             }
         }

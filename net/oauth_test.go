@@ -145,6 +145,58 @@ func TestOAuthSwapsThePlaceholder(t *testing.T) {
 	}
 }
 
+func TestOAuthOpenConnectionFollowsTheState(t *testing.T) {
+	addr, roots, _ := upstream(t)
+	p := newTestProxy(t, roots)
+	c := tls.Client(proxied(t, p, addr), &tls.Config{ServerName: "api.example.test", RootCAs: proxyRoots(t, p)})
+	defer c.Close()
+	req := "GET / HTTP/1.1\r\nHost: api.example.test\r\nAuthorization: Bearer " + testPlaceholder + "\r\n\r\n"
+	if got := roundTrip(t, c, req); !strings.Contains(got, "auth=Bearer "+testToken+"|") {
+		t.Fatalf("token not swapped in: %q", got)
+	}
+	// The provider no longer covers this host: the open connection stops getting the token.
+	if err := p.Set(oauthState{Version: "2", Providers: []oauthProvider{{ID: "github", Hosts: []string{"other.example.test"}, Placeholder: testPlaceholder, Token: testToken}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := roundTrip(t, c, req); strings.Contains(got, testToken) {
+		t.Fatalf("token served after the host was dropped: %q", got)
+	}
+}
+
+func TestOAuthRefusesTraceAndEndlessHeaders(t *testing.T) {
+	addr, roots, _ := upstream(t)
+	p := newTestProxy(t, roots)
+	c := tls.Client(proxied(t, p, addr), &tls.Config{ServerName: "api.example.test", RootCAs: proxyRoots(t, p)})
+	defer c.Close()
+	if _, err := io.WriteString(c, "TRACE / HTTP/1.1\r\nHost: api.example.test\r\nAuthorization: Bearer "+testPlaceholder+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("TRACE: %v %v", resp, err)
+	}
+
+	c2 := tls.Client(proxied(t, p, addr), &tls.Config{ServerName: "api.example.test", RootCAs: proxyRoots(t, p)})
+	defer c2.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(c2, "GET / HTTP/1.1\r\nHost: api.example.test\r\nX-Long: ")
+		chunk := strings.Repeat("a", 64<<10)
+		for i := 0; err == nil && i < 64; i++ { // 4 MiB, never ending the line
+			_, err = io.WriteString(c2, chunk)
+		}
+		done <- err
+	}()
+	_ = c2.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c2.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the proxy answered an endless header line")
+	}
+	if err := <-done; err == nil {
+		t.Fatal("the proxy kept reading past the limit")
+	}
+}
+
 func TestOAuthBasicPrivateTokenAndExpect(t *testing.T) {
 	addr, roots, _ := upstream(t)
 	p := newTestProxy(t, roots)

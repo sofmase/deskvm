@@ -97,8 +97,11 @@ fn form(pairs: &[(&str, &str)]) -> String {
 
 /// POST a form and read the JSON answer (a form-encoded answer is turned into a JSON object).
 pub(crate) fn post_form(url: &str, pairs: &[(&str, &str)]) -> Result<(u16, Value), String> {
+    // -q first: no curlrc, and no environment (proxies, CURL_HOME), so nothing can trace or
+    // redirect the codes, secrets and tokens this carries.
     let mut child = Command::new("/usr/bin/curl")
-        .args(["-sS", "--max-time", "30", "--proto", "=https,http", "-X", "POST"])
+        .env_clear()
+        .args(["-q", "-sS", "--max-time", "30", "--proto", "=https,http", "--proto-redir", "=https", "-X", "POST"])
         .args(["-H", "Accept: application/json", "-H", "Content-Type: application/x-www-form-urlencoded"])
         .args(["--data-binary", "@-", "-w", "\n%{http_code}", "--"])
         .arg(url)
@@ -170,11 +173,16 @@ pub(crate) fn parse_token(v: &Value, t: u64, old_refresh: &str) -> Result<Token,
         token_type: str_of(src, "token_type").unwrap_or("bearer").to_string(),
         scope: str_of(src, "scope").unwrap_or("").to_string(),
         connected_at: t,
+        bound: String::new(), // set when stored
     })
 }
 
 pub(crate) fn open_browser(url: &str) {
-    let _ = Command::new("/usr/bin/open").arg(url).status();
+    // Only web pages: a provider's reply must not open files or other apps.
+    let base = url.split(['?', '#']).next().unwrap_or("");
+    if url.len() <= 8192 && url.bytes().all(|b| b.is_ascii_graphic()) && super::valid_url(base) {
+        let _ = Command::new("/usr/bin/open").arg(url).status();
+    }
 }
 
 /// The authorization URL for the code flow.

@@ -1303,6 +1303,8 @@ pub(crate) fn export_vm(cfg: &Config, dest: &Path) -> Result<(), String> {
         c.dir = stage.clone();
         c.overlay.clear();
         c.overlay_url.clear();
+        // The owner's accounts stay with this Mac.
+        c.integrations.oauth.clear();
         c.save().map_err(|e| e.to_string())?;
         let out = Command::new("/usr/bin/aa")
             .args(["archive", "-a", "lzfse", "-d"])
@@ -1387,6 +1389,16 @@ pub(crate) fn import_vm(file: &Path, name: Option<&str>) -> Result<String, Strin
         }
         // Shared folders point at paths on the exporting Mac: keep only those that exist here.
         cfg.shares.retain(|s| s.path.is_dir());
+        // Accounts are this Mac owner's to give: none come with a file, and no proxy CA or
+        // placeholder from another Mac is kept.
+        cfg.integrations.oauth.clear();
+        let grants = crate::integrations::load_grants(&cfg.dir);
+        if grants.iter().any(|g| g.key == "oauth") {
+            crate::integrations::save_grants(&cfg.dir, &grants.into_iter().filter(|g| g.key != "oauth").collect::<Vec<_>>())?;
+        }
+        for f in ["oauth-ca.key", "oauth-ca.crt", "oauth-id"] {
+            let _ = std::fs::remove_file(cfg.dir.join(f));
+        }
         cfg.save().map_err(|e| e.to_string())?;
         let id = unsafe { VZGenericMachineIdentifier::new() };
         let data = unsafe { id.dataRepresentation() };

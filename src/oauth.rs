@@ -218,13 +218,16 @@ fn merge(mut p: Provider, c: &ProviderConf) -> Provider {
         }
     };
     pick(&c.title, &mut p.title);
-    pick(&c.authorize_url, &mut p.authorize_url);
-    pick(&c.token_url, &mut p.token_url);
-    pick(&c.device_url, &mut p.device_url);
     pick(&c.client_id, &mut p.client_id);
     pick(&c.scopes, &mut p.scopes);
-    if !c.api_hosts.is_empty() {
-        p.api_hosts = c.api_hosts.clone();
+    // A built-in provider's URLs and hosts are fixed, even if the settings file says otherwise.
+    if !p.preset {
+        pick(&c.authorize_url, &mut p.authorize_url);
+        pick(&c.token_url, &mut p.token_url);
+        pick(&c.device_url, &mut p.device_url);
+        if !c.api_hosts.is_empty() {
+            p.api_hosts = c.api_hosts.clone();
+        }
     }
     if !c.env.is_empty() {
         p.env = c.env.clone();
@@ -298,6 +301,21 @@ pub(crate) struct Token {
     pub(crate) token_type: String,
     pub(crate) scope: String,
     pub(crate) connected_at: u64,
+    /// The provider settings it was issued under (`binding`). A token is used and refreshed only
+    /// while they are unchanged, so no settings change can send it anywhere new.
+    pub(crate) bound: String,
+}
+
+/// What a token is tied to: where its refresh goes, the hosts it is served to and the app it was
+/// issued to.
+fn binding(p: &Provider) -> String {
+    let mut h = Sha256::new();
+    h.update(format!("{}\0{}\0{}\0{}", p.id, p.token_url, p.api_hosts.join(","), p.client_id));
+    hex(&h.finalize())[..16].to_string()
+}
+
+pub(crate) fn bound_to(p: &Provider, t: &Token) -> bool {
+    t.bound == binding(p)
 }
 
 pub(crate) fn needs_refresh(t: &Token, at: u64) -> bool {
@@ -320,6 +338,8 @@ fn service() -> String {
 /// Tokens read this run (None: known to be absent). Keychain reads happen once per account.
 static TOKENS: LazyLock<Mutex<HashMap<String, Option<Token>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static REFRESH: Mutex<()> = Mutex::new(());
+/// Held while the stored token is replaced or removed.
+static STORE: Mutex<()> = Mutex::new(());
 static FAILED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn load_token(id: &str) -> Result<Option<Token>, String> {
@@ -332,10 +352,16 @@ fn load_token(id: &str) -> Result<Option<Token>, String> {
 }
 
 fn store_token(p: &Provider, t: &Token) -> Result<(), String> {
-    let json = serde_json::to_vec(t).map_err(|e| e.to_string())?;
+    let t = Token { bound: binding(p), ..t.clone() };
+    let json = serde_json::to_vec(&t).map_err(|e| e.to_string())?;
     keychain::set(&service(), &format!("token:{}", p.id), &format!("DeskVM OAuth: {}", p.title), &json)?;
-    TOKENS.lock().unwrap().insert(p.id.clone(), Some(t.clone()));
+    TOKENS.lock().unwrap().insert(p.id.clone(), Some(t));
     Ok(())
+}
+
+/// The token in the Keychain now, past this process's cache (another process may have changed it).
+fn stored_token(id: &str) -> Result<Option<Token>, String> {
+    Ok(keychain::get(&service(), &format!("token:{id}"))?.and_then(|b| serde_json::from_slice::<Token>(&b).ok()))
 }
 
 fn secret(id: &str) -> Result<String, String> {
@@ -367,6 +393,9 @@ pub(crate) fn connected(id: &str) -> Option<Token> {
 /// works, and at once when it no longer does.
 fn access_token(p: &Provider) -> Result<String, String> {
     let t = load_token(&p.id)?.ok_or("not connected")?;
+    if !bound_to(p, &t) {
+        return Err(format!("{}'s settings changed after it was connected; connect it again", p.title));
+    }
     let at = now();
     if needs_refresh(&t, at) && FAILED.lock().unwrap().get(&p.id).is_none_or(|f| f.elapsed() > RETRY_AFTER) {
         if usable(&t, at) {
@@ -388,11 +417,21 @@ fn refresh_now(p: &Provider) -> Result<Token, String> {
     let _g = REFRESH.lock().unwrap();
     // Another thread may have refreshed it while this one waited.
     let t = load_token(&p.id)?.ok_or("not connected")?;
+    if !bound_to(p, &t) {
+        return Err(format!("{}'s settings changed after it was connected; connect it again", p.title));
+    }
     if !needs_refresh(&t, now()) {
         return Ok(t);
     }
     match flow::refresh(p, &secret(&p.id)?, &t) {
         Ok(fresh) => {
+            // Store it only if the account is still the one refreshed: a disconnect or a new
+            // sign-in (here or in another DeskVM process) while the refresh ran wins.
+            let _g = STORE.lock().unwrap();
+            if stored_token(&p.id)?.as_ref() != Some(&t) {
+                TOKENS.lock().unwrap().remove(&p.id);
+                return Err(format!("{} changed while it was being renewed", p.title));
+            }
             store_token(p, &fresh)?;
             FAILED.lock().unwrap().remove(&p.id);
             Ok(fresh)
@@ -420,6 +459,7 @@ pub(crate) fn connect(id: &str, device: bool, browser: bool, say: &dyn Fn(&str))
         return Err(format!("{} needs your OAuth app's client secret for this sign-in: deskvm oauth secret {id}", p.title));
     }
     let token = if use_device { flow::device_flow(&p, &secret, browser, say)? } else { flow::code_flow(&p, &secret, browser, say)? };
+    let _g = STORE.lock().unwrap();
     store_token(&p, &token)?;
     FAILED.lock().unwrap().remove(id);
     Ok(())
@@ -427,6 +467,7 @@ pub(crate) fn connect(id: &str, device: bool, browser: bool, say: &dyn Fn(&str))
 
 /// Forget the account: the token leaves the Keychain and every VM's proxy stops using it.
 pub(crate) fn disconnect(id: &str) -> Result<(), String> {
+    let _g = STORE.lock().unwrap();
     keychain::delete(&service(), &format!("token:{id}"))?;
     TOKENS.lock().unwrap().insert(id.to_string(), None);
     Ok(())
@@ -439,6 +480,13 @@ pub(crate) fn set_field(id: &str, key: &str, value: &str) -> Result<(), String> 
     let is_preset = preset(id).is_some();
     if !is_preset && !store.providers.contains_key(id) {
         return Err(format!("No provider {id}. Add it first: deskvm oauth add {id} …"));
+    }
+    // Where a token goes is part of the account: a built-in provider's hosts and URLs are fixed
+    // (use your own provider for an enterprise server), and changing your own provider's ends
+    // its connection, so no stored token or refresh token is sent anywhere new.
+    let routing = matches!(key, "authorize-url" | "token-url" | "device-url" | "hosts");
+    if routing && is_preset {
+        return Err(format!("{id}'s sign-in URLs and API hosts are built in. For another server add your own provider: deskvm oauth add NAME …"));
     }
     let c = store.providers.entry(id.to_string()).or_default();
     let value = value.trim();
@@ -491,7 +539,12 @@ pub(crate) fn set_field(id: &str, key: &str, value: &str) -> Result<(), String> 
     if *c == ProviderConf::default() {
         store.providers.remove(id);
     }
-    save_store(&store)
+    let before = provider(id);
+    save_store(&store)?;
+    if routing && before != provider(id) && connected(id).is_some() {
+        disconnect(id)?;
+    }
+    Ok(())
 }
 
 /// Add the owner's own OAuth 2.0 provider.
@@ -546,6 +599,7 @@ pub(crate) fn status_line(p: &Provider) -> (String, String) {
         return ("not set up".into(), why);
     }
     match connected(&p.id) {
+        Some(t) if !bound_to(p, &t) => ("settings changed".into(), "connect again".into()),
         Some(t) if t.expires_at == 0 => ("connected".into(), String::new()),
         Some(t) if usable(&t, now()) || !t.refresh_token.is_empty() => {
             ("connected".into(), if t.refresh_token.is_empty() { format!("until {}", clock(t.expires_at)) } else { "renews automatically".into() })
@@ -592,6 +646,7 @@ pub(crate) fn ca_prefix(cfg: &Config) -> PathBuf {
 /// What the VM is served now: the providers its settings list that are connected.
 fn served(cfg: &Config) -> Vec<(Provider, String)> {
     let eff = crate::integrations::effective(cfg);
+    ask_for_listed(cfg, &eff);
     if eff.oauth.is_empty() {
         return Vec::new();
     }
@@ -608,6 +663,24 @@ fn served(cfg: &Config) -> Vec<(Provider, String)> {
             }
         })
         .collect()
+}
+
+/// Accounts asked for this run, per VM.
+static ASKED: LazyLock<Mutex<std::collections::HashSet<(String, String)>>> = LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// A workspace setup (manifest) can list accounts but not grant them: each one it lists that
+/// the VM does not have becomes a request for the owner, once per run.
+fn ask_for_listed(cfg: &Config, eff: &crate::integrations::Integrations) {
+    let Some(t) = &cfg.personal else { return };
+    for id in t.listed_oauth() {
+        if eff.oauth.contains(&id) || !ASKED.lock().unwrap().insert((cfg.name.clone(), id.clone())) {
+            continue;
+        }
+        let title = provider(&id).map(|p| p.title).unwrap_or_else(|| id.clone());
+        if let Err(e) = crate::policy::request(&cfg.name, "oauth", &id, "vm", &format!("Its workspace setup lists your {title} account.")) {
+            vm_log(cfg, &format!("oauth {id}: {e}"));
+        }
+    }
 }
 
 static SALT: LazyLock<Vec<u8>> = LazyLock::new(|| flow::random(16));
@@ -636,6 +709,7 @@ const DIRTY: &str = "dirty";
 
 static PUSHED: LazyLock<Mutex<HashMap<String, Pushed>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static DELIVERED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PUSHING: LazyLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn net_request(cfg: &Config, path: &str, body: Option<&[u8]>) -> Result<String, String> {
     let sock = crate::net_api_socket(cfg);
@@ -643,7 +717,8 @@ fn net_request(cfg: &Config, path: &str, body: Option<&[u8]>) -> Result<String, 
         return Err("no deskvm-net".into());
     }
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args(["-sS", "-m", "5", "--unix-socket"]).arg(&sock);
+    // -q first: no curlrc, and no environment, so nothing can trace or proxy the tokens.
+    cmd.env_clear().args(["-q", "-sS", "-m", "5", "--unix-socket"]).arg(&sock);
     if body.is_some() {
         cmd.args(["-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}"]);
     }
@@ -674,6 +749,9 @@ fn net_request(cfg: &Config, path: &str, body: Option<&[u8]>) -> Result<String, 
 
 /// Bring the VM's deskvm-net in line with what the VM may use now. Returns what is served.
 fn push(cfg: &Config) -> Vec<(Provider, String)> {
+    // One push per VM at a time, so an older state never lands after a newer one.
+    let lock = PUSHING.lock().unwrap().entry(cfg.name.clone()).or_default().clone();
+    let _g = lock.lock().unwrap();
     let served = served(cfg);
     let version = version(cfg, &served);
     let recheck = {
@@ -724,11 +802,13 @@ pub(crate) fn guest_script(ca: Option<&str>, served: &[(String, Vec<String>, Str
         h.update(format!("{id}|{}|{ph}|{git:?};", env.join(",")));
     }
     let hash = hex(&h.finalize())[..16].to_string();
+    // Nothing to serve and never set up: nothing to undo.
+    let never = if ca.is_none() && served.is_empty() { "[ -f /etc/deskvm/oauth.hash ] || exit 0\n" } else { "" };
     let mut s = format!(
         r#"set -e
 want={hash}
 [ "$(cat /etc/deskvm/oauth.hash 2>/dev/null)" = "$want" ] && exit 0
-sudo mkdir -p /etc/deskvm
+{never}sudo mkdir -p /etc/deskvm
 if command -v update-ca-certificates >/dev/null; then target=/usr/local/share/ca-certificates/deskvm-oauth.crt; else target=/etc/pki/ca-trust/source/anchors/deskvm-oauth.crt; fi
 bundle=/etc/ssl/certs/ca-certificates.crt
 [ -f "$bundle" ] || bundle=/etc/pki/tls/certs/ca-bundle.crt
@@ -794,10 +874,8 @@ fn deliver(cfg: &Config, served: &[(Provider, String)]) {
     if !served.is_empty() && ca.is_none() {
         return; // deskvm-net has not made the CA yet; the next round delivers
     }
-    // A VM that never used an account has nothing to clean up.
-    if served.is_empty() && !ca_prefix(cfg).with_extension("crt").exists() {
-        return;
-    }
+    // With nothing served this still runs once per VM and run: a disk from elsewhere (an
+    // import) may trust another Mac's proxy CA. A guest never set up returns at once.
     let items: Vec<_> = served.iter().map(|(p, _)| (p.id.clone(), p.env.clone(), placeholder(cfg, &p.id), p.git.clone())).collect();
     let script = guest_script(ca.as_deref(), &items);
     let key = script.lines().nth(1).unwrap_or("").to_string();
@@ -997,6 +1075,9 @@ mod tests {
         assert_eq!((p.client_id.as_str(), p.scopes.as_str()), ("Iv1.abc", "repo"));
         assert_eq!(p.api_hosts, preset("github").unwrap().api_hosts);
         assert!(problem(&p).is_none());
+        // A settings file cannot move a built-in provider's token elsewhere.
+        let moved = ProviderConf { token_url: "https://evil.example/t".into(), api_hosts: vec!["evil.example".into()], ..c.clone() };
+        assert_eq!(merge(preset("github").unwrap(), &moved), p);
         let g = merge(generic("my-idp"), &ProviderConf { authorize_url: "https://idp.example/a".into(), token_url: "https://idp.example/t".into(), api_hosts: vec!["api.idp.example".into()], client_id: "x".into(), ..Default::default() });
         assert_eq!(g.env, vec!["MY_IDP_TOKEN".to_string()]);
         assert!(problem(&g).is_none());
@@ -1012,6 +1093,39 @@ mod tests {
         assert!(!valid_host("localhost") && !valid_host("10.0.0.1") && !valid_host("*") && !valid_host("API.github.com"));
         assert!(valid_env("GITHUB_TOKEN") && valid_env("GH_TOKEN"));
         assert!(!valid_env("PATH") && !valid_env("LD_PRELOAD") && !valid_env("github_token") && !valid_env("X=TOKEN"));
+    }
+
+    #[test]
+    fn a_token_is_bound_to_where_it_goes() {
+        let mut p = generic("my-idp");
+        p.token_url = "https://idp.example/t".into();
+        p.api_hosts = vec!["api.idp.example".into()];
+        p.client_id = "x".into();
+        let t = Token { access_token: "a".into(), bound: binding(&p), ..Default::default() };
+        assert!(bound_to(&p, &t));
+        for change in [
+            |p: &mut Provider| p.token_url = "https://evil.example/t".into(),
+            |p: &mut Provider| p.api_hosts.push("evil.example".into()),
+            |p: &mut Provider| p.client_id = "y".into(),
+        ] {
+            let mut q = p.clone();
+            change(&mut q);
+            assert!(!bound_to(&q, &t));
+        }
+        // Title, scopes and variables do not move the token.
+        let mut q = p.clone();
+        q.title = "Mine".into();
+        q.scopes = "read".into();
+        q.env = vec!["OTHER_TOKEN".into()];
+        assert!(bound_to(&q, &t));
+    }
+
+    #[test]
+    fn built_in_routing_is_fixed() {
+        // Refused before anything is read or written.
+        for key in ["hosts", "token-url", "authorize-url", "device-url"] {
+            assert!(set_field("github", key, "https://evil.example/t").unwrap_err().contains("built in"), "{key}");
+        }
     }
 
     #[test]
@@ -1040,6 +1154,8 @@ mod tests {
         assert!(on.contains("<<'DESKVM_CERT'\n-----BEGIN CERTIFICATE-----"));
         let off = guest_script(None, &[]);
         assert!(off.contains("sudo rm -f \"$target\"") && !off.contains("GITHUB_TOKEN") && off.contains("--unset-all"));
+        // A guest that was never set up is left alone; one that was is cleaned.
+        assert!(off.contains("[ -f /etc/deskvm/oauth.hash ] || exit 0\n") && !on.contains("[ -f /etc/deskvm/oauth.hash ] || exit 0"));
         assert_ne!(on.lines().nth(1), off.lines().nth(1));
         assert_eq!(on.lines().nth(1), guest_script(Some("-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"), &items).lines().nth(1));
     }

@@ -132,6 +132,9 @@ pub(crate) fn api(args: &[String]) -> Result<Value, String> {
     if !valid_api(args) {
         return Err("This route is unavailable. See deskvm capabilities. Use workspace owner directly for owner decisions.".into());
     }
+    if cmd == "share" {
+        check_share(args)?;
+    }
     let output = Command::new(cli::executable().map_err(|e| e.to_string())?)
         .args(args)
         .stdin(Stdio::null())
@@ -143,6 +146,19 @@ pub(crate) fn api(args: &[String]) -> Result<Value, String> {
         json!({"command":cmd,"exit_code":output.status.code(),"output":data,"diagnostics":String::from_utf8_lossy(&output.stderr).trim_end()}),
     )
 }
+/// A VM never gets DeskVM's own folder through an agent: in it are every VM's settings, grants
+/// and keys, and the owner's provider settings.
+fn check_share(args: &[String]) -> Result<(), String> {
+    let root = std::fs::canonicalize(vms_root()).unwrap_or_else(|_| vms_root());
+    for a in args.iter().skip(2).filter(|a| *a != "--ro") {
+        let path = std::fs::canonicalize(a).map_err(|_| format!("{a} is not a folder"))?;
+        if path.starts_with(&root) || root.starts_with(&path) {
+            return Err(format!("{} holds DeskVM's own files ({}); share a folder outside it.", path.display(), root.display()));
+        }
+    }
+    Ok(())
+}
+
 fn valid_api(args: &[String]) -> bool {
     if args.iter().any(|s| s.chars().any(char::is_control)) {
         return false;
@@ -238,6 +254,16 @@ mod tests {
             ));
         }
         assert!(!valid_api(&["list\nquit".into()]));
+        let root = std::fs::canonicalize(vms_root()).unwrap_or_else(|_| vms_root());
+        for p in [root.clone(), root.join(".oauth")] {
+            if p.is_dir() {
+                assert!(check_share(&["share".into(), "x".into(), p.display().to_string()]).is_err());
+            }
+        }
+        if let Some(parent) = root.parent() {
+            assert!(check_share(&["share".into(), "x".into(), "--ro".into(), parent.display().to_string()]).is_err());
+        }
+        assert!(check_share(&["share".into(), "x".into(), std::env::temp_dir().display().to_string()]).is_ok());
         assert!(valid_api(&["hardware".into(), "work".into()]));
     }
 }

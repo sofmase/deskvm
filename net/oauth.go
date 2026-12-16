@@ -184,18 +184,6 @@ func (p *oauthProxy) provider(host string) (oauthProvider, bool) {
 	return oauthProvider{}, false
 }
 
-// byID returns the provider's current entry (tokens are refreshed while connections stay open).
-func (p *oauthProxy) byID(id string) (oauthProvider, bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	for _, pr := range p.state.Providers {
-		if pr.ID == id {
-			return pr, true
-		}
-	}
-	return oauthProvider{}, false
-}
-
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
@@ -442,15 +430,28 @@ func (p *oauthProxy) serve(guest, outbound net.Conn, host, id string) error {
 	_ = u.SetDeadline(time.Time{})
 	defer g.Close()
 	defer u.Close()
-	gr, ur := bufio.NewReader(g), bufio.NewReader(u)
+	gc := &capped{r: g, n: -1}
+	gr, ur := bufio.NewReader(gc), bufio.NewReader(u)
 	for {
+		// A request's line and headers are bounded in size and time; its body is not.
+		gc.n = maxRequestHead
+		_ = g.SetReadDeadline(time.Now().Add(requestIdle))
 		req, err := http.ReadRequest(gr)
+		gc.n = -1
+		_ = g.SetReadDeadline(time.Time{})
 		if err != nil {
 			return nil
 		}
-		// Only for a request addressed to the name the TLS session was made for: a shared front
-		// end (a CDN) could route another Host to someone else's service.
-		if pr, ok := p.byID(id); ok && sameHost(req, host) {
+		switch strings.ToUpper(req.Method) {
+		case "TRACE", "TRACK", "CONNECT":
+			// TRACE echoes the request, credentials included, back to the guest.
+			_, _ = io.WriteString(g, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			return nil
+		}
+		// Only for a request addressed to the name the TLS session was made for (a shared front
+		// end, a CDN, could route another Host to someone else's service), and only while that
+		// name is still one of the provider's hosts.
+		if pr, ok := p.provider(host); ok && pr.ID == id && sameHost(req, host) {
 			swapCredentials(req.Header, pr)
 		}
 		if _, ok := req.Header["User-Agent"]; !ok {
@@ -483,6 +484,34 @@ func (p *oauthProxy) serve(guest, outbound net.Conn, host, id string) error {
 			return nil
 		}
 	}
+}
+
+const (
+	maxRequestHead = 1 << 20
+	requestIdle    = 5 * time.Minute
+)
+
+var errRequestHead = errors.New("request line and headers too large")
+
+// capped reads at most n more bytes (n < 0: no limit).
+type capped struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capped) Read(b []byte) (int, error) {
+	if c.n < 0 {
+		return c.r.Read(b)
+	}
+	if c.n == 0 {
+		return 0, errRequestHead
+	}
+	if int64(len(b)) > c.n {
+		b = b[:c.n]
+	}
+	k, err := c.r.Read(b)
+	c.n -= int64(k)
+	return k, err
 }
 
 // sameHost reports whether the request is addressed to host (Host header and any absolute URL).
