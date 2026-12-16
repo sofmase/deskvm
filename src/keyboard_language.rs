@@ -509,6 +509,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    /// For a check on a real guest: DESKVM_KXKBRC_IN=<file> DESKVM_LAYOUT=il prints the apply
+    /// script for that kxkbrc (empty file = none) to stdout.
+    fn print_apply_script() {
+        let text = std::fs::read_to_string(std::env::var("DESKVM_KXKBRC_IN").unwrap()).unwrap();
+        let want = Layout::new(&std::env::var("DESKVM_LAYOUT").unwrap(), "");
+        let (new, index, count) = rewrite_kxkbrc(&text, &want);
+        print!("{}", apply_script(&new, index, count, &want));
+    }
+
+    #[test]
     fn mac_layouts_map_to_xkb() {
         assert_eq!(xkb_for("com.apple.keylayout.ABC", &[]), Some(l("us", "")));
         assert_eq!(xkb_for("com.apple.keylayout.Hebrew", &["he".into()]), Some(l("il", "")));
