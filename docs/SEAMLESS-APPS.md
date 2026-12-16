@@ -204,12 +204,16 @@ finger-source `wl_pointer` scrolling in pixels with `axis_stop`, the same as a L
 - libinput posts 10.516 units per millimetre on the adaptive profile at any speed. The helper
   sets that profile, no natural scrolling and no tapping over KWin's D-Bus, and moves the
   fingers by the point deltas ÷ 10.516.
-- Scroll speed is KDE's own setting for the device (System Settings → Touchpad → DeskVM Mac
-  trackpad → Scrolling speed). At its default of 1 the values are pixel-exact, one surface pixel
-  per Mac point; apps then scale them as on any Linux laptop. Measured in the owner's Debian VM
-  (scale 2): Firefox ESR 153 scrolls 4 CSS pixels per Mac point and Chrome 159 scrolls 12.
-  Chromium multiplies every Wayland axis value by 12 unless its `WaylandUnscaledTouchpadScrolling`
-  feature is on (default off; factor 2.5).
+- Apps scale touchpad pixels themselves, so the fingers move less for apps that multiply
+  them (`trackpad::engine_gain`: the engine beside the executable of the window under the
+  pointer, looked up inside the process's root, so Flatpak apps count). Chromium (Chrome, Edge,
+  Electron apps; `icudtl.dat`) multiplies every Wayland axis value by 12 unless its
+  `WaylandUnscaledTouchpadScrolling` feature is on (default off); Gecko (Firefox, Thunderbird;
+  `libxul.so`) scrolls 4 pixels per pixel. Other apps, and every Xwayland window (X11 scroll
+  steps, which the engines scale their own way), get gain 1; their speed was not measured. Measured in the owner's Debian VM (scale 2) before:
+  Chrome 159 12.2 and Firefox ESR 153 4.0 CSS pixels per Mac point; after: a 577-point flick
+  scrolls 576 pixels in both, and a 300-point swipe 300 in Firefox. KDE's Scrolling speed for
+  the device (System Settings → Touchpad, default 1) applies on top.
 - The Mac's momentum events keep the fingers moving, so a flick glides along the Mac's curve.
 - The fingers lift 100 ms after the gesture or glide ends (any new touch or motion first cancels
   the lift), so apps see a stop with no speed left and add no fling of their own.

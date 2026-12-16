@@ -61,6 +61,8 @@ struct Info {
     title: String,
     cls: String,
     desktop_file: String,
+    /// The client's process (0: unknown).
+    pid: u32,
     frame: [i32; 4],
     client: [i32; 4],
     buffer: [i32; 4],
@@ -121,6 +123,7 @@ impl Info {
             uuid,
             title: s("title"),
             desktop_file: s("desktopFile"),
+            pid: v.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
             cls,
             frame: r("frame"),
             client: r("client"),
@@ -296,6 +299,8 @@ struct App {
     wl: wl::Wl,
     /// Mac trackpad scrolling as a two-finger touchpad (used once `ready`).
     trackpad: Option<trackpad::Trackpad>,
+    /// Each client process's touchpad scroll gain (trackpad::engine_gain).
+    gains: HashMap<u32, f64>,
     pw: pw::Pw,
     shot: shot::Shot,
     /// Window screenshots at the display's scale work (Plasma 5.27; see shot.rs).
@@ -394,6 +399,7 @@ fn main() {
         kwin,
         wl,
         trackpad: trackpad::Trackpad::start(verbose),
+        gains: HashMap::new(),
         pw,
         shot: shot::start(tx.clone()),
         hires_ok: true,
@@ -981,11 +987,18 @@ impl App {
                 }
                 self.wl.send(wl::Cmd::Button { button, pressed });
             }
-            HostMsg::Scroll { dx, dy, phase, momentum, precise, .. } => {
+            HostMsg::Scroll { id, dx, dy, phase, momentum, precise } => {
                 // A trackpad gesture (it has phases) goes to the virtual touchpad, so apps get
-                // finger scrolling; wheels and older hosts keep fake-input axis events.
+                // finger scrolling; wheels and older hosts keep fake-input axis events. The
+                // fingers move less for apps that multiply touchpad scrolling, so every app
+                // scrolls as far as the Mac would.
                 if let Some(t) = self.trackpad.as_ref().filter(|t| precise && (phase | momentum) != 0 && t.ready()) {
-                    t.send(trackpad::Cmd::Scroll { dx, dy, phase, momentum });
+                    // KWin scrolls the window under the guest pointer. Xwayland clients take
+                    // scrolling as X11 steps, which the engines scale their own way: gain 1.
+                    let target = self.pointer.and_then(|(_, x, y)| self.top_at(x, y)).or_else(|| self.wins.get(&id));
+                    let pid = target.filter(|w| w.info.x11 == 0).map_or(0, |w| w.info.pid);
+                    let gain = *self.gains.entry(pid).or_insert_with(|| trackpad::engine_gain(pid));
+                    t.send(trackpad::Cmd::Scroll { dx: dx / gain, dy: dy / gain, phase, momentum });
                     return;
                 }
                 if dy != 0.0 {
@@ -1214,6 +1227,10 @@ impl App {
     fn remove(&mut self, uuid: &str) {
         let Some(id) = self.by_uuid.remove(uuid) else { return };
         if let Some(w) = self.wins.remove(&id) {
+            // A later process may get the same pid.
+            if !self.wins.values().any(|o| o.info.pid == w.info.pid) {
+                self.gains.remove(&w.info.pid);
+            }
             if w.announced {
                 self.stop_stream(id);
                 if self.connected() {

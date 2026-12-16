@@ -2,16 +2,17 @@
 //!
 //! KWin's fake input reports scrolling with no axis source, so toolkits take it for a mouse
 //! wheel: Chrome multiplies each value by 12 and animates it, GTK turns it into wheel clicks.
-//! A touchpad gets what a Linux laptop gets instead: finger-source scrolling in pixels that
-//! apps follow 1:1, and `axis_stop` when the fingers lift. The Mac's own momentum events keep
+//! A touchpad gets what a Linux laptop gets instead: finger-source scrolling in pixels, and
+//! `axis_stop` when the fingers lift. The Mac's own momentum events keep
 //! the fingers moving, so a flick glides with the Mac's curve, and the fingers lift only after
 //! the motion has settled, so apps add no second fling of their own.
 //!
 //! libinput turns two fingers moving 1 mm into 10.516 scroll units on a touchpad with the
 //! adaptive profile (1000 dpi normalisation × TP_MAGIC_SLOWDOWN 0.2968 × baseline 0.9, at any
-//! speed setting), and KWin multiplies by the device's scroll factor. This module sets that
-//! profile and a factor of 1 over KWin's D-Bus and moves the fingers by the Mac's point
-//! deltas divided by 10.516.
+//! speed setting), and KWin multiplies by the device's scroll factor (the user's, 1 by
+//! default). This module sets that profile over KWin's D-Bus and moves the fingers by the
+//! Mac's point deltas divided by 10.516 and by the app's engine gain (`engine_gain`), so apps
+//! scroll as far as on the Mac.
 //!
 //! Needs write access to /dev/uinput (install.sh adds a udev rule for the session user) and
 //! the libinput quirk that turns off touch-jump detection for this device: libinput scales each
@@ -64,6 +65,39 @@ pub enum Cmd {
     Scroll { dx: f64, dy: f64, phase: u32, momentum: u32 },
     /// Lift now (Apps mode off, host gone).
     Lift,
+}
+
+/// How many pixels an app scrolls per pixel of touchpad scrolling, by the engine it is built
+/// on (`pid`: the window's client; 0 or unreadable: 1). GTK and Qt apps scroll the pixels
+/// they get. Chromium (Chrome, Edge, Electron apps) multiplies every Wayland axis value by 12
+/// (`kAxisValueScale`, unless its WaylandUnscaledTouchpadScrolling feature is on) and Gecko
+/// (Firefox, Thunderbird) scrolls 4 pixels per pixel (GTK's 1/10 step times
+/// `apz.gtk.pangesture.pixel_delta_mode_multiplier`, 40). Measured in Debian 13 at scale 2:
+/// Chrome 159 12.2, Firefox ESR 153 4.0 CSS pixels per Mac point.
+pub fn engine_gain(pid: u32) -> f64 {
+    if pid == 0 {
+        return 1.0;
+    }
+    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { return 1.0 };
+    // The path is in the process's own root (a Flatpak sandbox, say): look there first.
+    let inside = std::path::Path::new(&format!("/proc/{pid}/root")).join(exe.strip_prefix("/").unwrap_or(&exe));
+    match gain_of(&inside) {
+        g if g != 1.0 => g,
+        _ => gain_of(&exe),
+    }
+}
+
+/// The engine's gain from the files next to its executable: Chromium builds ship ICU's data
+/// beside the binary, Gecko builds ship libxul.
+fn gain_of(exe: &std::path::Path) -> f64 {
+    let Some(dir) = exe.parent() else { return 1.0 };
+    if dir.join("icudtl.dat").is_file() {
+        12.0
+    } else if dir.join("libxul.so").is_file() {
+        4.0
+    } else {
+        1.0
+    }
 }
 
 /// How long to keep trying to open /dev/uinput (udev may not have granted it yet).
@@ -146,8 +180,9 @@ fn run(rx: Receiver<Cmd>, ready: Arc<AtomicBool>, verbose: bool) {
 /// Have KWin treat the device the same everywhere: the adaptive profile (its scroll scale
 /// is fixed), no natural scrolling (the Mac already applied the user's direction), and no
 /// tapping, typing or external-mouse suppression. The scroll speed stays KDE's own setting
-/// for this device (System Settings → Touchpad): 1, pixel-exact, unless the user changes it. KWin adds the device a moment after
-/// it appears, so this waits for it. True once KWin has it enabled.
+/// for this device (System Settings → Touchpad): 1, pixel-exact, unless the user changes it.
+/// KWin adds the device a moment after it appears, so this waits for it. True once KWin has
+/// it enabled.
 fn configure(node: &str, verbose: bool) -> bool {
     let path = format!("/org/kde/KWin/InputDevice/{node}");
     let conn = match zbus::blocking::Connection::session() {
@@ -478,5 +513,24 @@ mod tests {
     fn one_point_is_one_scroll_unit() {
         // 1 mm of motion posts UNITS_PER_MM; the measured value on libinput 1.28 is 10.52.
         assert!((UNITS_PER_MM - 10.516).abs() < 0.001);
+    }
+
+    #[test]
+    fn gain_follows_the_engine_beside_the_binary() {
+        let dir = std::env::temp_dir().join(format!("deskvm-gain-{}", std::process::id()));
+        let app = |name: &str, file: Option<&str>| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            if let Some(f) = file {
+                std::fs::write(d.join(f), b"").unwrap();
+            }
+            d.join(name)
+        };
+        assert_eq!(gain_of(&app("chrome", Some("icudtl.dat"))), 12.0);
+        assert_eq!(gain_of(&app("firefox-esr", Some("libxul.so"))), 4.0);
+        assert_eq!(gain_of(&app("konsole", None)), 1.0);
+        assert_eq!(engine_gain(0), 1.0);
+        assert_eq!(engine_gain(std::process::id()), 1.0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
