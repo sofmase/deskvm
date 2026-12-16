@@ -4509,11 +4509,7 @@ impl Manager {
                 let x: f64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0.5);
                 let y: f64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0.5);
                 let files: Vec<PathBuf> = parts.map(PathBuf::from).collect();
-                if files.is_empty() || !crate::apps::drop_allowed(&name) {
-                    return format!("no drop: {} (file drag off, or the VM's helper cannot)\n", if files.is_empty() { "no files" } else { "not allowed" });
-                }
-                crate::apps::drop_files(&name, id, x, y, files);
-                "ok\n".into()
+                crate::apps::test_drop(&name, id, x, y, files)
             }
             "popup" => {
                 // Test hook: choose item N of a pane popup and send its action, like a click.

@@ -158,6 +158,7 @@ fn handle(req: Request, mtm: MainThreadMarker) -> String {
         Request::Front => bring_forward(mtm),
         Request::Resize(id, w, h) => return test_resize(vm, id, w, h),
         Request::Png(id, path) => return test_png(vm, id, &path),
+        Request::Drop(id, x, y, files) => return super::super::test_drop(vm, id, x, y, files),
         Request::Cursor(path) => return cursor_snap(vm, &path),
         Request::Stats => return take_stats().map(|n| n.to_string()).join(" "),
         Request::Shortcut(key) => {

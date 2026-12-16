@@ -51,6 +51,9 @@ const GPU_DONE: u16 = 113;
 const DROP_FILES: u16 = 114;
 const DRAG_PROBE: u16 = 115;
 const DRAG_OUT_END: u16 = 116;
+/// DeskVM to a Mac app's own process only, never to or from a guest: `u32 caps`, the guest
+/// helper's CAN_* bits, so that process offers file drag only when the helper can do it.
+pub(super) const HOST_CAPS: u16 = 0x7f10;
 
 // Guest → host
 const HELLO: u16 = 1;
@@ -144,6 +147,8 @@ enum Msg {
     DropResult { serial: u32, status: u32 },
     /// A guest drag carrying files left a window: its text/uri-list.
     DragOut { serial: u32, uris: String },
+    /// In a Mac app's own process: the guest helper's capabilities, from DeskVM.
+    Caps(u32),
     /// `parent` 0 = top level; else x, y are points from the parent's content top-left.
     /// kind: 0 normal, 1 dialog, 2 popup/menu/tooltip.
     /// flags: OWN_TITLEBAR.
@@ -337,6 +342,10 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
         if len < 4 || len > 512 << 20 {
             break;
         }
+        // A file list is bounded before its body is read; a larger one ends the connection.
+        if (kind == DRAG_OUT && len > 1 << 20) || (kind == DROP_RESULT && len > 64) || (kind == HOST_CAPS && len > 64) {
+            break;
+        }
         body.resize(len - 4, 0);
         if stream.read_exact(&mut body).is_err() {
             break;
@@ -355,8 +364,14 @@ fn reader(conn: u64, mut stream: std::fs::File, mut router: Option<mac_apps::Rou
         let msg = match kind {
             HELLO => {
                 version = r.u32();
-                Msg::Hello(version, r.u32())
+                let caps = r.u32();
+                // A Mac app's own process learns what the helper can do from DeskVM.
+                if let Some(rt) = router.as_mut() {
+                    rt.set_caps(if version >= 4 { caps } else { 0 });
+                }
+                Msg::Hello(version, caps)
             }
+            HOST_CAPS if router.is_none() && mac_apps::is_presenter() => Msg::Caps(r.u32()),
             DROP_RESULT => Msg::DropResult { serial: r.u32(), status: r.u32() },
             DRAG_OUT => Msg::DragOut { serial: r.u32(), uris: r.str() },
             WINDOW_NEW => {
@@ -667,16 +682,20 @@ fn on_main(conn: u64, msg: Msg) {
                 vm_log_name(&c.vm, &format!("file drop {serial}: {what}"));
             }
             Msg::DragOut { serial, uris } => {
-                let paths = crate::filedrag::parse_uri_list(&uris);
-                match c.windows.values().find(|v| v.ivars().probe.get() == serial) {
-                    Some(v) if !paths.is_empty() && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm()) => {
-                        drag_out = Some((v.clone(), serial, paths));
-                    }
-                    _ => {
+                // Only an answer to this window's open probe, with no Mac drag of it under way,
+                // and only while the policy lets files out; the list is read after that.
+                let allowed = serial != 0 && crate::integrations::for_vm(&c.vm).is_some_and(|s| s.file_drag.from_vm());
+                let view = c.windows.values().find(|v| allowed && v.ivars().probe.get() == serial && v.ivars().out.get() == 0).cloned();
+                let paths = if view.is_some() { crate::filedrag::parse_uri_list(&uris) } else { Vec::new() };
+                match view {
+                    Some(v) if !paths.is_empty() => drag_out = Some((v, serial, paths)),
+                    _ if serial != 0 => {
                         let _ = c.tx.send(Out::new(DRAG_OUT_END).u32(serial).done());
                     }
+                    _ => (),
                 }
             }
+            Msg::Caps(caps) => c.caps = caps,
             Msg::Gone => unreachable!(),
         }
     });
@@ -693,9 +712,15 @@ fn on_main(conn: u64, msg: Msg) {
 // ------------------------------------------------------------------ file drag
 
 /// A new file drag serial (drops and probes share the sequence).
+/// Random and never 0 (no probe), so serials of DeskVM and of Mac apps' own processes, which
+/// share one guest connection, do not collide.
 fn next_serial() -> u32 {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    loop {
+        let s = unsafe { libc::arc4random() };
+        if s != 0 {
+            return s;
+        }
+    }
 }
 
 /// The VM's guest helper capabilities (CAN_*); 0 when it is not connected.
@@ -708,9 +733,7 @@ fn conn_caps(vm: &str) -> u32 {
 
 /// Files dragged from the Mac may be dropped into the VM now.
 pub(crate) fn drop_allowed(vm: &str) -> bool {
-    !mac_apps::is_presenter()
-        && conn_caps(vm) & CAN_DROP != 0
-        && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.to_vm())
+    conn_caps(vm) & CAN_DROP != 0 && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.to_vm())
 }
 
 /// The files and folders of a drag (Finder's file reference URLs resolved to paths).
@@ -731,6 +754,10 @@ pub(crate) fn dragged_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Pa
 /// Copy `files` into the VM and drop them at a point: window `id`'s content-local points, or
 /// for id 0 fractions of the guest screen (Desktop mode). The copy runs on its own thread.
 pub(crate) fn drop_files(vm: &str, id: u32, x: f64, y: f64, files: Vec<PathBuf>) {
+    if !drop_allowed(vm) {
+        vm_log_name(vm, "file drop refused: dragging files into this VM is off, or its helper cannot take a drop");
+        return;
+    }
     let tx = STATE.with(|s| {
         let s = s.borrow();
         s.by_vm.get(vm).and_then(|c| s.conns.get(c)).map(|c| c.tx.clone())
@@ -738,12 +765,23 @@ pub(crate) fn drop_files(vm: &str, id: u32, x: f64, y: f64, files: Vec<PathBuf>)
     let (Some(tx), Ok(cfg)) = (tx, Config::load(vm)) else { return };
     let serial = next_serial();
     vm_log(&cfg, &format!("file drop {serial}: copying {} item(s) into the VM", files.len()));
-    std::thread::spawn(move || match crate::filedrag::copy_into_guest(&cfg, &files) {
-        Ok((dir, uris)) => {
-            vm_log(&cfg, &format!("file drop {serial}: copied to {dir}"));
-            let _ = tx.send(Out::new(DROP_FILES).u32(serial).u32(id).f64(x).f64(y).str(&uris).done());
+    // The policy is read again right before the copy and before the drop: it can change while
+    // a drag hovers or a copy runs.
+    let allowed = |cfg: &Config| crate::integrations::for_vm(&cfg.name).is_some_and(|s| s.file_drag.to_vm());
+    std::thread::spawn(move || {
+        if !allowed(&cfg) {
+            return vm_log(&cfg, &format!("file drop {serial}: refused, dragging files into this VM was turned off"));
         }
-        Err(e) => vm_log(&cfg, &format!("file drop {serial}: not copied: {e}")),
+        match crate::filedrag::copy_into_guest(&cfg, &files) {
+            Ok((dir, _)) if !allowed(&cfg) => {
+                vm_log(&cfg, &format!("file drop {serial}: copied to {dir} but not dropped, dragging files into this VM was turned off"))
+            }
+            Ok((dir, uris)) => {
+                vm_log(&cfg, &format!("file drop {serial}: copied to {dir}"));
+                let _ = tx.send(Out::new(DROP_FILES).u32(serial).u32(id).f64(x).f64(y).str(&uris).done());
+            }
+            Err(e) => vm_log(&cfg, &format!("file drop {serial}: not copied: {e}")),
+        }
     });
 }
 
@@ -773,6 +811,9 @@ define_class!(
         fn write(&self, _p: &NSFilePromiseProvider, url: &NSURL, done: &block2::Block<dyn Fn(*mut NSError)>) {
             let (vm, path) = (&self.ivars().vm, &self.ivars().path);
             let r = (|| {
+                if !crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.from_vm()) {
+                    return Err("dragging files out of this VM was turned off".to_string());
+                }
                 let dest = PathBuf::from(url.path().ok_or("no destination")?.to_string());
                 let cfg = Config::load(vm)?;
                 crate::filedrag::copy_from_guest(&cfg, path, &dest)
@@ -1308,7 +1349,7 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> objc2::runtime::Bool {
             let files = dragged_files(info);
-            if !self.ivars().drop_ok.get() || files.is_empty() {
+            if !drop_allowed(&self.ivars().vm) || files.is_empty() {
                 return objc2::runtime::Bool::NO;
             }
             let p = self.convertPoint_fromView(info.draggingLocation(), None);
@@ -1496,10 +1537,8 @@ impl AppView {
             )
         };
         self.addTrackingArea(&area);
-        // Files from Finder. A Mac app's own process (personal apps) does not take them.
-        if !mac_apps::is_presenter() {
-            self.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { objc2_app_kit::NSPasteboardTypeFileURL }]));
-        }
+        // Files from Finder (also in a Mac app's own process: DeskVM checks what it forwards).
+        self.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { objc2_app_kit::NSPasteboardTypeFileURL }]));
         let _ = self.ivars().window.set(window.clone());
         self.ivars().size.set(asked);
         if parent.is_some() {
@@ -1708,9 +1747,7 @@ impl AppView {
     /// The VM may hand files to the Mac from this window.
     fn can_drag_out(&self) -> bool {
         let vm = &self.ivars().vm;
-        !mac_apps::is_presenter()
-            && conn_caps(vm) & CAN_DRAG_OUT != 0
-            && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.from_vm())
+        conn_caps(vm) & CAN_DRAG_OUT != 0 && crate::integrations::for_vm(vm).is_some_and(|s| s.file_drag.from_vm())
     }
 
     /// The pointer left the window with the button held: a guest drag of files may be under way.
@@ -2075,6 +2112,22 @@ pub(crate) fn test_keys(name: &str, id: u32, codes: &[u32]) -> String {
 }
 
 /// Test hook: resize app window `id` to w × h points of content, as dragging its edge would.
+/// Test hook (DESKVM_UI_TEST): drop Mac files on window `id` (0: the Desktop window) at x, y,
+/// in the process that shows the window, the same path as a drop from Finder.
+pub(crate) fn test_drop(name: &str, id: u32, x: f64, y: f64, files: Vec<PathBuf>) -> String {
+    if !crate::ui_test_hooks() {
+        return "UI test hooks are off (start DeskVM with DESKVM_UI_TEST=1)\n".into();
+    }
+    if let Some(out) = mac_apps::drop_on(name, id, x, y, &files) {
+        return out;
+    }
+    if files.is_empty() || !drop_allowed(name) {
+        return format!("no drop: {}\n", if files.is_empty() { "no files" } else { "file drag into this VM is off, or its helper cannot take drops" });
+    }
+    drop_files(name, id, x, y, files);
+    format!("ok{}\n", if mac_apps::is_presenter() { " (Mac app process)" } else { "" })
+}
+
 pub(crate) fn test_resize(name: &str, id: u32, w: f64, h: f64) -> String {
     if let Some(out) = mac_apps::resize(name, id, w, h) { return out; }
     let v = STATE.with(|s| {

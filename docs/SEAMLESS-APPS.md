@@ -251,6 +251,12 @@ content-local points, or for window id 0 fractions of the guest screen (the Desk
 - Host → guest 116 DragOutEnd: `u32 serial`. The host's drag ended, or it declined: refuse the
   guest drag. The host then sends the button release.
 
+Serials are random and never 0, because DeskVM and the Mac app processes of one VM share its
+connection. A Mac app process sends DropFiles, DragProbe and DragOutEnd to DeskVM, which passes
+them on only for that process's windows and probes, and only while the policy allows the direction;
+DeskVM sends that process the guest's DragOut for its probe, and its own `0x7f10 HostCaps: u32 caps`
+(the guest's Hello caps; never on the guest connection).
+
 ## Stages and tester checks
 
 Stage 1 (now): one guest browser window as its own Mac window. Checks (by eye on the Mac):

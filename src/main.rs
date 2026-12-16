@@ -1592,7 +1592,8 @@ define_class!(
             // The guest screen fills VZ's view (not flipped: y grows upwards).
             let p = view.convertPoint_fromView(info.draggingLocation(), None);
             let b = view.bounds().size;
-            if b.width <= 0.0 || b.height <= 0.0 {
+            // Only on the VM's screen, not on the window's controls around it.
+            if b.width <= 0.0 || b.height <= 0.0 || p.x < 0.0 || p.y < 0.0 || p.x > b.width || p.y > b.height {
                 return objc2::runtime::Bool::NO;
             }
             apps::drop_files(name, 0, p.x / b.width, 1.0 - p.y / b.height, files);

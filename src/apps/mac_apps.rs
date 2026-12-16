@@ -34,6 +34,8 @@ enum Request {
     Cursor(PathBuf),
     Stats,
     Shortcut(String),
+    /// Test hook (DESKVM_UI_TEST): drop Mac files on window id at x, y, as Finder would.
+    Drop(u32, f64, f64, Vec<PathBuf>),
 }
 
 fn write_packet(s: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
@@ -82,10 +84,19 @@ impl Client {
     }
 }
 
+/// Tell a Mac app's own process what the guest helper can do (file drag).
+fn send_caps(c: &Client, caps: u32) {
+    let msg = Out::new(HOST_CAPS).u32(caps).done();
+    let _ = c.send(&msg[..8], &msg[8..]);
+}
+
 #[derive(Default)]
 struct Registry {
     connections: HashSet<u64>,
     windows: BTreeMap<(u64, u32), Arc<Client>>,
+    /// Open file drag probes of Mac apps' own processes: serial -> (connection, process,
+    /// answer forwarded). One per process; the guest's answer goes to that process once.
+    probes: HashMap<u32, (u64, i32, bool)>,
 }
 
 static LIVE: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
@@ -93,6 +104,7 @@ pub(super) fn disconnect(conn: u64) {
     let mut live = LIVE.lock().unwrap();
     live.connections.remove(&conn);
     live.windows.retain(|&(c, _), _| c != conn);
+    live.probes.retain(|_, p| p.0 != conn);
 }
 
 fn clients(vm: &str) -> Vec<Arc<Client>> {
@@ -196,6 +208,9 @@ pub(super) fn active_vm() -> Option<String> {
 pub(super) fn resize(vm: &str, id: u32, w: f64, h: f64) -> Option<String> {
     client(vm, id)?.request(Request::Resize(id, w, h))
 }
+pub(super) fn drop_on(vm: &str, id: u32, x: f64, y: f64, files: &[PathBuf]) -> Option<String> {
+    client(vm, id)?.request(Request::Drop(id, x, y, files.to_vec()))
+}
 pub(super) fn png(vm: &str, id: u32, path: &Path) -> Option<String> {
     client(vm, id)?.request(Request::Png(id, path.into()))
 }
@@ -218,6 +233,8 @@ pub(super) struct Router {
     vm: String,
     scale: u32,
     tx: mpsc::Sender<Vec<u8>>,
+    /// The guest helper's CAN_* bits, for the Mac apps' own processes.
+    caps: u32,
 }
 
 impl Router {
@@ -231,6 +248,24 @@ impl Router {
             vm: vm.into(),
             scale,
             tx,
+            caps: 0,
+        }
+    }
+
+    /// The guest said what its helper can do: tell this connection's Mac app processes.
+    pub(super) fn set_caps(&mut self, caps: u32) {
+        self.caps = caps;
+        let mut seen = HashSet::new();
+        let all: Vec<Arc<Client>> = LIVE
+            .lock()
+            .unwrap()
+            .windows
+            .iter()
+            .filter(|((c, _), w)| *c == self.conn && seen.insert(w.pid))
+            .map(|(_, w)| w.clone())
+            .collect();
+        for c in all {
+            send_caps(&c, caps);
         }
     }
     pub(super) fn connect(&mut self, id: u64) {
@@ -307,13 +342,15 @@ impl Router {
             control: Mutex::new(control),
             pid,
         });
-        let (conn, tx) = (self.conn, self.tx.clone());
+        send_caps(&c, self.caps);
+        let (conn, tx, vm) = (self.conn, self.tx.clone(), self.vm.clone());
         // A weak client reference avoids keeping the presenter alive after its last window closes.
         let weak = Arc::downgrade(&c);
         let mut input = c.stream.try_clone().map_err(err)?;
         std::thread::spawn(move || {
-            Self::inputs(&mut input, conn, pid, &tx);
+            Self::inputs(&mut input, conn, pid, &vm, &tx);
             drop(input);
+            LIVE.lock().unwrap().probes.retain(|_, p| p.1 != pid);
             let _ = child.wait();
             mach::forget(pid);
             if weak.upgrade().is_some() {
@@ -338,9 +375,10 @@ impl Router {
         Ok(c)
     }
 
-    fn inputs(input: &mut UnixStream, conn: u64, pid: i32, tx: &mpsc::Sender<Vec<u8>>) {
+    fn inputs(input: &mut UnixStream, conn: u64, pid: i32, vm: &str, tx: &mpsc::Sender<Vec<u8>>) {
         // Only presenter input for windows assigned to this PID. Never relay LAUNCH,
         // clipboard, machine control or an id belonging to another guest application.
+        // File drag messages pass only while the VM's policy allows that direction.
         loop {
             let mut header = [0; 8];
             if input.read_exact(&mut header).is_err() {
@@ -348,10 +386,21 @@ impl Router {
             }
             let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
             let kind = u16::from_le_bytes(header[4..6].try_into().unwrap());
-            if !(8..=128).contains(&size)
+            let max = if kind == DROP_FILES { 1 << 20 } else { 128 };
+            if !(8..=max).contains(&size)
                 || !matches!(
                     kind,
-                    CONFIGURE | CLOSE_REQUEST | FOCUS | KEY | POINTER_MOVE | BUTTON | SCROLL | POINTER_LEAVE
+                    CONFIGURE
+                        | CLOSE_REQUEST
+                        | FOCUS
+                        | KEY
+                        | POINTER_MOVE
+                        | BUTTON
+                        | SCROLL
+                        | POINTER_LEAVE
+                        | DROP_FILES
+                        | DRAG_PROBE
+                        | DRAG_OUT_END
                 )
             {
                 return;
@@ -361,7 +410,31 @@ impl Router {
             if input.read_exact(&mut msg[8..]).is_err() {
                 return;
             }
-            let id = In(&msg[8..]).u32();
+            let (first, second) = (In(&msg[8..]).u32(), In(&msg[12..]).u32());
+            let policy = || crate::integrations::for_vm(vm);
+            let id = match kind {
+                // serial, window id, x, y, files the process copied into the VM
+                DROP_FILES if policy().is_some_and(|s| s.file_drag.to_vm()) => second,
+                // serial, window id, x, y
+                DRAG_PROBE if first != 0 && policy().is_some_and(|s| s.file_drag.from_vm()) => second,
+                DROP_FILES | DRAG_PROBE => continue,
+                DRAG_OUT_END => {
+                    // Only the end of this process's own probe.
+                    let mine = {
+                        let mut live = LIVE.lock().unwrap();
+                        let mine = live.probes.get(&first).is_some_and(|p| p.0 == conn && p.1 == pid);
+                        if mine {
+                            live.probes.remove(&first);
+                        }
+                        mine
+                    };
+                    if mine && tx.send(msg).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                _ => first,
+            };
             if LIVE
                 .lock()
                 .unwrap()
@@ -369,6 +442,11 @@ impl Router {
                 .get(&(conn, id))
                 .is_some_and(|c| c.pid == pid)
             {
+                if kind == DRAG_PROBE {
+                    let mut live = LIVE.lock().unwrap();
+                    live.probes.retain(|_, p| p.1 != pid);
+                    live.probes.insert(first, (conn, pid, false));
+                }
                 if kind == FOCUS || (kind == KEY && In(&msg[12..]).u32() == 47) {
                     // Keep Cmd+V immediately after copying synchronized through the host.
                     let (ack, wait) = mpsc::channel();
@@ -398,6 +476,26 @@ impl Router {
     }
 
     pub(super) fn route(&self, kind: u16, head: &[u8], body: &[u8]) -> bool {
+        if kind == DRAG_OUT {
+            // The answer to a Mac app process's probe goes to that process, once; others are
+            // answers to DeskVM's own windows.
+            let serial = In(body).u32();
+            let target = {
+                let mut live = LIVE.lock().unwrap();
+                match live.probes.get_mut(&serial) {
+                    Some(p) if p.0 == self.conn => {
+                        let (pid, first) = (p.1, !p.2);
+                        p.2 = true;
+                        if first { live.windows.values().find(|c| c.pid == pid).cloned() } else { None }
+                    }
+                    _ => return false,
+                }
+            };
+            if let Some(c) = target && !c.send(head, body) {
+                let _ = c.stream.shutdown(std::net::Shutdown::Both);
+            }
+            return true;
+        }
         match kind {
             CURSOR | CURSOR_IMAGE => {
                 for c in clients(&self.vm) {
