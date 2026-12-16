@@ -102,6 +102,9 @@ pub(crate) fn ssh_run(cfg: &Config, script: &str, timeout: Duration) -> Result<S
 
 /// A .command file that opens Terminal with an ssh session into the guest.
 pub(crate) fn open_terminal(cfg: &Config) -> Result<(), String> {
+    if !crate::integrations::effective(cfg).ssh {
+        return Err(format!("SSH access to {} is off in its settings (Sharing).", cfg.name));
+    }
     let path = cfg.dir.join("Terminal.command");
     let mut args = ssh_args(cfg);
     if let Some(i) = args.iter().position(|a| a == "BatchMode=yes") {
@@ -317,12 +320,17 @@ pub(crate) fn set_net_paused(cfg: &Config, paused: bool) -> Result<(), String> {
 
 /// Call deskvm-net's API on its unix socket.
 fn net_api(cfg: &Config, path: &str, body: Option<&str>) -> Result<String, String> {
+    net_call(cfg, path, body, 3)
+}
+
+/// Call deskvm-net's API with a timeout in seconds (long polls wait longer).
+pub(crate) fn net_call(cfg: &Config, path: &str, body: Option<&str>, timeout: u32) -> Result<String, String> {
     let sock = crate::net_api_socket(cfg);
     if !sock.exists() {
         return Err("no deskvm-net".into());
     }
     let mut cmd = Command::new("curl");
-    cmd.args(["-s", "-m", "3", "--unix-socket"]).arg(&sock);
+    cmd.args(["-s", "-m", &timeout.to_string(), "--unix-socket"]).arg(&sock);
     if let Some(b) = body {
         cmd.args(["-X", "POST", "--data-binary", b]);
     }

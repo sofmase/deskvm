@@ -12,6 +12,9 @@
 
 mod apps;
 mod gpu;
+mod integrations;
+mod notify;
+mod policy;
 mod virgl;
 mod personal;
 mod profile_guidance;
@@ -147,6 +150,9 @@ struct Config {
     /// Start this VM when deskvm opens (with "Open deskvm at login": when you log in).
     autostart: bool,
     personal: Option<personal::Template>,
+    /// What the VM may share with the Mac, before owner-approved grants
+    /// (src/integrations.rs). A personal instance takes it from its pinned manifest.
+    integrations: integrations::Integrations,
 }
 
 #[derive(Clone, PartialEq)]
@@ -205,7 +211,13 @@ impl Config {
         if personal.is_some() && (!get("shares", "").is_empty() || get("autoforward", "1") != "0" || get("distro", "") != "debian") {
             return Err("Personal workspaces require Debian, no shared folders and no automatic port forwarding.".into());
         }
+        let integrations = match &personal {
+            Some(t) => t.integrations()?,
+            None => integrations::Integrations::from_conf(|k| kv.get(k).cloned(), false)
+                .map_err(|e| format!("{name}: vm.conf: {e}"))?,
+        };
         Ok(Config {
+            integrations,
             personal,
             name: name.to_string(),
             cpus: get("cpus", "4").parse().unwrap_or(4),
@@ -287,6 +299,8 @@ impl Config {
         }
         if let Some(t) = &self.personal {
             text.push_str(&format!("personal_v1={}\n", t.json()));
+        } else {
+            text.push_str(&self.integrations.conf());
         }
         let tmp = self.dir.join("vm.conf.tmp");
         std::fs::write(&tmp, text)?;
@@ -931,6 +945,10 @@ fn create_with_template(name: &str, cpus: usize, memory_gib: u64, disk_gib: u64,
             gpu: String::new(),
             mac_audio: !is_omarchy && template.is_none(),
             autostart: false,
+            integrations: match template {
+                Some(t) => t.integrations()?,
+                None => integrations::Integrations::defaults(false),
+            },
         };
         if template.is_none() {
             cfg.save().map_err(|e| e.to_string())?;
@@ -1246,8 +1264,12 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
     use std::os::unix::net::UnixStream;
     let helper = net_helper_path();
     let custom_ip = !cfg.ip.is_empty() && cfg.ip != USER_NET_IP;
-    if helper.is_none() && (!cfg.overlay.is_empty() || custom_ip) {
+    let limited = integrations::effective(cfg).egress_limited;
+    if helper.is_none() && (!cfg.overlay.is_empty() || custom_ip || limited) {
         return Err("This VM needs deskvm-net next to the deskvm binary (run ./build.sh).".into());
+    }
+    if helper.is_some() {
+        integrations::write_egress(cfg)?;
     }
     let gv = match &helper {
         Some(h) => h.clone(),
@@ -1283,7 +1305,9 @@ fn start_gvproxy(cfg: &Config) -> Result<(std::process::Child, i32), String> {
             .arg("-key-file")
             .arg(overlay_key_file(cfg))
             .arg("-wg-config")
-            .arg(wireguard_conf_file(cfg));
+            .arg(wireguard_conf_file(cfg))
+            .arg("-egress")
+            .arg(integrations::egress_path(&cfg.dir));
         if !cfg.overlay_url.is_empty() {
             cmd.arg("-control-url").arg(&cfg.overlay_url);
         }
@@ -1589,8 +1613,14 @@ impl VmWindow {
     fn new(cfg: Config, mtm: MainThreadMarker) -> Result<Retained<Self>, String> {
         let (gvproxy, net_fd) = if cfg.network == "user" {
             let (child, fd) = start_gvproxy(&cfg)?;
+            if net_helper_path().is_some() {
+                policy::watch_refusals(&cfg.name);
+            }
             (Some(child), Some(fd))
         } else {
+            if integrations::effective(&cfg).egress_limited {
+                return Err("Limited egress needs the VM's network in user mode (Network → Mode).".into());
+            }
             (None, None)
         };
         let conf = match build_configuration(&cfg, net_fd) {
@@ -2116,6 +2146,9 @@ impl VmWindow {
         self.stop_network();
         match start_gvproxy(cfg) {
             Ok((child, fd)) => {
+                if net_helper_path().is_some() {
+                    policy::watch_refusals(&cfg.name);
+                }
                 *self.ivars().gvproxy.borrow_mut() = Some(child);
                 let handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), fd, true);
                 let att = unsafe {
@@ -2426,6 +2459,108 @@ fn take_gui_lock() -> bool {
     true
 }
 
+/// `deskvm policy …` (docs/INTEGRATION-POLICY.md). Narrowing is direct; widening is a request
+/// the owner answers in DeskVM. Returns the exit code.
+fn policy_cli(args: &[String]) -> i32 {
+    const USAGE: &str = "Use: deskvm policy NAME | policy NAME set KEY VALUE | policy NAME request KEY VALUE --reason TEXT [--wait SECONDS] [--as agent] | policy status ID";
+    let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let ask = |line: &str| send(line);
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["status", id] => match ask(&format!("policy-status {id}")) {
+            Some(r) if !r.starts_with("error:") => {
+                print!("{r}");
+                0
+            }
+            Some(r) => {
+                eprint!("{r}");
+                1
+            }
+            None => {
+                eprintln!("Open DeskVM first: requests live in the running app.");
+                1
+            }
+        },
+        [vm] if valid_name(vm) => match ask(&format!("policy {vm}")) {
+            Some(r) if !r.starts_with("error:") => {
+                print!("{r}");
+                0
+            }
+            Some(r) => {
+                eprint!("{r}");
+                1
+            }
+            None => match policy::describe_vm(vm) {
+                Ok(t) => {
+                    print!("{t}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            },
+        },
+        [vm, "set", key, value] if valid_name(vm) => {
+            let r = ask(&format!("policy-set {vm} {key} {value}")).unwrap_or_else(|| match policy::narrow(vm, key, value) {
+                Ok(()) => "ok\n".into(),
+                Err(e) => format!("error: {e}\n"),
+            });
+            if r.starts_with("error:") {
+                eprint!("{r}");
+                1
+            } else {
+                print!("{r}");
+                0
+            }
+        }
+        [vm, "request", key, value, rest @ ..] if valid_name(vm) && !value.contains(char::is_whitespace) => {
+            let (mut reason, mut wait, mut requester) = (None, 0u64, "cli");
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match *a {
+                    "--reason" => reason = it.next().map(|r| one_line(r)),
+                    "--wait" => wait = it.next().and_then(|w| w.parse().ok()).unwrap_or(0).min(600),
+                    "--as" if it.next() == Some(&"agent") => requester = "agent",
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return 2;
+                    }
+                }
+            }
+            let Some(reason) = reason else {
+                eprintln!("A request needs --reason: say what you are doing and why it needs this.");
+                return 2;
+            };
+            let Some(reply) = ask(&format!("policy-request {vm} {key} {value} {requester} {reason}")) else {
+                eprintln!("Open DeskVM first: the owner answers requests there.");
+                return 1;
+            };
+            if reply.starts_with("error:") {
+                eprint!("{reply}");
+                return 1;
+            }
+            let (id, mut state) = reply.trim().split_once('\t').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+            while state == "pending" && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if let Some(r) = ask(&format!("policy-status {id}")) {
+                    state = r.split('\t').nth(1).unwrap_or("pending").to_string();
+                }
+            }
+            println!("{id}\t{state}");
+            match state.as_str() {
+                "allowed" => 0,
+                "pending" => 4,
+                _ => 3,
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
 fn run_gui(start: Option<String>, quick: Option<debian::App>, link: Option<String>) {
     std::fs::create_dir_all(vms_root()).ok();
     // Hand the request to the running app; wait for one that holds the lock but is still
@@ -2466,6 +2601,7 @@ fn run_gui(start: Option<String>, quick: Option<debian::App>, link: Option<Strin
         }
     }
     add_menu(&app, mtm);
+    notify::setup(policy::on_notification);
     let manager = Manager::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*manager)));
     MANAGER.with(|m| {
@@ -2593,6 +2729,7 @@ fn main() {
                 Err(error) => { println!("{}", serde_json::json!({"error":error})); exit(2); }
             }
         }
+        "policy" => exit(policy_cli(&args[1..])),
         "hardware" | "ports" | "logs" => {
             if args.len()<2 || !valid_name(&args[1]) || args.iter().any(|s| s.chars().any(char::is_whitespace)) {
                 eprintln!("Use hardware NAME [CPUS MEMORY_GIB], ports NAME [on|off] or logs NAME.");
@@ -2905,6 +3042,10 @@ fn main() {
             if cmd == "ip" {
                 println!("{ip}");
                 return;
+            }
+            if !integrations::effective(&cfg).ssh {
+                eprintln!("SSH access to {name} is off in its settings. Ask the owner: deskvm policy {name} request ssh on --reason \"…\"");
+                exit(1)
             }
             let (host, port) = if cfg.ssh_port > 0 {
                 ("127.0.0.1".to_string(), cfg.ssh_port.to_string())

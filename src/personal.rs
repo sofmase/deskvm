@@ -54,6 +54,10 @@ pub(crate) struct Template {
     cpus: usize,
     memory_gib: u64,
     disk_gib: u64,
+    /// What the app may share with the Mac (docs/INTEGRATION-POLICY.md). Absent: the
+    /// personal defaults, clipboard and files off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integrations: Option<crate::integrations::Spec>,
 }
 
 fn hex(data: &[u8]) -> String {
@@ -90,6 +94,15 @@ impl Template {
             cpus,
             memory_gib,
             disk_gib,
+            integrations: None,
+        }
+    }
+    /// The app's settings: the personal defaults with the manifest's `integrations` on top.
+    pub(crate) fn integrations(&self) -> Result<crate::integrations::Integrations, String> {
+        let base = crate::integrations::Integrations::defaults(true);
+        match &self.integrations {
+            Some(spec) => spec.apply(base),
+            None => Ok(base),
         }
     }
     pub(crate) fn terminal(label: &str, binding: Option<(&str, &str)>) -> Self {
@@ -204,6 +217,13 @@ impl Template {
         Ok(lines.join("\n"))
     }
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(spec) = &self.integrations {
+            spec.validate()?;
+            let s = self.integrations()?;
+            if self.is_vault() && (s.clipboard != crate::integrations::Flow::Off || s.file_drag != crate::integrations::Flow::Off || !s.oauth.is_empty()) {
+                return Err("The private vault keeps its clipboard, files and accounts to itself.".into());
+            }
+        }
         if let Some(g) = &self.guidance {
             if self.is_vault() {
                 return Err("The private vault is not a shareable profile.".into());

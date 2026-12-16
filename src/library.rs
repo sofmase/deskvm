@@ -472,6 +472,86 @@ define_class!(
             self.rebuild();
         }
 
+        /// A setting in Sharing → What this VM may share (docs/INTEGRATION-POLICY.md).
+        #[unsafe(method(integrationChanged:))]
+        fn integration_changed(&self, sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            let Some(obj) = sender else { return };
+            const FLOWS: [&str; 4] = ["both", "to-vm", "from-vm", "off"];
+            let (key, value) = if let Some(pop) = obj.downcast_ref::<NSPopUpButton>() {
+                let i = pop.indexOfSelectedItem().max(0) as usize;
+                match pop.tag() {
+                    0 => ("clipboard", FLOWS[i.min(3)]),
+                    1 => ("file_drag", FLOWS[i.min(3)]),
+                    _ => ("egress", if i == 1 { "limited" } else { "open" }),
+                }
+            } else if let Some(b) = obj.downcast_ref::<NSButton>() {
+                let on = if b.state() == objc2_app_kit::NSControlStateValueOn { "on" } else { "off" };
+                match b.tag() {
+                    2 => ("keyboard_language", on),
+                    3 => ("ssh", on),
+                    _ => ("egress_ask", on),
+                }
+            } else {
+                return;
+            };
+            if let Err(e) = crate::policy::owner_set(&cfg.name, key, value) {
+                self.alert("Could not change the setting", &e);
+            }
+            self.build_pane();
+        }
+
+        #[unsafe(method(editEgressAllow:))]
+        fn edit_egress_allow(&self, _sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&ns(&format!("Destinations {} may reach", cfg.name)));
+            alert.setInformativeText(&ns("Separate them with commas: names (github.com), wildcards below a name (*.github.com), addresses or networks (10.0.0.0/8), and host.deskvm.internal for this Mac."));
+            let field = NSTextField::initWithFrame(NSTextField::alloc(self.mtm()), rect(0.0, 0.0, 420.0, 24.0));
+            field.setStringValue(&ns(&cfg.integrations.get("egress_allow")));
+            alert.setAccessoryView(Some(&field));
+            alert.addButtonWithTitle(&ns("Save"));
+            alert.addButtonWithTitle(&ns("Cancel"));
+            if alert.runModal() == 1000
+                && let Err(e) = crate::policy::owner_set(&cfg.name, "egress_allow", &field.stringValue().to_string().replace(' ', ""))
+            {
+                self.alert("Could not save the destinations", &e);
+            }
+            self.build_pane();
+        }
+
+        #[unsafe(method(revokeGrant:))]
+        fn revoke_grant(&self, sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            if let Some(g) = crate::integrations::load_grants(&cfg.dir).get(b.tag() as usize)
+                && let Err(e) = crate::policy::revoke(&cfg.name, &g.key, &g.value)
+            {
+                self.alert("Could not revoke", &e);
+            }
+            self.build_pane();
+        }
+
+        #[unsafe(method(allowRefused:))]
+        fn allow_refused(&self, sender: Option<&AnyObject>) {
+            let Some(cfg) = self.sel_cfg() else { return };
+            let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(f) = crate::policy::refused(&cfg.name).get(b.tag() as usize).cloned() else { return };
+            let pending = crate::policy::pending().into_iter().find(|r| r.vm == cfg.name && r.key == "egress_allow" && r.value == f.target);
+            let result = match pending {
+                Some(r) => crate::policy::decide(&r.id, true).map(|_| ()),
+                None => {
+                    let mut list = cfg.integrations.egress_allow.clone();
+                    list.insert(f.target.clone());
+                    crate::policy::owner_set(&cfg.name, "egress_allow", &list.into_iter().collect::<Vec<_>>().join(","))
+                }
+            };
+            if let Err(e) = result {
+                self.alert("Could not allow it", &e);
+            }
+            self.build_pane();
+        }
+
         #[unsafe(method(growDisk:))]
         fn grow_disk_action(&self, _sender: Option<&AnyObject>) {
             self.grow_disk();
@@ -2392,9 +2472,10 @@ impl Manager {
     }
 
     fn pane_sharing(&self, f: &mut Form, _p: &mut Pane, cfg: &Config) {
+        self.pane_integrations(f, cfg);
         f.section("Mac folders in the VM");
         if cfg.personal.is_some() {
-            f.note("This workspace keeps downloads in Linux. Mac folders and clipboard sync are off.");
+            f.note("This workspace keeps downloads in Linux. Mac folders are off.");
             return;
         }
         if cfg.shares.is_empty() {
@@ -2435,8 +2516,112 @@ impl Manager {
         f.buttons(Form::X, &[("Add folder…", sel!(addShare:), 0)]);
         f.note("Changes reach a running VM right away. Files are shared live, both ways (unless read-only).");
         f.section("Also shared");
-        f.text("Clipboard", "Copy and paste between your Mac and the VM");
         f.text("Rosetta", "Intel (x86-64) Linux programs run in the VM through Rosetta");
+    }
+
+    /// What this VM may share, owner-approved grants and refused destinations.
+    fn pane_integrations(&self, f: &mut Form, cfg: &Config) {
+        use crate::integrations::Flow;
+        let eff = crate::integrations::effective(cfg);
+        let personal = cfg.personal.is_some();
+        f.section("What this VM may share");
+        let flows = [Flow::Both, Flow::ToVm, Flow::FromVm, Flow::Off];
+        for (tag, title, value) in [(0, "Clipboard", eff.clipboard), (1, "File drag", eff.file_drag)] {
+            f.key(title);
+            let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(f.mtm), rect(Form::X + LABEL_W, f.y - 4.0, 200.0, 26.0), false);
+            for fl in flows {
+                pop.addItemWithTitle(&ns(fl.title()));
+            }
+            pop.selectItemAtIndex(flows.iter().position(|x| *x == value).unwrap_or(0) as isize);
+            pop.setTag(tag);
+            pop.setEnabled(!personal);
+            unsafe {
+                pop.setTarget(Some(self));
+                pop.setAction(Some(sel!(integrationChanged:)));
+            }
+            f.view.addSubview(&pop);
+            f.y += 32.0;
+        }
+        for (tag, title, text, on) in [
+            (2, "Keyboard", "Follow the Mac's input language", eff.keyboard_language),
+            (3, "SSH", "Allow deskvm ssh, Terminal and agent commands", eff.ssh),
+        ] {
+            f.key(title);
+            let b = unsafe { NSButton::checkboxWithTitle_target_action(&ns(text), Some(self), Some(sel!(integrationChanged:)), f.mtm) };
+            b.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            b.setTag(tag);
+            b.setEnabled(!personal);
+            b.setFrame(rect(Form::X + LABEL_W, f.y, 400.0, 20.0));
+            f.view.addSubview(&b);
+            f.y += 28.0;
+        }
+        f.key("Network");
+        let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(f.mtm), rect(Form::X + LABEL_W, f.y - 4.0, 260.0, 26.0), false);
+        pop.addItemWithTitle(&ns("Open"));
+        pop.addItemWithTitle(&ns("Limited to allowed destinations"));
+        pop.selectItemAtIndex(if eff.egress_limited { 1 } else { 0 });
+        pop.setTag(4);
+        pop.setEnabled(!personal);
+        unsafe {
+            pop.setTarget(Some(self));
+            pop.setAction(Some(sel!(integrationChanged:)));
+        }
+        f.view.addSubview(&pop);
+        f.y += 32.0;
+        if eff.egress_limited {
+            let allowed = if eff.egress_allow.is_empty() { "Nothing yet".to_string() } else { eff.egress_allow.iter().cloned().collect::<Vec<_>>().join(", ") };
+            f.text("Allowed", &allowed);
+            if !personal {
+                f.buttons(Form::X + LABEL_W, &[("Edit destinations…", sel!(editEgressAllow:), 0)]);
+            }
+            f.key("Ask");
+            let b = unsafe { NSButton::checkboxWithTitle_target_action(&ns("Notify me when the VM is refused a new destination"), Some(self), Some(sel!(integrationChanged:)), f.mtm) };
+            b.setState(if eff.egress_ask { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            b.setTag(5);
+            b.setEnabled(!personal);
+            b.setFrame(rect(Form::X + LABEL_W, f.y, 420.0, 20.0));
+            f.view.addSubview(&b);
+            f.y += 28.0;
+        }
+        if !eff.oauth.is_empty() {
+            f.text("Accounts", &eff.oauth.iter().cloned().collect::<Vec<_>>().join(", "));
+        }
+        f.note(if personal {
+            "This workspace takes these settings from its setup (Details → Edit setup…). Requests you allow are listed below."
+        } else {
+            "Agents ask for more with a reason; you answer in a Mac notification. Changes reach a running VM right away."
+        });
+        let grants = crate::integrations::load_grants(&cfg.dir);
+        if !grants.is_empty() {
+            f.section("Allowed on request");
+            for (i, g) in grants.iter().enumerate() {
+                let t = label(&format!("{} {}", g.key, g.value), 12.0, false, false, f.mtm);
+                t.setFrame(rect(Form::X, f.y + 2.0, f.width - 2.0 * Form::X - 100.0, 16.0));
+                f.view.addSubview(&t);
+                let b = make_button("Revoke", sel!(revokeGrant:), self, f.mtm);
+                b.setTag(i as isize);
+                b.setFrame(rect(f.width - Form::X - 90.0, f.y - 4.0, 90.0, 26.0));
+                b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                f.view.addSubview(&b);
+                f.y += 30.0;
+            }
+        }
+        let refused = crate::policy::refused(&cfg.name);
+        if eff.egress_limited && !refused.is_empty() {
+            f.section("Refused destinations");
+            for (i, r) in refused.iter().enumerate().rev().take(12) {
+                let what = if r.proto == "dns" { format!("{}  ·  lookup ×{}", r.target, r.count) } else { format!("{}  ·  {} {} ×{}", r.target, r.proto, r.port, r.count) };
+                let t = label(&what, 12.0, false, false, f.mtm);
+                t.setFrame(rect(Form::X, f.y + 2.0, f.width - 2.0 * Form::X - 100.0, 16.0));
+                f.view.addSubview(&t);
+                let b = make_button("Allow", sel!(allowRefused:), self, f.mtm);
+                b.setTag(i as isize);
+                b.setFrame(rect(f.width - Form::X - 90.0, f.y - 4.0, 90.0, 26.0));
+                b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                f.view.addSubview(&b);
+                f.y += 30.0;
+            }
+        }
     }
 
     fn add_share_dialog(&self) {
@@ -3349,7 +3534,8 @@ impl Manager {
 
         if t % 4 == 0 {self.refresh_personal_hub();}
         if t % 4 == 0 && let Ok((requests, notify)) = sessions::poll_attention() {
-            apps::update_workspace_attention(requests.len(), notify);
+            let (policy_requests, policy_new) = crate::policy::poll();
+            apps::update_workspace_attention(requests.len() + policy_requests, notify || policy_new);
             if self.window().isVisible() && !self.ivars().sidebar.get().unwrap().isHidden()
                 && let Some(nav) = self.ivars().home_nav.borrow().as_ref() {
                 let count=requests.iter().map(|r| &r.session).collect::<BTreeSet<_>>().len();
@@ -3624,6 +3810,15 @@ impl Manager {
         if let Some(reply) = apps::mac_apps::control(self, line) { return reply; }
         if let Some(request) = line.strip_prefix("workspace-ui ") {
             return self.workspace_ui_test(request);
+        }
+        if let Some((cmd, rest)) = line.split_once(' ')
+            && matches!(cmd, "policy" | "policy-set" | "policy-request" | "policy-status")
+        {
+            let reply = crate::policy::command(cmd, rest);
+            if cmd == "policy-set" && reply == "ok\n" {
+                self.rebuild();
+            }
+            return reply;
         }
         let mut parts = line.split_whitespace();
         let cmd = parts.next().unwrap_or("");

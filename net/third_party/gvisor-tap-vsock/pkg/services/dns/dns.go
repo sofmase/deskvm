@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,10 +45,17 @@ func (h *dnsHandler) handle(w dns.ResponseWriter, r *dns.Msg, responseMessageSiz
 	m := new(dns.Msg)
 	m.SetReply(r)
 	m.RecursionAvailable = true
-	h.addAnswers(m)
+	blocked := h.addAnswers(m)
 	edns0 := r.IsEdns0()
 	if edns0 != nil {
 		responseMessageSize = int(edns0.UDPSize())
+		if blocked {
+			opt := m.SetEdns0(edns0.UDPSize(), false).IsEdns0()
+			opt.Option = append(opt.Option, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeBlocked, ExtraText: "blocked by the VM's egress policy; ask the DeskVM owner to allow it"})
+		}
+	}
+	if Learn != nil && m.Rcode == dns.RcodeSuccess {
+		learnAnswers(m)
 	}
 	m.Truncate(responseMessageSize)
 	if err := w.WriteMsg(m); err != nil {
@@ -167,6 +175,42 @@ func (h *dnsHandler) hasAddresses(name string) bool {
 // tunnel's DNS server) before the host resolver.
 var Overlay func(name string) ([]net.IPAddr, bool)
 
+// Gate, when set, decides whether a name may be resolved at all (DeskVM's limited egress).
+// A refused name gets NXDOMAIN with an Extended DNS Error (Blocked).
+var Gate func(name string) bool
+
+// Learn, when set, is told the addresses each answered name resolved to.
+var Learn func(name string, addrs []netip.Addr, ttl uint32)
+
+// learnAnswers passes Learn the A and AAAA records of a reply, under the question's name:
+// that is the name the policy allowed, whatever CNAMEs led to the addresses.
+func learnAnswers(m *dns.Msg) {
+	for _, q := range m.Question {
+		var addrs []netip.Addr
+		ttl := uint32(0)
+		for _, rr := range m.Answer {
+			var ip net.IP
+			switch a := rr.(type) {
+			case *dns.A:
+				ip = a.A
+			case *dns.AAAA:
+				ip = a.AAAA
+			default:
+				continue
+			}
+			if addr, ok := netip.AddrFromSlice(ip); ok {
+				addrs = append(addrs, addr.Unmap())
+				if t := rr.Header().Ttl; t > ttl {
+					ttl = t
+				}
+			}
+		}
+		if len(addrs) > 0 {
+			Learn(q.Name, addrs, ttl)
+		}
+	}
+}
+
 // TunnelExchange handles full DNS queries for a tunnel that supplies its own resolver.
 // Returning handled=true with no reply keeps the request from reaching host DNS.
 var TunnelExchange func(query *dns.Msg) (reply *dns.Msg, handled bool)
@@ -178,10 +222,14 @@ func overlayLookup(name string) ([]net.IPAddr, bool) {
 	return Overlay(name)
 }
 
-func (h *dnsHandler) addAnswers(m *dns.Msg) {
+func (h *dnsHandler) addAnswers(m *dns.Msg) (blocked bool) {
 	for _, q := range m.Question {
 		if done := h.addLocalAnswers(m, q); done {
 			return
+		}
+		if Gate != nil && !Gate(q.Name) {
+			m.Rcode = dns.RcodeNameError
+			return true
 		}
 		if TunnelExchange != nil {
 			query := new(dns.Msg).SetQuestion(q.Name, q.Qtype)
@@ -339,6 +387,7 @@ func (h *dnsHandler) addAnswers(m *dns.Msg) {
 			h.addAnswersFromNameservers(m, q)
 		}
 	}
+	return false
 }
 
 // addAnswersFromNameservers forwards the raw query q to the host's upstream

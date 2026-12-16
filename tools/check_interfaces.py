@@ -93,7 +93,9 @@ def check():
                  "read_workspace_file", "write_workspace_file", "ask_workspace_human", "workspace_decision",
                  "workspace_activity_link", "observe_workspace_window", "click_workspace_window",
                  "key_workspace_window", "report_workspace_task", "park_workspace", "resume_workspace",
-                 "cancel_workspace_resume", "release_workspace"}
+                 "cancel_workspace_resume", "release_workspace",
+                 # Policy requests: the agent asks with a reason; only the owner answers (docs/INTEGRATION-POLICY.md).
+                 "vm_policy", "request_policy_change", "policy_request_status"}
     expect(permitted == tools, f"Review changes to agent permissions {sorted(permitted ^ tools)}")
     expect(read(skill) == read(plugin + skill), "Sync both skill copies")
     for token in ("development", "request_workspace_resource", "fetch_workspace_resource", "/deskvm/v1/"):

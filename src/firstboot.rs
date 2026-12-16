@@ -872,6 +872,7 @@ mod dump {
                 mac_audio: true,
                 autostart: false,
                 personal: None,
+                integrations: crate::integrations::Integrations::defaults(false),
             };
             let (user, _, net) = crate::cloud_init(&cfg, desktop, "ssh-ed25519 AAAA test", "$6$hash");
             if distro == "debian" {

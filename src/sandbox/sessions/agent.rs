@@ -120,6 +120,7 @@ fn invoke(chat: &str, tool: &str, input: &Value) -> Result<Value> {
         "deskvm_capabilities" => return catalog::describe(input["feature"].as_str()),
         "workspace_manifest"=>return manifest::invoke(chat,input),
         "run_in_vm" => return disposable_run(input),
+        "vm_policy" | "request_policy_change" | "policy_request_status" => return policy_tool(tool, input),
         "acquire_workspace" => return starter::acquire(chat, input),
         _ => (),
     }
@@ -191,6 +192,65 @@ fn invoke(chat: &str, tool: &str, input: &Value) -> Result<Value> {
             call("lifecycle", b)
         }
         _ => Err("Unsupported workspace operation.".into()),
+    }
+}
+
+/// The owner's policy requests go to the running DeskVM app (src/policy.rs). The agent can
+/// ask and read; only the owner answers.
+fn policy_tool(tool: &str, input: &Value) -> Result<Value> {
+    let ask = |line: &str| -> Result<String> {
+        let reply = crate::send(line).ok_or("Open DeskVM on the Mac first: the owner answers requests there.")?;
+        match reply.strip_prefix("error: ") {
+            Some(e) => Err(e.trim().to_string()),
+            None => Ok(reply),
+        }
+    };
+    let text = |key: &str| input[key].as_str().unwrap_or("").to_string();
+    match tool {
+        "vm_policy" => {
+            let vm = text("vm");
+            let reply = ask(&format!("policy {vm}"))?;
+            let mut settings = serde_json::Map::new();
+            let (mut grants, mut requests, mut refused) = (vec![], vec![], vec![]);
+            for line in reply.lines() {
+                let f: Vec<&str> = line.split('\t').collect();
+                match f.as_slice() {
+                    ["grant", key, value, when, request] => grants.push(json!({"setting":key,"value":value,"granted":when.parse::<u64>().unwrap_or(0),"request_id":request})),
+                    ["request", id, state, key, value, requester, reason] => requests.push(json!({"request_id":id,"state":state,"setting":key,"value":value,"requester":requester,"reason":reason})),
+                    ["refused", target, proto, port, count, name] => refused.push(json!({"destination":target,"protocol":proto,"port":port.parse::<u64>().unwrap_or(0),"count":count.parse::<u64>().unwrap_or(0),"resolved_from":name})),
+                    _ => {
+                        if let Some((k, v)) = line.split_once('=') {
+                            settings.insert(k.into(), json!(v.split("  (").next().unwrap_or(v)));
+                        }
+                    }
+                }
+            }
+            Ok(json!({"vm":vm,"settings":settings,"grants":grants,"requests":requests,"refused":refused}))
+        }
+        "request_policy_change" => {
+            let (vm, key, value) = (text("vm"), text("setting"), text("value"));
+            let reason = crate::policy::clean_reason(&text("reason"))?;
+            let reply = ask(&format!("policy-request {vm} {key} {value} agent {reason}"))?;
+            let (id, mut state) = reply.trim().split_once('\t').map(|(a, b)| (a.to_string(), b.to_string())).ok_or("DeskVM gave no request id.")?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(input["wait_seconds"].as_u64().unwrap_or(60).min(120));
+            while state == "pending" && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                state = ask(&format!("policy-status {id}"))?.split('\t').nth(1).unwrap_or("pending").to_string();
+            }
+            let next = match state.as_str() {
+                "allowed" => "Allowed. Retry the step that needed it.",
+                "pending" => "The owner has not answered yet. Check policy_request_status later; continue other work meanwhile.",
+                "denied" => "Denied by the owner. Do not ask again for the same change.",
+                _ => "Expired without an answer.",
+            };
+            Ok(json!({"request_id":if id == "-" { json!(null) } else { json!(id) },"state":state,"vm":vm,"setting":key,"value":value,"next":next}))
+        }
+        _ => {
+            let id = text("request_id");
+            let reply = ask(&format!("policy-status {id}"))?;
+            let f: Vec<&str> = reply.trim().split('\t').collect();
+            Ok(json!({"request_id":id,"state":f.get(1),"vm":f.get(2),"setting":f.get(3),"value":f.get(4)}))
+        }
     }
 }
 

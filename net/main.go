@@ -70,6 +70,7 @@ type options struct {
 	controlURL, keyFile       string
 	wgConfig, logFile         string
 	pidFile                   string
+	egressFile                string
 }
 
 const defaultGuestIP = "192.168.127.2"
@@ -98,6 +99,7 @@ func main() {
 	flag.StringVar(&o.wgConfig, "wg-config", "", "WireGuard wg-quick .conf (Surfshark, Mullvad, Proton, your own)")
 	flag.StringVar(&o.logFile, "log-file", "", "log here instead of stderr")
 	flag.StringVar(&o.pidFile, "pid-file", "", "write the process id here")
+	flag.StringVar(&o.egressFile, "egress", "", "egress policy file (mode open|limited, allow NAME|*.NAME|CIDR); reread on POST /egress/reload")
 	startPaused := flag.Bool("paused", false, "start with the private network turned off")
 	flag.Parse()
 	paused.Store(*startPaused)
@@ -195,8 +197,22 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	egress := newEgressPolicy(o.egressFile)
+	if err := egress.load(); err != nil {
+		return fmt.Errorf("egress policy %s: %w", o.egressFile, err)
+	}
+	dns.Gate = egress.Name
+	dns.Learn = egress.Learn
 	var direct net.Dialer
 	forwarder.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(address); err == nil {
+			if ip, err := netip.ParseAddr(host); err == nil {
+				n, _ := strconv.Atoi(port)
+				if !egress.Addr(ip, n, network) {
+					return nil, fmt.Errorf("egress to %s refused by the VM's policy", address)
+				}
+			}
+		}
 		if ov != nil && !paused.Load() {
 			host, _, _ := net.SplitHostPort(address)
 			if ip, err := netip.ParseAddr(host); err == nil && !ip.IsLoopback() && ov.Routes(ip.Unmap()) {
@@ -218,9 +234,16 @@ func run(o options) error {
 			}
 			return warp.exchangeDNS(query), true
 		}
-		forwarder.AllowDirectICMP = func(addr netip.Addr) bool {
+	}
+	forwarder.AllowDirectICMP = func(addr netip.Addr) bool {
+		if !egress.Addr(addr, 0, "icmp") {
+			return false
+		}
+		if _, warp := ov.(*cloudflareOverlay); warp {
+			// A full tunnel: external ping would bypass it on the host.
 			return paused.Load() || addr.IsLoopback()
 		}
+		return true
 	}
 	if ov != nil {
 		go func() {
@@ -243,7 +266,7 @@ func run(o options) error {
 		if err != nil {
 			return err
 		}
-		go func() { _ = http.Serve(ln, apiMux(o, ov)) }()
+		go func() { _ = http.Serve(ln, apiMux(o, ov, egress)) }()
 	}
 
 	ln, err := listenUnix(o.listenQemu)
@@ -304,8 +327,30 @@ func newOverlay(o options, guest guestDialer) (Overlay, error) {
 type guestDialer func(ctx context.Context, port uint16) (net.Conn, error)
 
 // apiMux serves GET /status, /status.txt and POST /pause.
-func apiMux(o options, ov Overlay) http.Handler {
+func apiMux(o options, ov Overlay, egress *egressPolicy) http.Handler {
 	mux := http.NewServeMux()
+	// GET /egress.txt?after=SEQ&wait=SECONDS: the policy mode and the refusals recorded after
+	// SEQ, waiting up to SECONDS (at most 55) for one. See writeEgressText for the format.
+	mux.HandleFunc("/egress.txt", func(w http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+		wait = min(max(wait, 0), 55)
+		blocks, latest, limited := egress.Since(after, time.Duration(wait)*time.Second)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		writeEgressText(w, limited, latest, blocks)
+	})
+	// POST /egress/reload rereads the policy file; it answers "ok" or the error.
+	mux.HandleFunc("/egress/reload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := egress.load(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintln(w, "ok")
+	})
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
 		st := Status{Mode: o.mode, State: "off"}
 		if ov != nil {

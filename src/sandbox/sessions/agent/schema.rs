@@ -34,6 +34,11 @@ fn property(key: &str) -> Value {
         }
         "ttl_seconds" => json!({"type":"integer","minimum":10,"maximum":3600}),
         "timeout" => json!({"type":"integer","minimum":1,"maximum":600}),
+        "vm" => json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"}),
+        "setting" => json!({"type":"string","enum":crate::integrations::KEYS}),
+        "value" => json!({"type":"string","minLength":1,"maxLength":300,"pattern":"^[^\\s]+$"}),
+        "reason" => json!({"type":"string","minLength":10,"maxLength":crate::policy::MAX_REASON}),
+        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":120}),
         "summary" | "content_base64" => json!({"type":"string"}),
         _ => json!({"type":"string","minLength":1}),
     }
@@ -62,6 +67,9 @@ pub(super) fn tools() -> &'static Vec<Value> {
         ("park_workspace","Save this idle VM. Check status until parked. Deadlines continue.","lease request_id",""),
         ("resume_workspace","Resume the parked VM. Check status for a fresh ready lease.","lease request_id",""),
         ("cancel_workspace_resume","Cancel a pending resume.","lease request_id",""),
+        ("vm_policy","Read what a general DeskVM VM may share with the Mac (clipboard, file_drag, keyboard_language, ssh, egress and its allow list, oauth), owner-approved grants, recent requests and destinations its limited egress refused.","vm",""),
+        ("request_policy_change","Ask the Mac owner to widen one VM setting. egress_allow and oauth add one entry; other settings take a new value. Give a specific reason: it is shown to the owner verbatim, labelled as the agent's words. The owner answers Allow or Deny in a Mac notification. Waits up to wait_seconds. On denied, do not ask again for the same thing; continue without it or ask the person.","vm setting value reason","wait_seconds"),
+        ("policy_request_status","Check a policy request: pending, allowed, denied or expired.","request_id",""),
         ("release_workspace","Permanently delete this VM after the requested work is secured. Never release a run awaiting inspection.","lease",""),
     ].iter().map(|(tool,desc,req,opt)|{
         let mut props=json!({});

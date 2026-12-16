@@ -536,7 +536,7 @@ fn on_main(conn: u64, msg: Msg) {
                 if version >= 2 {
                     let on = vm_apps_mode(&c.vm);
                     let _ = c.tx.send(Out::new(SET_MODE).u32(on as u32).done());
-                    if personal::clipboard_allowed(&c.vm) && let Some(text) = clipboard::current() {
+                    if crate::integrations::clipboard_to_vm(&c.vm) && let Some(text) = clipboard::current() {
                         let _ = c.tx.send(Out::new(CLIPBOARD_TO_GUEST).str(&text).done());
                     }
                 }
@@ -592,7 +592,7 @@ fn on_main(conn: u64, msg: Msg) {
                 }
             }
             Msg::Clip(text) => {
-                if personal::clipboard_allowed(&c.vm) {
+                if crate::integrations::clipboard_from_vm(&c.vm) {
                     clipboard::set_from_guest(&text);
                 }
             }
@@ -1909,6 +1909,8 @@ enum Action {
     InstallCli,
     DebianImage,
     Autostart(String),
+    /// A pending policy request: the owner answers in a dialog (src/policy.rs).
+    PolicyRequest(String),
 }
 
 thread_local! {
@@ -1970,6 +1972,7 @@ fn perform_action(action: Action, mtm: MainThreadMarker) {
         NSApplication::sharedApplication(mtm).activate();
     }
     match action {
+        Action::PolicyRequest(id) => crate::policy::ask_owner(&id, mtm),
         Action::OpenPersonal(vm) => mac_apps::reopen(&vm, mtm),
         Action::SaveTemplate(vm) => mac_apps::save_template_dialog(&vm, mtm),
         Action::NewPersonal(import) => mac_apps::personal_dialog(import, mtm),
@@ -2277,8 +2280,16 @@ impl AppsMenu {
             }
         };
         let requests = crate::sandbox::sessions::attention_items().unwrap_or_default();
-        if !requests.is_empty() {
+        let policy_requests = crate::policy::pending();
+        if !requests.is_empty() || !policy_requests.is_empty() {
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns("Needs attention"),mtm));
+        }
+        for r in &policy_requests {
+            let item = self.item(menu, &crate::policy::menu_label(r), Some(Action::PolicyRequest(r.id.clone())));
+            item.setToolTip(Some(&ns(&r.reason)));
+            symbol(&item, "hand.raised");
+        }
+        if !requests.is_empty() {
             for entry in &requests {
                 let item = self.item(menu,&entry.label(),None);
                 // Keep the originating ticket with this item through menu rebuilds.
@@ -2699,7 +2710,7 @@ pub(crate) mod clipboard {
         }
         STATE.with(|s| {
             let state = s.borrow();
-            let mut recipients = state.conns.values().filter(|c| c.version >= 2 && personal::clipboard_allowed(&c.vm)).peekable();
+            let mut recipients = state.conns.values().filter(|c| c.version >= 2 && crate::integrations::clipboard_to_vm(&c.vm)).peekable();
             if recipients.peek().is_none() {
                 SEEN.with(|s| s.set(count));
                 return;
