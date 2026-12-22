@@ -1,12 +1,15 @@
 # DeskVM delivery board
 
-Source snapshot · 2026-12-16 · dev.56 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.55). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
+Source snapshot · 2026-12-22 · dev.57 build · [previous release](https://github.com/sofmase/deskvm/releases/tag/v0.1.1-dev.56). The tagged board records local evidence. Use the [publisher receipt](#release-verification) to check the released build.
 
 ## Requests
 
 | ID | State | Owner | Outcome | Acceptance | Evidence or next step |
 | --- | --- | --- | --- | --- | --- |
-| REL-19 | Active | Release | Publish dev.56 | Verify tag, application and plugin downloads. | After the glide check. |
+| REL-20 | Active | Release | Publish dev.57 | Verify tag, application and plugin downloads; the app holds the Mac GPU renderer. | Replaces dev.56, whose app cannot start a VM with gpu=virgl. |
+| REL-21 | Checked | Release | A release never ships without the Mac GPU renderer | Packaging stops when the renderer is missing from the checkout or from the built disk image. | tools/package-dmg.sh · dev.56 was packaged in a worktree without target/gpu/lib · refusal seen without the library; dev.57 packaged with it. |
+| NET-06 | Checked | Core | WARP recovers when the Mac's network path changes | A tunnel with no answer retries from a new local port, so it comes back without restarting the VM. | 41d3cb7 · net/cloudflare.go freshFlow · net/freshflow_test.go: through a relay that drops the first local port, another try from the same socket gets no handshake and a fresh flow does. Seen on the owner's VM: 75 minutes offline until a restart. Not repeated on a live VPN change. |
+| REL-19 | Released | Release | Publish dev.56 | Verify tag, application and plugin downloads. | dev.56 · d10773a · Downloads verified by the publisher, but the app lacks the Mac GPU renderer: use dev.57. |
 | UX-16 | Checked | Mac | No page jump when the pointer moves during a trackpad glide | Moving the pointer while a trackpad glide runs, or touching the trackpad to stop it, ends the scroll where the Mac ends it; the guest pointer then lands at the Mac's position. | guest/deskvm-coherence/src/trackpad.rs (SETTLE, Hold) and main.rs · docs/SEAMLESS-APPS.md · 9 helper tests, three independent reviews · owner's Debian VM through the host, a 300-point swipe cut at speed with the pointer moving: Chrome 887 → 300 px (nine runs, three windows), Firefox 300; flicks unchanged (380–382 px for 382 points); three back-to-back flicks 1,142 and 1,144 px for 1,146 points with no stall (the owner felt a first version stall them); a click mid-glide lands where it was made; a swipe in another window right after a glide scrolls each window its own amount (Chrome and Firefox either way, two Chrome windows); the page saw the pointer land at the last Mac position. Not checked: real fingers, a Magic Mouse. |
 | REL-18 | Released | Release | Publish dev.55 | Verify tag, application and plugin downloads. | dev.55 · 395e5e2 · Four downloads verified by the publisher. |
 | REL-17 | Released | Release | Publish dev.54 | Verify tag, application and plugin downloads. | dev.54 · a0fe5dd · Four downloads verified by the publisher. |
