@@ -39,6 +39,18 @@ if [ -n "${DESKVM_DEBIAN_AGENT:-}" ]; then
 else
   echo 'warning: DESKVM_DEBIAN_AGENT is not set, so this build installs no Apps mode agent in Debian VMs.' >&2
 fi
+# VMs with gpu=virgl do not start without the Mac GPU renderer, and build.sh only skips it when
+# target/gpu/lib is missing, as in a fresh worktree (dev.56 shipped without it).
+if [ ! -f target/gpu/lib/libvirglrenderer.1.dylib ] || [ ! -f target/gpu/lib/libepoxy.0.dylib ]; then
+  # A tagged build (with an argument) is a release and gets no exemption.
+  if [ "$#" -ne 0 ] || { [ "${GITHUB_ACTIONS:-}" != true ] && [ "${DESKVM_ALLOW_NO_GPU:-}" != 1 ]; }; then
+    fail 'target/gpu/lib has no Mac GPU renderer: run tools/gpu/build-deps.sh (or DESKVM_ALLOW_NO_GPU=1 for a build without it).'
+  fi
+  gpu=0
+  echo 'warning: no target/gpu/lib, so VMs with gpu=virgl will not start in this build.' >&2
+else
+  gpu=1
+fi
 
 version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'
@@ -71,6 +83,10 @@ app="$scratch/image/deskvm.app"
 ditto target/release/deskvm.app "$app"
 if [ "$#" -eq 1 ]; then
   sign_for_distribution --options runtime "$app/Contents/MacOS/deskvm-net"
+  if [ "$gpu" = 1 ]; then
+    sign_for_distribution --options runtime "$app/Contents/Frameworks/libepoxy.0.dylib"
+    sign_for_distribution --options runtime "$app/Contents/Frameworks/libvirglrenderer.1.dylib"
+  fi
   sign_for_distribution --options runtime --entitlements deskvm.entitlements "$app"
 fi
 ln -s /Applications "$scratch/image/Applications"
@@ -114,6 +130,11 @@ codesign --verify --strict "$app/Contents/MacOS/deskvm-net"
 codesign --verify --deep --strict "$app"
 if [ "$#" -eq 1 ]; then
   spctl --assess --type execute --verbose=2 "$app"
+fi
+if [ "$gpu" = 1 ]; then
+  for library in libvirglrenderer.1.dylib libepoxy.0.dylib; do
+    [ -f "$app/Contents/Frameworks/$library" ] || fail "The DMG lacks the Mac GPU renderer ($library)."
+  done
 fi
 codesign --display --xml --entitlements - "$app" > "$scratch/entitlements.plist"
 entitlement=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.virtualization' "$scratch/entitlements.plist")

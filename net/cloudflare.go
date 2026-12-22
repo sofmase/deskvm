@@ -22,6 +22,7 @@ import (
 	"github.com/miekg/dns"
 	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 // Cloudflare WARP / Zero Trust (Cloudflare One). The device registers with Cloudflare's client
@@ -284,10 +285,6 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 	if err != nil {
 		return
 	}
-	pub, err := b64hex(wg.cfg.peers[0].publicKey)
-	if err != nil {
-		return
-	}
 	current := wg.cfg.peers[0].endpoint
 	i, waited, tried := 0, 0, 0 // tried: ports tried since the tunnel last answered
 	for {
@@ -327,19 +324,11 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 				}
 				continue
 			}
-			// A failed rebind leaves the device without sockets: the next round tries again.
-			if err := dev.IpcSet("listen_port=0\n"); err != nil {
-				log.Printf("cloudflare: no reply through %s; a new local port failed: %v", current, err)
-				continue
-			}
-			if err := wg.restartPeer(dev, current); err != nil {
-				log.Printf("cloudflare: no reply through %s; a new handshake failed: %v", current, err)
+			if err := freshFlow(wg, dev, current); err != nil {
+				log.Printf("cloudflare: no reply through %s; %v", current, err)
 				continue
 			}
 			log.Printf("cloudflare: no reply through %s; new local port and handshake", current)
-			// Read the reset handshake clock now, so the next round waits for the handshake
-			// instead of judging the fresh session dead.
-			wg.refresh()
 			continue
 		} else {
 			waited += 3
@@ -347,6 +336,12 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 				continue
 			}
 			waited = 0
+			// The status can be 3 seconds old: a handshake that just came back must not be
+			// thrown away by the new flow.
+			wg.refresh()
+			if wg.Status().State == "connected" {
+				continue
+			}
 		}
 		next := net.JoinHostPort(host, cfPorts[i%len(cfPorts)])
 		i++
@@ -354,8 +349,15 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 			next = net.JoinHostPort(host, cfPorts[i%len(cfPorts)])
 			i++
 		}
-		if err := dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", pub, next)); err == nil {
-			log.Printf("cloudflare: no answer on %s, trying %s", current, next)
+		// Each try is a fresh flow, not only another server port: the local socket's path can be
+		// what died (the Mac's network or a VPN on it changed under it), and then no server port
+		// answers until the helper restarts. Seen: 75 minutes of no answer on any port that a
+		// restart ended in seconds.
+		if err := freshFlow(wg, dev, next); err != nil {
+			log.Printf("cloudflare: no answer on %s; trying %s: %v", current, next, err)
+			waited = 9 // the device may have no sockets: try again on the next round
+		} else {
+			log.Printf("cloudflare: no answer on %s, trying %s from a new local port", current, next)
 			current = next
 			if tried++; tried >= len(cfPorts) {
 				wg.mu.Lock()
@@ -367,6 +369,23 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 			}
 		}
 	}
+}
+
+// freshFlow moves the tunnel to a new local port and adds the peer again at endpoint, so the
+// next handshake goes out at once on a new flow (a server on another flow may not know the old
+// session's keys). A failed rebind leaves the device without sockets: the caller tries again on
+// its next round.
+func freshFlow(wg *wireguardOverlay, dev *device.Device, endpoint string) error {
+	if err := dev.IpcSet("listen_port=0\n"); err != nil {
+		return fmt.Errorf("a new local port failed: %v", err)
+	}
+	if err := wg.restartPeer(dev, endpoint); err != nil {
+		return fmt.Errorf("a new handshake failed: %v", err)
+	}
+	// Read the reset handshake clock now, so the next round waits for the handshake instead of
+	// judging the fresh session dead.
+	wg.refresh()
+	return nil
 }
 
 func (r *cfRegistration) wgConfig() (*wgConfig, [3]byte, error) {
