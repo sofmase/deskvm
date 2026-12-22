@@ -69,9 +69,17 @@ GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" ./build.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/deskvm-dmg.XXXXXXXX")
 mountpoint="$scratch/mount"
 mounted=0
+# Spotlight or a security scanner can hold a fresh volume for some seconds ("Resource busy").
+unmount() {
+  for wait in 1 2 4 8 15; do
+    hdiutil detach "$mountpoint" >/dev/null 2>&1 && return 0
+    sleep "$wait"
+  done
+  hdiutil detach "$mountpoint"
+}
 cleanup() {
   if [ "$mounted" = 1 ]; then
-    hdiutil detach "$mountpoint" >/dev/null || return 1
+    unmount || return 1
   fi
   rm -rf "$scratch"
 }
@@ -143,7 +151,7 @@ DESKVM_ROOT="$scratch/vms" "$app/Contents/MacOS/deskvm" list
 DESKVM_ROOT="$scratch/vms" "$app/Contents/MacOS/deskvm" skill install --dir "$scratch/skills"
 cmp "$app/Contents/Resources/skills/deskvm/SKILL.md" "$scratch/skills/deskvm/SKILL.md" ||
   fail 'The packaged agent skill differs from the installed copy.'
-hdiutil detach "$mountpoint"
+unmount
 mounted=0
 
 cd "$scratch"
