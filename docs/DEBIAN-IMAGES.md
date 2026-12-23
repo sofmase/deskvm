@@ -6,6 +6,9 @@ DeskVM normally downloads each pinned image when first needed. When GitHub restr
 | --- | --- | --- |
 | Commands, offline Development, paired jobs without a browser | [Debian base](https://github.com/sofmase/deskvm/releases/tag/debian-template-2) | `deskvm-debian13-base-arm64.qcow2` |
 | Quick Launch, personal apps, browser workspaces and the handoff demo | [Debian desktop](https://github.com/sofmase/deskvm/releases/tag/debian-template-4) | `deskvm-debian13-desktop-v2-arm64.qcow2` |
+| Intel Mac, experimental: desktop apps, instead of the row above (only Terminal tried) | [Debian desktop x86-64](https://github.com/sofmase/deskvm/releases/tag/debian-template-amd64-1) | `deskvm-debian13-desktop-v2-amd64.qcow2` |
+
+The other files are for Apple silicon. There is no x86-64 base image yet.
 
 1. Download the appropriate `.qcow2` file. Keep your account sign-in in your browser.
 2. Open DeskVM. Choose **VMs → Install Debian Image…**, select the file and click **Verify & Install**. Wait for **Debian image ready**. Repeat for the other image if needed.
