@@ -741,6 +741,34 @@ pub(crate) fn ensure_guest_settings(cfg: &Config) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod guest_clock_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn only_a_real_gap_counts_as_a_sleep() {
+        let s = Duration::from_secs;
+        assert_eq!(super::time_asleep(s(52_004), s(4)), Some(s(52_000)));
+        assert_eq!(super::time_asleep(s(60), s(60)), None);
+        assert_eq!(super::time_asleep(s(6), s(4)), None);
+        assert_eq!(super::time_asleep(s(1), s(4)), None);
+    }
+
+    #[test]
+    fn the_guest_clock_is_set_only_when_it_is_off() {
+        // The guest's clock says 1000. What the script prints, and the time it sets.
+        let run = |now: u64| {
+            let stubs = r#"date() { if [ "$1" = +%s ]; then echo 1000; else echo "$@" >&2; fi; }; sudo() { shift; "$@"; };"#;
+            let out = std::process::Command::new("bash").args(["-c", &format!("{stubs}{}", super::guest_clock_script(now))]).output().unwrap();
+            assert!(out.status.success());
+            (String::from_utf8(out.stdout).unwrap().trim().to_owned(), String::from_utf8(out.stderr).unwrap().trim().to_owned())
+        };
+        assert_eq!(run(53_000), ("52000".into(), "-s @53000".into()));
+        assert_eq!(run(900), ("-100".into(), "-s @900".into()));
+        assert_eq!(run(1002), (String::new(), String::new()));
+    }
+}
+
+#[cfg(test)]
 mod guest_settings_tests {
     #[test]
     fn guest_settings_scripts_parse() {
@@ -926,12 +954,46 @@ impl Drop for AppsLockInhibitor {
     }
 }
 
+/// How long the Mac slept between two moments. `Instant` stops while the Mac sleeps and
+/// `SystemTime` does not, so the difference is the time asleep. A few seconds are not a sleep.
+fn time_asleep(wall: Duration, awake: Duration) -> Option<Duration> {
+    wall.checked_sub(awake).filter(|gap| *gap >= Duration::from_secs(5))
+}
+
+/// Sets the guest's clock to the Mac's when they differ. The guest's clock stops while the Mac
+/// sleeps or the VM is suspended, and a clock hours behind breaks sign-ins and certificates.
+/// Answers how many seconds it was behind, or None when it was right.
+pub(crate) fn set_guest_clock(cfg: &Config) -> Result<Option<i64>, String> {
+    let started = Instant::now();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+    let out = ssh_run(cfg, &guest_clock_script(now), Duration::from_secs(5))?;
+    // The time was read before the connection was made: a slow one sets the clock back by that.
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err("the guest answered too slowly to set its clock".into());
+    }
+    Ok(out.trim().parse().ok())
+}
+
+fn guest_clock_script(now: u64) -> String {
+    format!("d=$(({now} - $(date +%s))); if [ \"${{d#-}}\" -gt 2 ]; then sudo -n date -s @{now} >/dev/null && echo \"$d\"; fi")
+}
+
 /// Background thread: every few seconds, read each running guest's stats, keep port
-/// forwards in step with what it listens on, and apply a pending hostname.
+/// forwards in step with what it listens on, apply a pending
+/// hostname, and correct its clock after the Mac slept.
 pub(crate) fn start_monitor() {
     let mut inhibitors = BTreeMap::<String, AppsLockInhibitor>::new();
+    // VMs whose clock is still to be corrected after the Mac slept, and the tries left.
+    let mut clocks = BTreeMap::<String, u32>::new();
+    let mut seen = (std::time::SystemTime::now(), Instant::now());
     std::thread::spawn(move || loop {
         let names: Vec<String> = WATCH.lock().unwrap().iter().cloned().collect();
+        let now = (std::time::SystemTime::now(), Instant::now());
+        if now.0.duration_since(seen.0).ok().and_then(|wall| time_asleep(wall, now.1 - seen.1)).is_some() {
+            clocks = names.iter().map(|name| (name.clone(), 20)).collect();
+        }
+        seen = now;
+        clocks.retain(|name, _| names.contains(name));
         inhibitors.retain(|name, _| WATCH_APPS.lock().unwrap().contains(name));
         for name in names {
             let Ok(mut cfg) = Config::load(&name) else { continue };
@@ -940,6 +1002,20 @@ pub(crate) fn start_monitor() {
                 "omarchy" => STATS_SCRIPT.into(),
                 _ => format!("{STATS_SCRIPT}{}", crate::firstboot::GUEST_SCRIPT),
             };
+            if let Some(tries) = clocks.get_mut(&name) {
+                *tries -= 1;
+                // Omarchy corrects its own clock and asks for a password for sudo.
+                let answer = if cfg.distro == "omarchy" { Ok(None) } else { set_guest_clock(&cfg) };
+                if let Ok(Some(behind)) = &answer {
+                    crate::vm_log(&cfg, &format!("the Mac slept; corrected the VM's clock by {behind} s"));
+                }
+                if answer.is_ok() || *tries == 0 {
+                    if let Err(e) = answer {
+                        crate::vm_log(&cfg, &format!("the VM's clock could not be corrected after the Mac slept: {e}"));
+                    }
+                    clocks.remove(&name);
+                }
+            }
             // Before the stats: this is what brings a dead session back, and without a session
             // the stats can fail too.
             if cfg.distro == "debian" {

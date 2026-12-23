@@ -267,7 +267,7 @@ func (c *cloudflareOverlay) Start(ctx context.Context) error {
 	if r.Endpoint != "" {
 		cfg.peers[0].endpoint = r.Endpoint
 	}
-	wg := &wireguardOverlay{o: c.o, cfg: cfg, st: Status{State: "starting"}, bind: reservedBind(reserved)}
+	wg := &wireguardOverlay{o: c.o, cfg: cfg, st: Status{State: "starting"}, bind: reservedBind(reserved), rotates: true}
 	c.mu.Lock()
 	c.wg = wg
 	c.mu.Unlock()
@@ -279,7 +279,8 @@ func (c *cloudflareOverlay) Start(ctx context.Context) error {
 var cfPorts = []string{"2408", "500", "1701", "4500", "854", "894", "7559", "8854"}
 
 // rotateEndpoints moves to the next WARP port while no handshake comes back, and remembers
-// the one that works.
+// the one that works. After the Mac slept it starts a fresh flow at once: the old one's path is
+// usually gone, and the server has forgotten the session.
 func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistration, wg *wireguardOverlay) {
 	host, _, err := net.SplitHostPort(wg.cfg.peers[0].endpoint)
 	if err != nil {
@@ -287,6 +288,10 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 	}
 	current := wg.cfg.peers[0].endpoint
 	i, waited, tried := 0, 0, 0 // tried: ports tried since the tunnel last answered
+	settling := 0               // rounds left in which the Mac's own network may still be coming back
+	broken := false             // the last fresh flow failed, so what the device reports is old
+	watch := sleepWatch{clock: wg.clock}
+	watch.slept()
 	for {
 		select {
 		case <-ctx.Done():
@@ -297,6 +302,25 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		dev := wg.dev
 		wg.mu.Unlock()
 		if dev == nil {
+			continue
+		}
+		patience := 12
+		if settling > 0 {
+			settling--
+			patience = 6
+		}
+		if asleep := watch.slept(); asleep > 0 {
+			settling, waited, tried, broken = settleRounds, 0, 0, true
+			if r.Endpoint != "" {
+				current = r.Endpoint // the last one that answered, even if it slept while trying others
+			}
+			log.Printf("cloudflare: the Mac slept for %s; new local port and handshake through %s", asleep.Round(time.Second), current)
+		}
+		if broken {
+			err := freshFlow(wg, dev, current)
+			if broken = err != nil; broken {
+				log.Printf("cloudflare: %v", err)
+			}
 			continue
 		}
 		if wg.Status().State == "connected" {
@@ -332,7 +356,7 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 			continue
 		} else {
 			waited += 3
-			if waited < 12 {
+			if waited < patience {
 				continue
 			}
 			waited = 0
@@ -342,6 +366,15 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 			if wg.Status().State == "connected" {
 				continue
 			}
+		}
+		if settling > 0 {
+			// This port worked before the sleep. The Mac's Wi-Fi and VPN need a moment, and a flow
+			// started before they are up can stay dead: start another one, on the same port.
+			if err := freshFlow(wg, dev, current); err != nil {
+				log.Printf("cloudflare: %v", err)
+				broken = true
+			}
+			continue
 		}
 		next := net.JoinHostPort(host, cfPorts[i%len(cfPorts)])
 		i++
@@ -370,6 +403,10 @@ func (c *cloudflareOverlay) rotateEndpoints(ctx context.Context, r *cfRegistrati
 		}
 	}
 }
+
+// settleRounds is how long after the Mac wakes only the port that worked before is tried, in
+// rounds of 3 seconds. After that the network may be another one, which blocks that port.
+const settleRounds = 7
 
 // freshFlow moves the tunnel to a new local port and adds the peer again at endpoint, so the
 // next handshake goes out at once on a new flow (a server on another flow may not know the old

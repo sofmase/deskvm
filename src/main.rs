@@ -2128,8 +2128,7 @@ impl VmWindow {
         }
         std::thread::spawn(move || {
             for _ in 0..20 {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                if ops::ssh_run(&cfg, &format!("sudo date -s @{now} >/dev/null"), std::time::Duration::from_secs(5)).is_ok() {
+                if ops::set_guest_clock(&cfg).is_ok() {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(2));

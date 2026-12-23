@@ -42,6 +42,7 @@ type deadFlowRelay struct {
 	dead    int // the client port whose path died
 	client  net.Addr
 	dropped int
+	doomed  int // how many of the next new ports die too: the network is not back yet
 }
 
 func (r *deadFlowRelay) run() {
@@ -65,6 +66,10 @@ func (r *deadFlowRelay) run() {
 		if r.dead == 0 {
 			r.dead = u.Port
 		}
+		if u.Port != r.dead && r.client == nil && r.doomed > 0 {
+			r.doomed--
+			r.dead = u.Port
+		}
 		if u.Port == r.dead {
 			r.dropped++
 			r.mu.Unlock()
@@ -76,9 +81,24 @@ func (r *deadFlowRelay) run() {
 	}
 }
 
-// When a tunnel's local flow dies, trying other server ports from the same socket never gets a
-// handshake back; a fresh flow (new local port, peer added again) does.
-func TestFreshFlowRecoversADeadLocalPath(t *testing.T) {
+// kill makes the current client port's path dead, both ways, and the next doomed ones as well.
+func (r *deadFlowRelay) kill(doomed int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dead, r.client, r.doomed = r.client.(*net.UDPAddr).Port, nil, doomed
+}
+
+// moved says a new client port carries the tunnel.
+func (r *deadFlowRelay) moved() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.client != nil && r.client.(*net.UDPAddr).Port != r.dead
+}
+
+// flowRig is a WireGuard server, a relay in front of it, and a client overlay (not started) that
+// reaches it through the relay. dead is the relay's first dead port: 0 for the first one it sees.
+func flowRig(t *testing.T, dead int) (*deadFlowRelay, *wireguardOverlay, string) {
+	t.Helper()
 	serverPriv, serverPub := testKey(t)
 	clientPriv, clientPub := testKey(t)
 	hexKey := func(s string) string {
@@ -88,13 +108,12 @@ func TestFreshFlowRecoversADeadLocalPath(t *testing.T) {
 		}
 		return h
 	}
-
 	stun, _, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.1")}, nil, 1280)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := device.NewDevice(stun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "server: "))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	if err := server.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nallowed_ip=10.77.0.2/32\n",
 		hexKey(serverPriv), hexKey(clientPub))); err != nil {
 		t.Fatal(err)
@@ -102,36 +121,45 @@ func TestFreshFlowRecoversADeadLocalPath(t *testing.T) {
 	if err := server.Up(); err != nil {
 		t.Fatal(err)
 	}
-	serverPort := listenPort(t, server)
-
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pc.Close()
-	relay := &deadFlowRelay{pc: pc, server: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: serverPort}}
+	t.Cleanup(func() { _ = pc.Close() })
+	relay := &deadFlowRelay{pc: pc, dead: dead, server: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort(t, server)}}
 	go relay.run()
-
-	endpoint := pc.LocalAddr().String()
 	wg := &wireguardOverlay{st: Status{State: "starting"}, cfg: &wgConfig{
 		privateKey: clientPriv,
 		addresses:  []netip.Addr{netip.MustParseAddr("10.77.0.2")},
 		mtu:        1280,
-		peers: []wgPeer{{publicKey: serverPub, endpoint: endpoint, keepalive: 1,
+		peers: []wgPeer{{publicKey: serverPub, endpoint: pc.LocalAddr().String(), keepalive: 1,
 			allowed: []netip.Prefix{netip.MustParsePrefix("10.77.0.0/24")}}},
 	}}
+	return relay, wg, hexKey(serverPub)
+}
+
+func within(d time.Duration, ok func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if ok() {
+			return true
+		}
+	}
+	return false
+}
+
+// When a tunnel's local flow dies, trying other server ports from the same socket never gets a
+// handshake back; a fresh flow (new local port, peer added again) does.
+func TestFreshFlowRecoversADeadLocalPath(t *testing.T) {
+	t.Parallel()
+	relay, wg, pub := flowRig(t, 0)
+	endpoint := wg.cfg.peers[0].endpoint
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = wg.Start(ctx) }()
 	defer wg.Close()
 
-	connected := func(within time.Duration) bool {
-		for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-			if wg.Status().State == "connected" {
-				return true
-			}
-		}
-		return false
+	connected := func(d time.Duration) bool {
+		return within(d, func() bool { return wg.Status().State == "connected" })
 	}
 	if connected(4 * time.Second) {
 		t.Fatal("connected through a dead flow")
@@ -139,7 +167,6 @@ func TestFreshFlowRecoversADeadLocalPath(t *testing.T) {
 	wg.mu.Lock()
 	dev := wg.dev
 	wg.mu.Unlock()
-	pub := hexKey(serverPub)
 	// What the retry used to do: another endpoint, same local socket. Still nothing.
 	if err := dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", pub, endpoint)); err != nil {
 		t.Fatal(err)

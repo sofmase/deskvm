@@ -48,6 +48,10 @@ a Mac VPN with a smaller MTU. DNS asks both of WARP's resolvers a moment apart. 
 stops answering, DeskVM starts a fresh session from a new local port within seconds, and tries
 other WARP ports if that one gets no answer.
 
+You can close the Mac's lid with VMs running. When the Mac wakes, DeskVM reconnects WARP and
+WireGuard at once, and sets each VM's clock, which stands still while the Mac sleeps. Allow a few
+seconds after the Mac's own Wi-Fi and VPN are back. Omarchy corrects its own clock.
+
 ### Omarchy Desktop pilot
 
 Choose **Virtual machines → New VM → Omarchy · Desktop Pilot**. The first use downloads and verifies about

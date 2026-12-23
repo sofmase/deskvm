@@ -36,6 +36,9 @@ type wireguardOverlay struct {
 	rxAt    time.Time // when rx last grew
 	txAtRx  int64     // tx when rx last grew
 	ep      string    // the peer's endpoint, as the device last reported it
+	rotates bool      // another loop starts this tunnel's fresh flows (WARP)
+
+	clock func() (time.Time, time.Duration) // for sleepWatch; nil: the Mac's clocks
 }
 
 type wgConfig struct {
@@ -225,6 +228,9 @@ func (w *wireguardOverlay) Start(ctx context.Context) error {
 	w.mu.Lock()
 	w.dev, w.tnet, w.started = dev, tnet, true
 	w.mu.Unlock()
+	watch := sleepWatch{clock: w.clock}
+	watch.slept()
+	recovering, broken, rounds := false, false, 0
 	for {
 		w.refresh()
 		select {
@@ -232,6 +238,29 @@ func (w *wireguardOverlay) Start(ctx context.Context) error {
 			return nil
 		case <-time.After(3 * time.Second):
 		}
+		if w.rotates || len(w.cfg.peers) == 0 || w.cfg.peers[0].endpoint == "" {
+			continue
+		}
+		// After the Mac slept the tunnel's old flow is usually dead. Start a fresh one, and
+		// another every 6 seconds until the server answers: the Mac's own network needs a moment.
+		if asleep := watch.slept(); asleep > 0 {
+			log.Printf("wireguard: the Mac slept for %s; new local port and handshake", asleep.Round(time.Second))
+			recovering, broken, rounds = true, true, 0
+		} else if recovering && !broken && w.Status().State == "connected" {
+			recovering = false
+		}
+		if !recovering {
+			continue
+		}
+		// A flow that failed to start (the server's name does not resolve yet) leaves the old
+		// session's status behind: that is not an answer, so try again on the next round.
+		if broken || rounds%2 == 0 {
+			err := freshFlow(w, dev, w.cfg.peers[0].endpoint)
+			if broken = err != nil; broken {
+				log.Printf("wireguard: %v", err)
+			}
+		}
+		rounds++
 	}
 }
 
