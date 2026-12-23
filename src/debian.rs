@@ -16,6 +16,16 @@ struct Template {
     bytes: u64,
 }
 
+// Intel: a locally built image (tools/build-debian-template.sh) that is not published, so it
+// has no URL.
+#[cfg(target_arch = "x86_64")]
+const DESKTOP: Template = Template {
+    file: "deskvm-debian13-desktop-v2-amd64.qcow2",
+    url: "",
+    sha256: "855a0f8f42ebe3aead367a72ba9d02e0abe396468077c38ca4e63fe6910d6752",
+    bytes: 929_824_768,
+};
+#[cfg(not(target_arch = "x86_64"))]
 const DESKTOP: Template = Template {
     file: "deskvm-debian13-desktop-v2-arm64.qcow2",
     url: "https://github.com/sofmase/deskvm/releases/download/debian-template-4/deskvm-debian13-desktop-v2-arm64.qcow2",
@@ -244,6 +254,9 @@ fn fetch(template: &Template, progress: impl Fn(&str)) -> Result<PathBuf, String
     let img = cache.join(template.file);
     if img.is_file() {
         return Ok(img);
+    }
+    if template.url.is_empty() {
+        return Err(format!("This Debian image is not published. Build it with tools/build-debian-template.sh and save it as {}.", img.display()));
     }
     // The library and CLI can both be creating a VM. Only one may write the partial download.
     progress("preparing the Debian download");

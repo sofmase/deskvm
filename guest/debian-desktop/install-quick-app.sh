@@ -25,7 +25,7 @@ install -d /var/lib/deskvm
 exec 9>/var/lib/deskvm/apt.lock
 flock -w 300 9
 
-screencast=/usr/lib/aarch64-linux-gnu/qt6/plugins/kwin/plugins/screencast.so
+screencast=/usr/lib/$(uname -m)-linux-gnu/qt6/plugins/kwin/plugins/screencast.so
 if [ ! -r "$screencast" ] || [ ! -x /usr/bin/kwin_wayland ]; then
     packages="$packages kwin-wayland kwin-common kscreen libgl1-mesa-dri xwayland
         waybar swaybg fuzzel foot pipewire pipewire-pulse wireplumber fonts-dejavu-core"
@@ -61,8 +61,8 @@ if [ -n "$missing" ]; then
                 if [ -f /etc/apt/sources.list ]; then
                     cat /etc/apt/sources.list >"$sources"
                 fi
-                printf '\ndeb [arch=arm64 signed-by=%s,%s] %s stable main\n' \
-                    "$key" EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 \
+                printf '\ndeb [arch=%s signed-by=%s,%s] %s stable main\n' \
+                    "$(dpkg --print-architecture)" "$key" EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 \
                     https://dl.google.com/linux/chrome-stable/deb/ >>"$sources"
                 set -- -o "Dir::Etc::sourcelist=$sources"
             fi

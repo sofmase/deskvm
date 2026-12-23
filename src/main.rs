@@ -1158,7 +1158,10 @@ fn build_configuration(cfg: &Config, net_fd: Option<i32>) -> Result<Retained<VZV
 
         // Rosetta, so x86_64 Linux programs run too.
         let mut shares: Vec<Retained<VZDirectorySharingDeviceConfiguration>> = Vec::new();
-        if VZLinuxRosettaDirectoryShare::availability() == VZLinuxRosettaAvailability::Installed {
+        // The class exists only on Apple silicon; asking it on Intel panics.
+        if cfg!(target_arch = "aarch64")
+            && VZLinuxRosettaDirectoryShare::availability() == VZLinuxRosettaAvailability::Installed
+        {
             if let Ok(rosetta) =
                 VZLinuxRosettaDirectoryShare::initWithError(VZLinuxRosettaDirectoryShare::alloc())
             {
@@ -1716,9 +1719,12 @@ impl VmWindow {
             apps_mode: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        match unsafe { conf.validateSaveRestoreSupportWithError() } {
-            Ok(()) => this.ivars().can_save.set(true),
-            Err(e) => vm_log(&this.ivars().cfg, &format!("suspend not available: {}", e.localizedDescription())),
+        // Intel Macs have no save/restore: the selector does not exist there.
+        if conf.respondsToSelector(sel!(validateSaveRestoreSupportWithError:)) {
+            match unsafe { conf.validateSaveRestoreSupportWithError() } {
+                Ok(()) => this.ivars().can_save.set(true),
+                Err(e) => vm_log(&this.ivars().cfg, &format!("suspend not available: {}", e.localizedDescription())),
+            }
         }
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &conf) };
         unsafe { vm.setDelegate(Some(ProtocolObject::from_ref(&*this))) };

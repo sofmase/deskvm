@@ -2731,8 +2731,10 @@ impl Manager {
         }
         f.buttons(Form::X, &[("Add folder…", sel!(addShare:), 0)]);
         f.note("Changes reach a running VM right away. Files are shared live, both ways (unless read-only).");
-        f.section("Also shared");
-        f.text("Rosetta", "Intel (x86-64) Linux programs run in the VM through Rosetta");
+        if cfg!(target_arch = "aarch64") {
+            f.section("Also shared");
+            f.text("Rosetta", "Intel (x86-64) Linux programs run in the VM through Rosetta");
+        }
     }
 
     /// What this VM may share, owner-approved grants and refused destinations.

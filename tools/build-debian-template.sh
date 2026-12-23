@@ -1,9 +1,14 @@
 #!/bin/sh
-# Build the Debian base template on an arm64 Linux build machine.
+# Build the Debian base template on an arm64 or x86_64 Linux build machine, for its own
+# architecture.
 set -eu
 
-if [ "$(uname -s)/$(uname -m)" != Linux/aarch64 ] || [ "$(id -u)" != 0 ] || [ "$#" != 2 ]; then
-  echo "Usage on arm64 Linux as root: $0 debian-13-generic-arm64.qcow2 OUTPUT.qcow2" >&2
+case "$(uname -s)/$(uname -m)" in
+  Linux/aarch64 | Linux/x86_64) supported=1 ;;
+  *) supported='' ;;
+esac
+if [ -z "$supported" ] || [ "$(id -u)" != 0 ] || [ "$#" != 2 ]; then
+  echo "Usage on arm64 or x86_64 Linux as root: $0 debian-13-generic-ARCH.qcow2 OUTPUT.qcow2 (ARCH: arm64 or amd64)" >&2
   exit 2
 fi
 
